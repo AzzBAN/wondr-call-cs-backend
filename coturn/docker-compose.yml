@@ -1,0 +1,45 @@
+# TURN/STUN untuk In-App Call CS. Jalankan di VPS Linux ber-IP publik:
+#   cp .env.example .env && chmod 600 .env   # lalu isi nilainya
+#   docker compose up -d && docker compose logs -f coturn
+name: cs-turn
+
+services:
+  coturn:
+    image: coturn/coturn:${COTURN_VERSION:-4.19.2-r0}
+    # Host network: ±16.000 port relay UDP tidak praktis dipetakan lewat Docker NAT,
+    # dan coturn harus melihat IP interface aslinya.
+    network_mode: host
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/start-coturn.sh"]
+    environment:
+      TURN_REALM: ${TURN_REALM:?isi TURN_REALM di .env}
+      TURN_SECRET: ${TURN_SECRET:?isi TURN_SECRET di .env (openssl rand -hex 32)}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      TURN_PRIVATE_IP: ${TURN_PRIVATE_IP:-}
+      TURN_LISTEN_IP: ${TURN_LISTEN_IP:-}
+      TURN_PORT: ${TURN_PORT:-3478}
+      TURN_TLS_PORT: ${TURN_TLS_PORT:-5349}
+      TURN_TLS_ENABLED: ${TURN_TLS_ENABLED:-true}
+      TURN_MIN_PORT: ${TURN_MIN_PORT:-49152}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-65535}
+      TURN_TOTAL_QUOTA: ${TURN_TOTAL_QUOTA:-1000}
+      TURN_MAX_BPS: ${TURN_MAX_BPS:-32000}
+    volumes:
+      - ./start-coturn.sh:/usr/local/bin/start-coturn.sh:ro
+      - ./certs:/etc/coturn/certs:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=1m
+      - /var/lib/coturn:mode=1777,size=16m
+    cap_drop: [ALL]
+    # Wajib: binary turnserver punya file capability NET_BIND_SERVICE; tanpa cap ini exec gagal
+    # ("Operation not permitted"). Juga dipakai untuk bind TURN_TLS_PORT=443.
+    # Sengaja tanpa no-new-privileges: flag itu mematikan file capability tersebut.
+    cap_add: [NET_BIND_SERVICE]
+    ulimits:
+      nofile: 65536
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
