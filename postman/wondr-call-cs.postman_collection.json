@@ -1,0 +1,996 @@
+{
+  "info": {
+    "name": "In-App Call CS (wondr by BNI) · Backend API",
+    "description": "All routes of the backend (`src/routes/`). Responses: `{ success: true, data, server_time }`; errors: `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**TEMPORARY dev auth** (`src/policies/dev-auth.ts`, refused in production):\n- Staff routes send `X-Dev-Staff-Id` (folder auth: API Key in header). Any positive integer passes the policy; `/api/staff` does not check it against the DB.\n- Agent call actions send `X-Dev-Staff-Id: {{agentId}}`. It must equal the call's `agentId` (= `AGENT.user_id` = `STAFF_USER.id`), else `409 AGENT_NOT_ASSIGNED`.\n- Caller routes send `X-Dev-Caller` with a JSON identity (`{{devCaller}}` or `{{devCallerGuest}}`). A call belongs to the caller whose `type` and `deviceId` match; others get `404`.\n- `/api/customers` has no auth yet (`noAuthYet`).\n\n**Flow gap:** dispatch (QUEUED → RINGING) is not built, so calls started here stay QUEUED and agent actions on them fail. To try agent actions, use a seed call that already has an agent: `GET /api/calls?status=ONGOING`, then run **Get Call** on one (its test script stores `callUuid` and `agentId`).\n\nVariables: set `baseUrl` (default `http://localhost:3000`, matching `PORT` in `.env.example`). Scripts fill `callUuid`, `agentId`, `cardId`, `newStaffId`.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "staffId",
+      "value": "1",
+      "description": "X-Dev-Staff-Id for dashboard reads and /api/staff (any positive integer for now)"
+    },
+    {
+      "key": "agentId",
+      "value": "",
+      "description": "X-Dev-Staff-Id for agent call actions; set by Get Call / Create Staff (AGENT)"
+    },
+    {
+      "key": "newStaffId",
+      "value": "",
+      "description": "Set by Create Staff"
+    },
+    {
+      "key": "callUuid",
+      "value": "SIM-CALL-03",
+      "description": "Set by Start Call / Get Call"
+    },
+    {
+      "key": "cardId",
+      "value": "",
+      "description": "Set by List Caller Cards (first card)"
+    },
+    {
+      "key": "cif",
+      "value": "SIM-CIF-01"
+    },
+    {
+      "key": "devCaller",
+      "value": "{\"type\":\"AUTHENTICATED\",\"cif\":\"SIM-CIF-03\",\"wondrUserId\":\"SIM-USER-03\",\"fullName\":\"Maya Sari\",\"phone\":\"080000000003\",\"deviceId\":\"POSTMAN-DEVICE-01\"}",
+      "description": "X-Dev-Caller for a logged-in wondr user. Seed SIM-CALL-01 already holds SIM-DEVICE-01 (QUEUED), so this uses another device."
+    },
+    {
+      "key": "devCallerGuest",
+      "value": "{\"type\":\"GUEST\",\"deviceId\":\"POSTMAN-GUEST-01\",\"guestName\":\"Budi\",\"guestPhone\":\"081200000001\"}",
+      "description": "X-Dev-Caller for a guest"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "auth": {
+        "type": "noauth"
+      },
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Liveness. No DB."
+          }
+        },
+        {
+          "name": "Health DB",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health/db",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health",
+                "db"
+              ]
+            },
+            "description": "Runs `SELECT SYSTIMESTAMP FROM dual`. 503 SERVICE_UNAVAILABLE when Oracle is down."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Caller (wondr app)",
+      "description": "Uses `X-Dev-Caller: {{devCaller}}` (authenticated). One active call per customer/device: a second Start Call answers 409.",
+      "auth": {
+        "type": "apikey",
+        "apikey": [
+          {
+            "key": "key",
+            "value": "X-Dev-Caller",
+            "type": "string"
+          },
+          {
+            "key": "value",
+            "value": "{{devCaller}}",
+            "type": "string"
+          },
+          {
+            "key": "in",
+            "value": "header",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Start Call",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callReason\": \"BLOCK_CARD\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ]
+            },
+            "description": "201. `callReason`: GENERAL | LOGIN_ISSUE | BLOCK_CARD | FRAUD_REPORT (BLOCK_CARD and FRAUD_REPORT jump the queue)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const uuid = pm.response.json()?.data?.uuid;",
+                  "if (uuid) pm.collectionVariables.set(\"callUuid\", uuid);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Queue Position",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/queue-position",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "queue-position"
+              ]
+            },
+            "description": "`{ status, position }`; position is null once the call left the queue."
+          }
+        },
+        {
+          "name": "Cancel Call",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "cancel"
+              ]
+            },
+            "description": "Caller gives up while QUEUED or RINGING → CANCELLED."
+          }
+        },
+        {
+          "name": "Hang Up Call",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/hang-up",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "hang-up"
+              ]
+            },
+            "description": "Caller ends an ONGOING call → ENDED."
+          }
+        },
+        {
+          "name": "Guest",
+          "description": "Same caller endpoints as a guest (`X-Dev-Caller: {{devCallerGuest}}`).",
+          "auth": {
+            "type": "apikey",
+            "apikey": [
+              {
+                "key": "key",
+                "value": "X-Dev-Caller",
+                "type": "string"
+              },
+              {
+                "key": "value",
+                "value": "{{devCallerGuest}}",
+                "type": "string"
+              },
+              {
+                "key": "in",
+                "value": "header",
+                "type": "string"
+              }
+            ]
+          },
+          "item": [
+            {
+              "name": "Start Call (Guest)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"callReason\": \"GENERAL\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/api/calls",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "calls"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                      "const uuid = pm.response.json()?.data?.uuid;",
+                      "if (uuid) pm.collectionVariables.set(\"callUuid\", uuid);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Get Queue Position (Guest)",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/calls/{{callUuid}}/queue-position",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "calls",
+                    "{{callUuid}}",
+                    "queue-position"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "Cancel Call (Guest)",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/calls/{{callUuid}}/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "calls",
+                    "{{callUuid}}",
+                    "cancel"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "Hang Up Call (Guest)",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/calls/{{callUuid}}/hang-up",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "calls",
+                    "{{callUuid}}",
+                    "hang-up"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Calls (staff dashboard)",
+      "description": "Read-only call screens. `X-Dev-Staff-Id: {{staffId}}`.",
+      "auth": {
+        "type": "apikey",
+        "apikey": [
+          {
+            "key": "key",
+            "value": "X-Dev-Staff-Id",
+            "type": "string"
+          },
+          {
+            "key": "value",
+            "value": "{{staffId}}",
+            "type": "string"
+          },
+          {
+            "key": "in",
+            "value": "header",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "List Calls",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "",
+                  "description": "search, max 100 chars",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "ONGOING",
+                  "description": "QUEUED | RINGING | ONGOING | ENDED | MISSED | CANCELLED | FAILED",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged: `{ items, page, pageSize, total }`."
+          }
+        },
+        {
+          "name": "Get Call",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}"
+              ]
+            },
+            "description": "Stores `agentId` from the call (when assigned), so the Agent folder acts as that agent."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const call = pm.response.json()?.data;",
+                  "if (call?.uuid) pm.collectionVariables.set(\"callUuid\", call.uuid);",
+                  "if (call?.agentId) pm.collectionVariables.set(\"agentId\", String(call.agentId));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Call Events",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "events"
+              ]
+            },
+            "description": "Audit trail (CALL_EVENT): `{ type, actorType, actorId, detail, occurredAt }[]`."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Calls (agent actions)",
+      "description": "`X-Dev-Staff-Id: {{agentId}}`: must be the agent assigned to `{{callUuid}}`, else 409 AGENT_NOT_ASSIGNED. Verify, cards, block and fraud need an ONGOING call; card actions also need the caller LOGGED_IN or VERIFIED.",
+      "auth": {
+        "type": "apikey",
+        "apikey": [
+          {
+            "key": "key",
+            "value": "X-Dev-Staff-Id",
+            "type": "string"
+          },
+          {
+            "key": "value",
+            "value": "{{agentId}}",
+            "type": "string"
+          },
+          {
+            "key": "in",
+            "value": "header",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Answer Call",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/answer",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "answer"
+              ]
+            },
+            "description": "RINGING → ONGOING."
+          }
+        },
+        {
+          "name": "Reject Call",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "reject"
+              ]
+            },
+            "description": "RINGING → QUEUED (agent unassigned)."
+          }
+        },
+        {
+          "name": "Update Call Notes",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"notes\": \"Customer reports lost debit card.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/notes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "notes"
+              ]
+            },
+            "description": "`notes` max 1000 chars."
+          }
+        },
+        {
+          "name": "Verify Caller",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"080000000001\",\n  \"birthDate\": \"1993-04-12\",\n  \"motherMaidenName\": \"Ibu Simulasi 1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "verify"
+              ]
+            },
+            "description": "Forwarded to core banking, never stored. `birthDate` is YYYY-MM-DD. Sample answers match simulated customer SIM-CIF-01. 3 failures → FAILED. Response: `{ match, verificationStatus, attemptsLeft }`."
+          }
+        },
+        {
+          "name": "List Caller Cards",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/cards",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "cards"
+              ]
+            },
+            "description": "Masked cards from core banking. Stores the first card's id in `cardId`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const card = pm.response.json()?.data?.[0];",
+                  "if (card?.id) pm.collectionVariables.set(\"cardId\", String(card.id));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Block Card",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"LOST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/cards/{{cardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "cards",
+                "{{cardId}}",
+                "block"
+              ]
+            },
+            "description": "`reason`: LOST | STOLEN | FRAUD | OTHER. Response: `{ cardId, blockRef, blockedAt }`."
+          }
+        },
+        {
+          "name": "Report Fraud",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"summary\": \"Unknown transfer reported by customer.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/fraud-report",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "fraud-report"
+              ]
+            },
+            "description": "`summary` 1–500 chars."
+          }
+        },
+        {
+          "name": "End Call",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"notes\": \"Card blocked, customer informed.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/end",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "end"
+              ]
+            },
+            "description": "ONGOING → ENDED. `notes` optional, max 1000 chars."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Customers",
+      "description": "No auth yet (`noAuthYet`).",
+      "auth": {
+        "type": "noauth"
+      },
+      "item": [
+        {
+          "name": "List Customers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "nadia",
+                  "description": "search, max 100 chars",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged: `{ items, page, pageSize, total }`."
+          }
+        },
+        {
+          "name": "Get Customer",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers/{{cif}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers",
+                "{{cif}}"
+              ]
+            },
+            "description": "`cif` max 20 chars."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Staff",
+      "description": "`X-Dev-Staff-Id: {{staffId}}` (no ADMIN check yet).",
+      "auth": {
+        "type": "apikey",
+        "apikey": [
+          {
+            "key": "key",
+            "value": "X-Dev-Staff-Id",
+            "type": "string"
+          },
+          {
+            "key": "value",
+            "value": "{{staffId}}",
+            "type": "string"
+          },
+          {
+            "key": "in",
+            "value": "header",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Create Staff (Agent)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Agent Postman\",\n  \"email\": \"agent{{$timestamp}}@example.com\",\n  \"password\": \"password123\",\n  \"role\": \"AGENT\",\n  \"employeeCode\": \"EMP{{$timestamp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff"
+              ]
+            },
+            "description": "201. `password` 8–72 chars. `employeeCode` (max 20) is required for AGENT. Email must be unique (409). Stores the new id in `newStaffId` and `agentId`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const id = pm.response.json()?.data?.id;",
+                  "if (id) { pm.collectionVariables.set(\"newStaffId\", String(id)); pm.collectionVariables.set(\"agentId\", String(id)); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Staff (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Admin Postman\",\n  \"email\": \"admin{{$timestamp}}@example.com\",\n  \"password\": \"password123\",\n  \"role\": \"ADMIN\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff"
+              ]
+            },
+            "description": "201. ADMIN must not have `employeeCode` (409 INVALID_STAFF_INPUT)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const id = pm.response.json()?.data?.id;",
+                  "if (id) pm.collectionVariables.set(\"newStaffId\", String(id));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Staff",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "",
+                  "description": "search, max 150 chars",
+                  "disabled": true
+                },
+                {
+                  "key": "role",
+                  "value": "AGENT",
+                  "description": "AGENT | ADMIN",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged: `{ items, page, pageSize, total }`."
+          }
+        },
+        {
+          "name": "Get Staff",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{newStaffId}}"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

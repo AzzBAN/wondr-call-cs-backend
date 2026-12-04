@@ -1,0 +1,123 @@
+import type { CallUseCases } from "../use-cases/call.use-cases";
+import {
+  BlockCardBody,
+  CallCardParams,
+  CallUuidParams,
+  EndCallBody,
+  ListCallSessionsQuery,
+  ReportFraudBody,
+  StartCallBody,
+  toCallerCallResponse,
+  toCallEventResponse,
+  toCallResponse,
+  toCardBlockedResponse,
+  toCardResponse,
+  toQueuePositionResponse,
+  toVerificationResponse,
+  UpdateNotesBody,
+  VerifyCallerBody,
+} from "./call.dto";
+import { callerOf, created, ok, staffIdOf, validateRequest, type Controller } from "./http";
+
+/** One handler per use case, same name. Identity comes from the policy (req.caller / req.staffId), never the body. */
+export type CallController = Readonly<Record<keyof CallUseCases, Controller>>;
+
+export function makeCallController(useCases: CallUseCases): CallController {
+  const controller: CallController = {
+    // ---- caller (wondr app): responses hide agent ids, notes and verification internals
+
+    async startCall(req) {
+      const caller = callerOf(req);
+      const { body } = validateRequest(req, { body: StartCallBody });
+      return created(toCallerCallResponse(await useCases.startCall({ caller, callReason: body.callReason })));
+    },
+
+    async getQueuePosition(req) {
+      const caller = callerOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toQueuePositionResponse(await useCases.getQueuePosition({ caller, uuid: params.uuid })));
+    },
+
+    async cancelCall(req) {
+      const caller = callerOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toCallerCallResponse(await useCases.cancelCall({ caller, uuid: params.uuid })));
+    },
+
+    async hangUpCall(req) {
+      const caller = callerOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toCallerCallResponse(await useCases.hangUpCall({ caller, uuid: params.uuid })));
+    },
+
+    // ---- staff (dashboard)
+
+    async listCalls(req) {
+      const { query } = validateRequest(req, { query: ListCallSessionsQuery });
+      const { q, status, page, pageSize } = query;
+      const result = await useCases.listCalls({ q: q || null, status: status ?? null, page, pageSize });
+      return ok({ ...result, items: result.items.map(toCallResponse) });
+    },
+
+    async getCall(req) {
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toCallResponse(await useCases.getCall({ uuid: params.uuid })));
+    },
+
+    async listCallEvents(req) {
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok((await useCases.listCallEvents({ uuid: params.uuid })).map(toCallEventResponse));
+    },
+
+    async answerCall(req) {
+      const agentId = staffIdOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toCallResponse(await useCases.answerCall({ agentId, uuid: params.uuid })));
+    },
+
+    async rejectCall(req) {
+      const agentId = staffIdOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toCallResponse(await useCases.rejectCall({ agentId, uuid: params.uuid })));
+    },
+
+    async endCall(req) {
+      const agentId = staffIdOf(req);
+      const { params, body } = validateRequest(req, { params: CallUuidParams, body: EndCallBody });
+      return ok(toCallResponse(await useCases.endCall({ agentId, uuid: params.uuid, notes: body.notes })));
+    },
+
+    async updateCallNotes(req) {
+      const agentId = staffIdOf(req);
+      const { params, body } = validateRequest(req, { params: CallUuidParams, body: UpdateNotesBody });
+      return ok(toCallResponse(await useCases.updateCallNotes({ agentId, uuid: params.uuid, notes: body.notes })));
+    },
+
+    // Answers are forwarded to core banking and never echoed back.
+    async verifyCaller(req) {
+      const agentId = staffIdOf(req);
+      const { params, body } = validateRequest(req, { params: CallUuidParams, body: VerifyCallerBody });
+      return ok(toVerificationResponse(await useCases.verifyCaller({ agentId, uuid: params.uuid, answers: body })));
+    },
+
+    async listCallerCards(req) {
+      const agentId = staffIdOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok((await useCases.listCallerCards({ agentId, uuid: params.uuid })).map(toCardResponse));
+    },
+
+    async blockCard(req) {
+      const agentId = staffIdOf(req);
+      const { params, body } = validateRequest(req, { params: CallCardParams, body: BlockCardBody });
+      const blocked = await useCases.blockCard({ agentId, uuid: params.uuid, cardId: params.cardId, reason: body.reason });
+      return ok(toCardBlockedResponse(blocked));
+    },
+
+    async reportFraud(req) {
+      const agentId = staffIdOf(req);
+      const { params, body } = validateRequest(req, { params: CallUuidParams, body: ReportFraudBody });
+      return ok(toCallResponse(await useCases.reportFraud({ agentId, uuid: params.uuid, summary: body.summary })));
+    },
+  };
+  return Object.freeze(controller);
+}

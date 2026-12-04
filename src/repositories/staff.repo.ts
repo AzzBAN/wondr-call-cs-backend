@@ -1,0 +1,202 @@
+import oracledb from "oracledb";
+import { likeEscape } from "../database";
+import { Staff, type AgentAvailability, type StaffRole, type StaffSummary } from "../entities/staff.entity";
+import { DuplicateStaff } from "../entities/staff.errors";
+import type { Page, PageParams } from "../shared/page";
+import type { Query, Tx } from "./types";
+
+export type ListStaffParams = PageParams & { role: StaffRole | null };
+
+/** Everything use cases can do with STAFF_USER + AGENT (one Staff entity = one STAFF_USER row + its AGENT row). */
+export interface StaffRepository {
+  // ---- Entity (write side): runs inside the caller's transaction `tx`
+  findById(tx: Tx, id: number): Promise<Staff | null>;
+  /** INSERT STAFF_USER (+ AGENT) when id is null (throws DuplicateStaff on an email clash), otherwise UPDATE both. */
+  save(tx: Tx, staff: Staff): Promise<void>;
+
+  // ---- Read side for screens: own pooled connection, plain summaries, no transaction
+  /** Search by exact email or employee code, or part of the name; optional role filter. */
+  list(params: ListStaffParams): Promise<Page<StaffSummary>>;
+  findSummaryById(id: number): Promise<StaffSummary | null>;
+}
+
+// Tables STAFF_USER + AGENT (db/01-ddl.sql). Oracle returns column names in UPPERCASE.
+type StaffRow = {
+  ID: number;
+  FULL_NAME: string;
+  EMAIL: string;
+  PASSWORD_HASH: string;
+  ROLE: string;
+  IS_ACTIVE: number;
+  LAST_LOGIN_AT: Date | null;
+  CREATED_AT: Date;
+  UPDATED_AT: Date;
+  EMPLOYEE_CODE: string | null;
+  AVAILABILITY: string | null;
+  STATUS_CHANGED_AT: Date | null;
+  AGENT_CREATED_AT: Date | null;
+};
+
+type SummaryRow = Pick<StaffRow, "ID" | "FULL_NAME" | "EMAIL" | "ROLE" | "IS_ACTIVE" | "LAST_LOGIN_AT" | "EMPLOYEE_CODE" | "AVAILABILITY"> & {
+  TOTAL?: number;
+};
+
+const SELECT_ALL = `
+  SELECT u.id, u.full_name, u.email, u.password_hash, u.role, u.is_active, u.last_login_at, u.created_at, u.updated_at,
+         a.employee_code, a.availability, a.status_changed_at, a.created_at AS agent_created_at
+    FROM STAFF_USER u
+    LEFT JOIN AGENT a ON a.user_id = u.id`;
+
+// Never selects password_hash: summaries leave the backend.
+const SUMMARY_COLUMNS = `u.id, u.full_name, u.email, u.role, u.is_active, u.last_login_at, a.employee_code, a.availability`;
+
+function toEntity(row: StaffRow): Staff {
+  return Staff.restore({
+    id: row.ID,
+    fullName: row.FULL_NAME,
+    email: row.EMAIL,
+    passwordHash: row.PASSWORD_HASH,
+    role: row.ROLE as StaffRole,
+    isActive: row.IS_ACTIVE === 1,
+    lastLoginAt: row.LAST_LOGIN_AT,
+    createdAt: row.CREATED_AT,
+    updatedAt: row.UPDATED_AT,
+    agent:
+      row.EMPLOYEE_CODE === null
+        ? null
+        : {
+            employeeCode: row.EMPLOYEE_CODE,
+            availability: row.AVAILABILITY as AgentAvailability,
+            statusChangedAt: row.STATUS_CHANGED_AT!,
+            createdAt: row.AGENT_CREATED_AT!,
+          },
+  });
+}
+
+const toSummary = (r: SummaryRow): StaffSummary => ({
+  id: r.ID,
+  fullName: r.FULL_NAME,
+  email: r.EMAIL,
+  role: r.ROLE as StaffRole,
+  isActive: r.IS_ACTIVE === 1,
+  lastLoginAt: r.LAST_LOGIN_AT,
+  agent: r.EMPLOYEE_CODE === null ? null : { employeeCode: r.EMPLOYEE_CODE, availability: r.AVAILABILITY as AgentAvailability },
+});
+
+function isUniqueViolation(err: unknown): boolean {
+  const e = err as { code?: unknown; errorNum?: unknown } | null;
+  return e?.code === "ORA-00001" || e?.errorNum === 1;
+}
+
+export function makeStaffRepository({ query }: { query: Query }): StaffRepository {
+  const repository: StaffRepository = {
+    async findById(tx, id) {
+      const { rows = [] } = await query<StaffRow>(`${SELECT_ALL} WHERE u.id = :id`, { id }, {}, tx);
+      return rows[0] ? toEntity(rows[0]) : null;
+    },
+
+    async save(tx, staff) {
+      const s = staff.snapshot();
+
+      if (s.id === null) {
+        let id: number;
+        try {
+          const result = await query<{ id: number[] }>(
+            `INSERT INTO STAFF_USER (full_name, email, password_hash, role, is_active, last_login_at, created_at, updated_at)
+             VALUES (:fullName, :email, :passwordHash, :role, :isActive, :lastLoginAt, :createdAt, :updatedAt)
+             RETURNING id INTO :id`,
+            {
+              fullName: s.fullName,
+              email: s.email,
+              passwordHash: s.passwordHash,
+              role: s.role,
+              isActive: s.isActive ? 1 : 0,
+              lastLoginAt: s.lastLoginAt,
+              createdAt: s.createdAt,
+              updatedAt: s.updatedAt,
+              id: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
+            },
+            {},
+            tx,
+          );
+          id = result.outBinds!.id[0]!;
+        } catch (err) {
+          if (isUniqueViolation(err)) throw new DuplicateStaff(s.email);
+          throw err;
+        }
+        if (s.agent) {
+          await query(
+            `INSERT INTO AGENT (user_id, employee_code, availability, status_changed_at, created_at)
+             VALUES (:id, :employeeCode, :availability, :statusChangedAt, :createdAt)`,
+            { id, ...s.agent },
+            {},
+            tx,
+          );
+        }
+        staff.markSaved(id);
+        return;
+      }
+
+      // role never changes (see Staff), so it is not updated.
+      await query(
+        `UPDATE STAFF_USER
+            SET full_name = :fullName, email = :email, password_hash = :passwordHash, is_active = :isActive,
+                last_login_at = :lastLoginAt, updated_at = :updatedAt
+          WHERE id = :id`,
+        {
+          fullName: s.fullName,
+          email: s.email,
+          passwordHash: s.passwordHash,
+          isActive: s.isActive ? 1 : 0,
+          lastLoginAt: s.lastLoginAt,
+          updatedAt: s.updatedAt,
+          id: s.id,
+        },
+        {},
+        tx,
+      );
+      if (s.agent) {
+        await query(
+          `UPDATE AGENT SET employee_code = :employeeCode, availability = :availability, status_changed_at = :statusChangedAt
+            WHERE user_id = :id`,
+          { employeeCode: s.agent.employeeCode, availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt, id: s.id },
+          {},
+          tx,
+        );
+      }
+    },
+
+    async list({ q, role, page, pageSize }) {
+      const { rows = [] } = await query<SummaryRow>(
+        `SELECT ${SUMMARY_COLUMNS}, COUNT(*) OVER () AS total
+           FROM STAFF_USER u
+           LEFT JOIN AGENT a ON a.user_id = u.id
+          WHERE (:role IS NULL OR u.role = :role)
+            AND (:search IS NULL
+                 OR u.email = LOWER(:exact)
+                 OR a.employee_code = :exact
+                 OR UPPER(u.full_name) LIKE '%' || UPPER(:pattern) || '%' ESCAPE '\\')
+          ORDER BY u.full_name, u.id
+         OFFSET :offset ROWS FETCH NEXT :pageSize ROWS ONLY`,
+        {
+          role,
+          search: q,
+          exact: q,
+          pattern: q === null ? null : likeEscape(q),
+          offset: (page - 1) * pageSize,
+          pageSize,
+        },
+      );
+      return { items: rows.map(toSummary), page, pageSize, total: rows[0]?.TOTAL ?? 0 };
+    },
+
+    async findSummaryById(id) {
+      const { rows = [] } = await query<SummaryRow>(
+        `SELECT ${SUMMARY_COLUMNS} FROM STAFF_USER u LEFT JOIN AGENT a ON a.user_id = u.id WHERE u.id = :id`,
+        { id },
+      );
+      return rows[0] ? toSummary(rows[0]) : null;
+    },
+  };
+  return Object.freeze(repository);
+}

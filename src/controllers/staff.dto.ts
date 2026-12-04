@@ -1,0 +1,60 @@
+import z from "zod";
+import { STAFF_ROLES, type AgentAvailability, type StaffRole, type StaffSummary } from "../entities/staff.entity";
+
+// HTTP shapes only: request schemas (zod) and response mappers. Use-case inputs live in use-cases/staff.use-cases.ts.
+// Limits match the Staff entity (entities/staff.entity.ts) and STAFF_USER/AGENT columns.
+
+// ---- Requests
+
+export const ListStaffQuery = z.object({
+  q: z.string().trim().max(150).optional(),
+  role: z.enum(STAFF_ROLES).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type ListStaffQuery = z.infer<typeof ListStaffQuery>;
+
+/** Route params are strings ("/api/staff/7"), so the id is coerced. */
+export const StaffIdParams = z.object({
+  id: z.coerce.number().int().positive(),
+});
+export type StaffIdParams = z.infer<typeof StaffIdParams>;
+
+/**
+ * POST /api/staff. Email is trimmed and lowercased (ck_staff_user_email). The password is hashed with BCrypt,
+ * which reads at most 72 bytes. `employeeCode` is required for AGENT and must be absent for ADMIN (the entity
+ * enforces this: 409 INVALID_STAFF_INPUT). Unknown keys (e.g. `id`, `isActive`) are stripped.
+ */
+export const CreateStaffBody = z.object({
+  fullName: z.string().trim().min(1).max(100),
+  email: z.string().trim().toLowerCase().pipe(z.email().max(150)),
+  password: z.string().min(8).max(72),
+  role: z.enum(STAFF_ROLES),
+  employeeCode: z.string().trim().min(1).max(20).optional(),
+});
+export type CreateStaffBody = z.infer<typeof CreateStaffBody>;
+
+// ---- Responses
+
+/** Never includes the password hash. */
+export type StaffResponse = {
+  id: number;
+  fullName: string;
+  email: string;
+  role: StaffRole;
+  isActive: boolean;
+  lastLoginAt: Date | null;
+  agent: { employeeCode: string; availability: AgentAvailability } | null;
+};
+
+export function toStaffResponse(s: StaffSummary): StaffResponse {
+  return {
+    id: s.id,
+    fullName: s.fullName,
+    email: s.email,
+    role: s.role,
+    isActive: s.isActive,
+    lastLoginAt: s.lastLoginAt,
+    agent: s.agent && { employeeCode: s.agent.employeeCode, availability: s.agent.availability },
+  };
+}
