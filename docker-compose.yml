@@ -1,0 +1,189 @@
+# ==============================================================================
+# wondr Care · In-App Call CS — Full Stack Docker Compose
+#
+# Services:
+#   1. backend   (Main App)   — Express 5 + Socket.IO + SSE (Dockerfile)
+#   2. core-sim  (Surrounding)— Wondr Auth JWKS + Core Banking (core-sim/Dockerfile)
+#   3. sfu       (Surrounding)— mediasoup WebRTC Audio SFU (sfu/Dockerfile)
+#   4. coturn    (Surrounding)— STUN/TURN NAT Relay (coturn/Dockerfile)
+#   5. oracle    (Surrounding)— Oracle Free 23ai/26ai (official prebuilt image)
+#   +  migrate   (Init Job)   — Applies db/migrations/V1..V4 before backend starts
+# ==============================================================================
+
+name: wondr-cs
+
+services:
+  # ----------------------------------------------------------------------------
+  # [5] Surrounding: Oracle Database (FREEPDB1 · schema CS_APP)
+  # ----------------------------------------------------------------------------
+  oracle:
+    image: ${ORACLE_IMAGE:-container-registry.oracle.com/database/free:23.26.4.0-lite}
+    # Oracle entrypoint rejects hostnames containing underscores
+    hostname: oracle
+    shm_size: "1g"
+    environment:
+      ORACLE_PWD: ${ORACLE_SYS_PASSWORD:-OracleDevSys123!}
+      APP_DB_USER: ${DB_USER:-CS_APP}
+      APP_DB_PASSWORD: ${DB_PASSWORD:-}
+    ports:
+      - "${DB_HOST_PORT:-1521}:1521"
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+      - ./db/setup/docker-init-cs-app.sh:/opt/oracle/scripts/startup/01-init-cs-app.sh:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "test -f /tmp/.cs_app_ready && \"$${SCRIPT_BASE_DIR}/$${CHECK_DB_FILE:-checkDBStatus.sh}\" >/dev/null",
+        ]
+      interval: 10s
+      timeout: 15s
+      retries: 30
+      start_period: 45s
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # [Init] Schema Migrator (V1..V4) — reuses the Main App image
+  # ----------------------------------------------------------------------------
+  migrate:
+    image: ${IMAGE_PREFIX:-wondr-cs}-backend:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["bun", "scripts/migrate.ts"]
+    depends_on:
+      oracle:
+        condition: service_healthy
+    environment:
+      DB_USER: ${DB_USER:-CS_APP}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      DB_CONNECT_STRING: ${DOCKER_DB_CONNECT_STRING:-oracle:1521/FREEPDB1}
+    restart: "no"
+
+  # ----------------------------------------------------------------------------
+  # [2] Surrounding: Wondr Core Simulator (/wondr/** Auth + /mb/** Core Banking)
+  # ----------------------------------------------------------------------------
+  core-sim:
+    image: ${IMAGE_PREFIX:-wondr-cs}-core-sim:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: core-sim/Dockerfile
+    depends_on:
+      oracle:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: ${CORE_SIM_NODE_ENV:-development}
+      CORE_SIM_PORT: "4000"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      DB_USER: ${DB_USER:-CS_APP}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      DB_CONNECT_STRING: ${DOCKER_DB_CONNECT_STRING:-oracle:1521/FREEPDB1}
+      CORE_BANKING_API_KEY: ${CORE_BANKING_API_KEY:-}
+      CORE_SIM_DEV_PASSWORD: ${CORE_SIM_DEV_PASSWORD:-password123}
+      CORE_SIM_RSA_PRIVATE_KEY_PEM: ${CORE_SIM_RSA_PRIVATE_KEY_PEM:-}
+      CORE_SIM_JWT_ISSUER: ${CORE_SIM_JWT_ISSUER:-http://localhost:4000/wondr}
+      CORE_SIM_JWT_AUDIENCE: ${CORE_SIM_JWT_AUDIENCE:-wondr-cs}
+    ports:
+      - "${CORE_SIM_HOST_PORT:-4000}:4000"
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # [3] Surrounding: Media Server SFU (mediasoup)
+  # ----------------------------------------------------------------------------
+  sfu:
+    image: ${IMAGE_PREFIX:-wondr-cs}-sfu:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: sfu/Dockerfile
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      SFU_HOST: "0.0.0.0"
+      SFU_PORT: "4100"
+      SFU_API_KEY: ${SFU_API_KEY:-}
+      SFU_RTC_PORT: ${SFU_RTC_PORT:-44400}
+      SFU_WORKERS: ${SFU_WORKERS:-1}
+      SFU_ANNOUNCED_IP: ${SFU_ANNOUNCED_IP:-127.0.0.1}
+      SFU_LISTEN_IP: "0.0.0.0"
+    ports:
+      - "${SFU_RTC_PORT:-44400}:${SFU_RTC_PORT:-44400}/udp"
+      - "${SFU_RTC_PORT:-44400}:${SFU_RTC_PORT:-44400}/tcp"
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # [4] Surrounding: Coturn (STUN/TURN NAT Relay)
+  # ----------------------------------------------------------------------------
+  coturn:
+    image: ${IMAGE_PREFIX:-wondr-cs}-coturn:${IMAGE_TAG:-latest}
+    build:
+      context: ./coturn
+      dockerfile: Dockerfile
+    environment:
+      TURN_REALM: ${TURN_REALM:-turn.local}
+      TURN_SECRET: ${TURN_SECRET:-}
+      # RFC 5737 test IP for local dev (avoids iOS Safari loopback drop & LAN blackhole; override with public IP on VPS)
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-198.51.100.1}
+      TURN_ALLOWED_PEER_IPS: ${TURN_ALLOWED_PEER_IPS:-}
+      TURN_PORT: ${TURN_PORT:-3478}
+      TURN_TLS_PORT: "5349"
+      TURN_TLS_ENABLED: ${TURN_TLS_ENABLED:-false}
+      TURN_MIN_PORT: ${TURN_MIN_PORT:-49152}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-49400}
+      TURN_TOTAL_QUOTA: ${TURN_TOTAL_QUOTA:-100}
+      TURN_MAX_BPS: ${TURN_MAX_BPS:-32000}
+    ports:
+      - "${TURN_HOST_PORT:-3478}:${TURN_PORT:-3478}/udp"
+      - "${TURN_HOST_PORT:-3478}:${TURN_PORT:-3478}/tcp"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=1m
+      - /var/lib/coturn:mode=1777,size=16m
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # [1] Main App: CS Backend (Express 5 + Socket.IO Signaling + Supervisor SSE)
+  # ----------------------------------------------------------------------------
+  backend:
+    image: ${IMAGE_PREFIX:-wondr-cs}-backend:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      oracle:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      core-sim:
+        condition: service_healthy
+      sfu:
+        condition: service_healthy
+      coturn:
+        condition: service_started
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: "3000"
+      # Internal Docker Compose service DNS overrides (so .env can keep localhost for `bun run dev`)
+      DB_CONNECT_STRING: ${DOCKER_DB_CONNECT_STRING:-oracle:1521/FREEPDB1}
+      CORE_BANKING_URL: ${DOCKER_CORE_BANKING_URL:-http://core-sim:4000}
+      WONDR_JWKS_URL: ${DOCKER_WONDR_JWKS_URL:-http://core-sim:4000/wondr/.well-known/jwks.json}
+      WONDR_JWT_ISSUER: ${WONDR_JWT_ISSUER:-http://localhost:4000/wondr}
+      WONDR_JWT_AUDIENCE: ${WONDR_JWT_AUDIENCE:-wondr-cs}
+      SFU_URL: ${DOCKER_SFU_URL:-http://sfu:4100}
+    ports:
+      - "${BACKEND_HOST_PORT:-3000}:3000"
+    restart: unless-stopped
+
+volumes:
+  oracle-data:
+    name: wondr-cs-oracle-data

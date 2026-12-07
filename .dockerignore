@@ -1,0 +1,29 @@
+# Dependencies & local build artifacts
+node_modules
+*.log
+
+# Git & IDE metadata
+.git
+.gitignore
+.DS_Store
+.agents
+.cursor
+.openidea
+
+# Secrets & local env files (never bake secrets into images)
+.env
+.env.*
+!.env.example
+coturn/.env
+coturn/certs/*
+
+# Tests, Postman, Mock UI & heavy docs (keep docs/openapi.yaml for /docs Swagger UI)
+tests
+postman
+mock
+db/docs
+docs/*
+!docs/openapi.yaml
+README.md
+CLAUDE.md
+TODO.md
