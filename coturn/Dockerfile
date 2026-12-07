@@ -7,6 +7,8 @@
 
 ARG COTURN_VERSION=4.19.2-r0
 FROM coturn/coturn:${COTURN_VERSION}
+LABEL org.opencontainers.image.source="https://github.com/AzzBAN/wondr-call-cs-backend"
+LABEL org.opencontainers.image.description="wondr Care — Coturn STUN/TURN NAT Relay"
 
 COPY --chmod=0755 start-coturn.sh /usr/local/bin/start-coturn.sh
 

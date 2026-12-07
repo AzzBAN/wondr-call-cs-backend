@@ -18,6 +18,8 @@ RUN bun install --production --frozen-lockfile \
  && rm -rf node_modules/oracledb node_modules/swagger-ui-dist node_modules/socket.io node_modules/jose
 
 FROM oven/bun:1-slim AS runtime
+LABEL org.opencontainers.image.source="https://github.com/AzzBAN/wondr-call-cs-backend"
+LABEL org.opencontainers.image.description="wondr Care — mediasoup WebRTC Audio SFU"
 WORKDIR /app
 
 ENV NODE_ENV=production \

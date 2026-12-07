@@ -14,6 +14,8 @@ RUN bun install --production --frozen-lockfile --ignore-scripts \
  && rm -rf node_modules/mediasoup
 
 FROM oven/bun:1-slim AS runtime
+LABEL org.opencontainers.image.source="https://github.com/AzzBAN/wondr-call-cs-backend"
+LABEL org.opencontainers.image.description="wondr Care — Main CS Backend (Express 5 + Socket.IO + SSE)"
 WORKDIR /app
 
 ENV NODE_ENV=production \

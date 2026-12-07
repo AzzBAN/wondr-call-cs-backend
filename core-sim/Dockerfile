@@ -14,6 +14,8 @@ RUN bun install --production --frozen-lockfile --ignore-scripts \
  && rm -rf node_modules/mediasoup node_modules/swagger-ui-dist node_modules/socket.io
 
 FROM oven/bun:1-slim AS runtime
+LABEL org.opencontainers.image.source="https://github.com/AzzBAN/wondr-call-cs-backend"
+LABEL org.opencontainers.image.description="wondr Care — Wondr Auth & Core Banking Simulator"
 WORKDIR /app
 
 ENV NODE_ENV=development \

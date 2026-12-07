@@ -46,7 +46,7 @@ services:
   # [Init] Schema Migrator (V1..V4) — reuses the Main App image
   # ----------------------------------------------------------------------------
   migrate:
-    image: ${IMAGE_PREFIX:-wondr-cs}-backend:${IMAGE_TAG:-latest}
+    image: ${IMAGE_PREFIX:-ghcr.io/azzban/wondr-cs}-backend:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -64,7 +64,7 @@ services:
   # [2] Surrounding: Wondr Core Simulator (/wondr/** Auth + /mb/** Core Banking)
   # ----------------------------------------------------------------------------
   core-sim:
-    image: ${IMAGE_PREFIX:-wondr-cs}-core-sim:${IMAGE_TAG:-latest}
+    image: ${IMAGE_PREFIX:-ghcr.io/azzban/wondr-cs}-core-sim:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: core-sim/Dockerfile
@@ -93,7 +93,7 @@ services:
   # [3] Surrounding: Media Server SFU (mediasoup)
   # ----------------------------------------------------------------------------
   sfu:
-    image: ${IMAGE_PREFIX:-wondr-cs}-sfu:${IMAGE_TAG:-latest}
+    image: ${IMAGE_PREFIX:-ghcr.io/azzban/wondr-cs}-sfu:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: sfu/Dockerfile
@@ -115,7 +115,7 @@ services:
   # [4] Surrounding: Coturn (STUN/TURN NAT Relay)
   # ----------------------------------------------------------------------------
   coturn:
-    image: ${IMAGE_PREFIX:-wondr-cs}-coturn:${IMAGE_TAG:-latest}
+    image: ${IMAGE_PREFIX:-ghcr.io/azzban/wondr-cs}-coturn:${IMAGE_TAG:-latest}
     build:
       context: ./coturn
       dockerfile: Dockerfile
@@ -152,7 +152,7 @@ services:
   # [1] Main App: CS Backend (Express 5 + Socket.IO Signaling + Supervisor SSE)
   # ----------------------------------------------------------------------------
   backend:
-    image: ${IMAGE_PREFIX:-wondr-cs}-backend:${IMAGE_TAG:-latest}
+    image: ${IMAGE_PREFIX:-ghcr.io/azzban/wondr-cs}-backend:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile

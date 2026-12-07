@@ -1,17 +1,18 @@
 # ==============================================================================
-# wondr Care · In-App Call CS — Docker & Stack Makefile
+# wondr Care · In-App Call CS — Docker & GHCR Makefile
 #
 # Services (Main App + 4 Surroundings):
-#   1. backend   (Main App)    -> Dockerfile
-#   2. core-sim  (Surrounding) -> core-sim/Dockerfile
-#   3. sfu       (Surrounding) -> sfu/Dockerfile
-#   4. coturn    (Surrounding) -> coturn/Dockerfile
+#   1. backend   (Main App)    -> Dockerfile          -> ghcr.io/azzban/wondr-cs-backend
+#   2. core-sim  (Surrounding) -> core-sim/Dockerfile -> ghcr.io/azzban/wondr-cs-core-sim
+#   3. sfu       (Surrounding) -> sfu/Dockerfile      -> ghcr.io/azzban/wondr-cs-sfu
+#   4. coturn    (Surrounding) -> coturn/Dockerfile   -> ghcr.io/azzban/wondr-cs-coturn
 #   5. oracle    (Surrounding) -> container-registry.oracle.com/database/free:23.26.4.0-lite
 # ==============================================================================
 
 SHELL := /bin/sh
 
-IMAGE_PREFIX      ?= wondr-cs
+GHCR_OWNER        ?= azzban
+IMAGE_PREFIX      ?= ghcr.io/$(GHCR_OWNER)/wondr-cs
 IMAGE_TAG         ?= latest
 ORACLE_IMAGE      ?= container-registry.oracle.com/database/free:23.26.4.0-lite
 COMPOSE_FILE      ?= docker-compose.yml
@@ -40,7 +41,10 @@ DEV_STAFF_PASSWORD ?= DevPassword123!
 
 .PHONY: help \
 	build build-all build-no-cache \
-	build-backend build-core-sim build-sfu build-coturn pull-oracle \
+	build-backend build-core-sim build-sfu build-coturn \
+	push push-all push-backend push-core-sim push-sfu push-coturn \
+	release release-backend release-core-sim release-sfu release-coturn \
+	pull pull-all pull-oracle \
 	up up-build down down-volumes restart ps images config \
 	up-oracle up-core-sim up-sfu up-coturn up-backend \
 	logs logs-backend logs-core-sim logs-sfu logs-coturn logs-oracle \
@@ -48,9 +52,9 @@ DEV_STAFF_PASSWORD ?= DevPassword123!
 	test typecheck
 
 ##@ Help
-help: ## Show all available Docker build & stack commands
-	@printf "\n\033[1mwondr Care · In-App Call CS — Docker Makefile\033[0m\n"
-	@printf "Image prefix: \033[36m$(IMAGE_PREFIX):* ($(IMAGE_TAG))\033[0m | Detected SFU IP: \033[36m$(RESOLVED_SFU_IP)\033[0m\n"
+help: ## Show all available Docker build, GHCR push & stack commands
+	@printf "\n\033[1mwondr Care · In-App Call CS — Docker & GHCR Makefile\033[0m\n"
+	@printf "Registry prefix: \033[36m$(IMAGE_PREFIX)-* ($(IMAGE_TAG))\033[0m | Detected SFU IP: \033[36m$(RESOLVED_SFU_IP)\033[0m\n"
 	@awk 'BEGIN {FS = ":.*##"} \
 		/^##@/ { printf "\n\033[1;33m%s\033[0m\n", substr($$0, 5) } \
 		/^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -77,15 +81,51 @@ build-coturn: ## [4] Build Coturn STUN/TURN surrounding image alone (coturn/Dock
 	@echo "==> Building Coturn image: $(COTURN_IMAGE)"
 	docker build $(DOCKER_BUILD_ARGS) -t $(COTURN_IMAGE) -f coturn/Dockerfile ./coturn
 
-pull-oracle: ## [5] Pull official Oracle Free DB surrounding image
-	@echo "==> Pulling Oracle Free image: $(ORACLE_IMAGE)"
-	docker pull $(ORACLE_IMAGE)
-
 build-no-cache: ## Rebuild all 4 custom Docker images without cache
 	$(MAKE) build-all DOCKER_BUILD_ARGS="--no-cache"
 
 images: ## List built project Docker images and sizes
-	@docker images --filter "reference=$(IMAGE_PREFIX)-*" --filter "reference=$(ORACLE_IMAGE)"
+	@docker images --filter "reference=$(IMAGE_PREFIX)-*" --filter "reference=wondr-cs-*" --filter "reference=$(ORACLE_IMAGE)"
+
+##@ GHCR Registry Push & Pull (ghcr.io)
+push: push-all ## Push all 4 built images to ghcr.io
+
+push-all: push-backend push-core-sim push-sfu push-coturn ## Push all 4 built images to ghcr.io sequentially
+
+push-backend: ## [1] Push Main App image to ghcr.io
+	@echo "==> Pushing $(BACKEND_IMAGE)"
+	docker push $(BACKEND_IMAGE)
+
+push-core-sim: ## [2] Push Core Simulator image to ghcr.io
+	@echo "==> Pushing $(CORE_SIM_IMAGE)"
+	docker push $(CORE_SIM_IMAGE)
+
+push-sfu: ## [3] Push Media Server SFU image to ghcr.io
+	@echo "==> Pushing $(SFU_IMAGE)"
+	docker push $(SFU_IMAGE)
+
+push-coturn: ## [4] Push Coturn image to ghcr.io
+	@echo "==> Pushing $(COTURN_IMAGE)"
+	docker push $(COTURN_IMAGE)
+
+release: build-all push-all ## Build and push all 4 images to ghcr.io
+
+release-backend: build-backend push-backend ## [1] Build and push Main App image alone
+
+release-core-sim: build-core-sim push-core-sim ## [2] Build and push Core Simulator image alone
+
+release-sfu: build-sfu push-sfu ## [3] Build and push Media Server SFU image alone
+
+release-coturn: build-coturn push-coturn ## [4] Build and push Coturn image alone
+
+pull: pull-all ## Pull all 4 GHCR images + Oracle DB image (for server deployment)
+
+pull-all: pull-oracle ## Pull all images declared in docker-compose.yml
+	$(COMPOSE) pull
+
+pull-oracle: ## [5] Pull official Oracle Free DB surrounding image
+	@echo "==> Pulling Oracle Free image: $(ORACLE_IMAGE)"
+	docker pull $(ORACLE_IMAGE)
 
 ##@ Full Stack Lifecycle (docker-compose.yml)
 up: ## Start all 5 services (+ auto schema migration) in background
