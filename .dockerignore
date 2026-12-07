@@ -17,10 +17,9 @@ node_modules
 coturn/.env
 coturn/certs/*
 
-# Tests, Postman, Mock UI & heavy docs (keep docs/openapi.yaml for /docs Swagger UI)
+# Tests, Postman & heavy docs (keep docs/openapi.yaml for /docs Swagger UI and mock/ for mock/Dockerfile)
 tests
 postman
-mock
 db/docs
 docs/*
 !docs/openapi.yaml

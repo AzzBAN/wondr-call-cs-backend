@@ -184,6 +184,27 @@ services:
       - "${BACKEND_HOST_PORT:-3000}:3000"
     restart: unless-stopped
 
+  # ----------------------------------------------------------------------------
+  # [6] Optional Surrounding: Interactive Mockup UI (Agent Workspace + Client Mobile)
+  # ----------------------------------------------------------------------------
+  mock:
+    image: ${IMAGE_PREFIX:-ghcr.io/azzban/wondr-cs}-mock:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: mock/Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+      core-sim:
+        condition: service_healthy
+    environment:
+      MOCK_PORT: "5173"
+      MOCK_BACKEND_URL: ${DOCKER_MOCK_BACKEND_URL:-http://backend:3000}
+      MOCK_CORE_URL: ${DOCKER_MOCK_CORE_URL:-http://core-sim:4000}
+    ports:
+      - "${MOCK_HOST_PORT:-5173}:5173"
+    restart: unless-stopped
+
 volumes:
   oracle-data:
     name: wondr-cs-oracle-data
