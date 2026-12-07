@@ -1,0 +1,639 @@
+# wondr Care — Frontend API Contract (Phase 1 + Phase 1.5)
+
+> **Source of Truth:** Generated directly from the implemented backend routes, Zod DTOs, domain entities, SSE stream hub, and Socket.IO signaling server.
+>
+> - **Interactive Swagger UI (live):** `http://localhost:3000/docs` *(enabled in `development`, `staging`, `test`; disabled in `production`)*
+> - **OpenAPI 3.0.3 YAML Spec:** [`docs/openapi.yaml`](./openapi.yaml) *(also served live at `GET /docs/openapi.yaml`)*
+> - **Detailed WebRTC / Socket.IO Guide:** [`docs/realtime-api.md`](./realtime-api.md)
+> - **Postman Collections:** [`postman/README.md`](../postman/README.md)
+
+---
+
+## 1. Base URLs & Environments
+
+| Service | Local URL | Purpose |
+| --- | --- | --- |
+| **wondr Care Backend (REST + SSE + Socket.IO)** | `http://localhost:3000` | Main API server (`/api/**`, `/health*`, `/ws/signaling`, `/docs`) |
+| **Core Banking & Wondr Auth Simulator (`core-sim`)** | `http://localhost:4000` | Local dev Wondr customer login (`/wondr/auth/login`, `/wondr/auth/refresh`, `/wondr/auth/logout`) |
+| **Mockup Same-Origin Proxy (Optional)** | `http://localhost:5173` | Reference UI + reverse proxy for `/api/**`, `/wondr/**`, `/ws/signaling` |
+
+---
+
+## 2. Standard Response & Error Envelopes
+
+Every JSON endpoint (except `GET /api/dashboard/stream`, which is `text/event-stream`) returns one of two shapes:
+
+### Success Envelope
+```json
+{
+  "success": true,
+  "data": {},
+  "server_time": "2026-12-07T09:00:00.000Z"
+}
+```
+
+### Error Envelope
+```json
+{
+  "success": false,
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": [
+      { "in": "body", "path": "callReason", "message": "Invalid option" }
+    ]
+  },
+  "server_time": "2026-12-07T09:00:00.000Z",
+  "server_message": "AppError: Request validation failed"
+}
+```
+> `server_message` is only returned in `development` and `staging`. Never show `server_message` to end users.
+
+### Paginated List Shape (`data`)
+```ts
+export interface Page<T> {
+  items: T[];
+  page: number;     // 1-based
+  pageSize: number; // 1..100 (default 20)
+  total: number;    // Total matching rows across all pages
+}
+```
+
+### HTTP Status & Error Code Catalog
+
+| HTTP | `error.code` | When it happens |
+| --- | --- | --- |
+| `400` | `BAD_REQUEST` | Malformed JSON, guest sending `context` on `POST /api/calls`, invalid date filter |
+| `400` | `VALIDATION_ERROR` | Zod validation failed (`error.details` = `{ in: "params" \| "query" \| "body", path: string, message: string }[]`) |
+| `401` | `UNAUTHORIZED` | Missing, invalid, or expired `Authorization: Bearer <token>` (response includes `WWW-Authenticate: Bearer`) |
+| `403` | `FORBIDDEN` | Valid token, wrong role or identity (e.g., Guest calling `/api/me/*`, Agent calling Admin endpoint, Call Token calling `POST /api/calls`) |
+| `404` | `NOT_FOUND` | Unknown route or resource not found |
+| `409` | `CONFLICT` | Active call already exists for this customer/device, or DB unique constraint conflict |
+| `409` | `INVALID_CALL_INPUT` | Invalid call UUID or `context` containing card-like digits (`13–19` digits) / `;` / `=` |
+| `409` | `INVALID_CALL_TRANSITION` | Illegal call status transition (e.g., answering a `CANCELLED` call) |
+| `409` | `AGENT_NOT_ASSIGNED` | Agent tried to act on a call assigned to another agent |
+| `409` | `CALL_NOT_ONGOING` | Action requires `status === "ONGOING"` (e.g., verify, list cards, block card, fraud report) |
+| `409` | `VERIFICATION_NOT_REQUIRED` | Caller is already `LOGGED_IN` or `VERIFIED` |
+| `409` | `VERIFICATION_LIMIT_REACHED` | Guest already failed verification 3 times (`verificationStatus === "FAILED"`) |
+| `409` | `CALLER_NOT_VERIFIED` | Agent attempted card listing, card block, or fraud report on an `UNVERIFIED` / `FAILED` guest |
+| `409` | `INVALID_TICKET_INPUT` | Invalid ticket field or missing phone on callback request |
+| `409` | `INVALID_TICKET_TRANSITION` | Illegal ticket status transition |
+| `409` | `TICKET_CLOSED` | Attempted to mutate a `COMPLETED` or `CANCELLED` ticket |
+| `409` | `TICKET_NOT_WAITING_CUSTOMER` | Customer tried to reply when ticket is not in `WAITING_CUSTOMER` |
+| `409` | `INVALID_STAFF_INPUT` | e.g., `AGENT` created without `employeeCode`, or `ADMIN`/`SUPERVISOR` with `employeeCode` |
+| `409` | `DUPLICATE_STAFF` | Email or employee code already exists |
+| `409` | `INVALID_STAFF_STATE` | Illegal agent availability change (e.g., manual switch while `BUSY` on a call) |
+| `409` | `NOT_AN_AGENT` | Non-agent staff targeted for agent-only action |
+| `409` | `DUPLICATE_CUSTOMER` | Duplicate CIF or `wondrUserId` |
+| `409` | `CUSTOMER_HAS_CALLS` | Tried to delete a customer who has call history |
+| `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `100kb` |
+| `429` | `TOO_MANY_REQUESTS` | Rate limit exceeded (`POST /api/auth/staff/login`, `POST /api/guest/session`, `POST /api/guest/tickets/lookup`, or Socket.IO handshake) |
+| `502` | `UPSTREAM_ERROR` | Core Banking call failed or timed out |
+| `503` | `SERVICE_UNAVAILABLE` | Oracle DB or SFU temporarily unavailable |
+
+---
+
+## 3. Authentication & Token Matrix
+
+All tokens MUST be passed in the HTTP header `Authorization: Bearer <token>` (never in URL query parameters).
+Responses carrying credentials (`login`, `me`, `guest/session`, `POST /api/calls`, `answer`, `session`, `turn-credentials`) include `Cache-Control: no-store`.
+
+| Token Type | How FE Obtains It | Who Uses It | Allowed Endpoints |
+| --- | --- | --- | --- |
+| **Wondr Customer JWT** (RS256) | Production: Wondr Auth SSO<br>Local dev: `POST http://localhost:4000/wondr/auth/login` | **wondr Mobile App** (logged-in customer) | `POST /api/calls`, `/api/calls/:uuid/{queue-position,cancel,hang-up,callback,session}`, `/api/turn-credentials`, `/api/me/*` |
+| **Guest Session JWT** (HS256) | `POST /api/guest/session` | **wondr Mobile App** (unauthenticated caller) | `POST /api/calls` *(no `context`)*, `/api/calls/:uuid/{queue-position,cancel,hang-up,callback,session}`, `/api/turn-credentials` |
+| **Call Token** (`session.callToken`) | Returned in `data.session.callToken` from `POST /api/calls`, `POST /api/calls/:uuid/answer`, or `POST /api/calls/:uuid/session` | **Mobile App (Caller)** & **Web Console (Agent)** | Socket.IO `/ws/signaling` (Call Socket); caller can also use it on `/api/calls/:uuid/*` & `/api/turn-credentials` *(cannot start a new call)* |
+| **Staff JWT** (HS256) | `POST /api/auth/staff/login` | **Web Console** (`AGENT`, `SUPERVISOR`, `ADMIN`) | Role-gated staff endpoints, SSE `/api/dashboard/stream` (`SUPERVISOR`/`ADMIN`), Socket.IO `/ws/signaling` Agent Socket (`AGENT`) |
+
+### Local Dev Wondr Customer Login (`core-sim`, Port `4000`)
+Not part of the production CS backend, but needed during local FE development to mint RS256 Wondr JWTs:
+
+```http
+POST http://localhost:4000/wondr/auth/login
+Content-Type: application/json
+
+{
+  "phone": "081111111111",
+  "password": "DevPassword",
+  "device_id": "ios-sim-01"
+}
+```
+Response (`200`, unwrapped JSON — note `core-sim` does **not** use the `{ success, data }` envelope):
+```json
+{
+  "access_token": "<RS256 Wondr Customer JWT>",
+  "refresh_token": "<opaque refresh token>",
+  "token_type": "Bearer",
+  "expires_in": 900,
+  "customer": {
+    "wondr_user_id": "...",
+    "cif": "CIF-...",
+    "full_name": "...",
+    "phone": "..."
+  }
+}
+```
+Use `access_token` as `Authorization: Bearer <access_token>` against `http://localhost:3000/api/**`.
+Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, device_id }`) and `POST /wondr/auth/logout` (`{ refresh_token }`).
+
+---
+
+## 4. Complete REST Endpoint Reference (50 Endpoints)
+
+### 4.1 Health
+
+| Method | Path | Auth | Status | Summary |
+| --- | --- | --- | --- | --- |
+| `GET` | `/health` | Public | `200` | Liveness check (`{ status: "ok" }`) |
+| `GET` | `/health/db` | Public | `200` / `503` | Oracle DB check (`{ status: "ok", dbTime }`) |
+
+### 4.2 Auth & Sessions
+
+| Method | Path | Auth | Status | Request Body | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/auth/staff/login` | Public *(rate-limited)* | `200` | `{ email, password }` | `StaffSessionResponse` |
+| `GET` | `/api/auth/staff/me` | Staff (any role) | `200` | — | `Staff` |
+| `POST` | `/api/guest/session` | Public *(rate-limited)* | `201` | `{ deviceId, guestName, guestPhone? }` | `GuestSessionResponse` |
+
+### 4.3 Calls — Caller (wondr Mobile App)
+
+| Method | Path | Auth | Status | Request Body | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/calls` | Wondr / Guest JWT *(not Call Token)* | `201` | `{ callReason, context? }` | `CallerCall & { session: RealtimeSession }` |
+| `GET` | `/api/calls/:uuid/queue-position` | Caller | `200` | — | `{ status, position: number \| null }` |
+| `POST` | `/api/calls/:uuid/cancel` | Caller | `200` | — | `CallerCall` |
+| `POST` | `/api/calls/:uuid/hang-up` | Caller | `200` | — | `CallerCall` |
+| `POST` | `/api/calls/:uuid/callback` | Caller *(call must be `MISSED`/`FAILED`)* | `201` | `{ phone? }` | `CustomerTicketDetail` |
+
+### 4.4 Realtime Session & TURN Credentials
+
+| Method | Path | Auth | Status | Request Body | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/calls/:uuid/session` | Caller or assigned `AGENT` | `200` | — | `{ call: CallerCall \| StaffCall, session: RealtimeSession }` |
+| `GET` | `/api/turn-credentials` | Caller or `AGENT` | `200` | — | `{ iceServers, iceExpiresAt }` |
+
+### 4.5 Calls — Agent, Supervisor & Staff
+
+| Method | Path | Auth | Status | Query / Body | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `GET` | `/api/calls` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | `?q=&status=&page=1&pageSize=20` | `Page<StaffCall>` |
+| `GET` | `/api/calls/:uuid` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | — | `StaffCall` |
+| `GET` | `/api/calls/:uuid/events` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | — | `CallEvent[]` |
+| `POST` | `/api/calls/:uuid/answer` | `AGENT` | `200` | — | `StaffCall & { session: RealtimeSession }` |
+| `POST` | `/api/calls/:uuid/reject` | `AGENT` | `200` | — | `StaffCall` |
+| `POST` | `/api/calls/:uuid/end` | `AGENT` | `200` | `{ notes? }` | `StaffCall` |
+| `PUT` | `/api/calls/:uuid/notes` | `AGENT` | `200` | `{ notes }` | `StaffCall` |
+| `POST` | `/api/calls/:uuid/verify` | `AGENT` | `200` | `{ phone, birthDate, motherMaidenName }` | `VerificationResponse` |
+| `GET` | `/api/calls/:uuid/cards` | `AGENT` *(caller must be `LOGGED_IN`/`VERIFIED`)* | `200` | — | `Card[]` |
+| `POST` | `/api/calls/:uuid/cards/:cardId/block` | `AGENT` *(caller must be `LOGGED_IN`/`VERIFIED`)* | `200` | `{ reason }` | `CardBlockedResponse` |
+| `POST` | `/api/calls/:uuid/fraud-report` | `AGENT` *(caller must be `LOGGED_IN`/`VERIFIED`)* | `200` | `{ summary }` | `StaffCall` |
+| `POST` | `/api/calls/:uuid/cancel-queued` | `SUPERVISOR` | `200` | — | `StaffCall` |
+
+### 4.6 Customer Self-Service (`/api/me`) — Logged-In wondr Customer Only
+
+| Method | Path | Auth | Status | Query / Body | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `GET` | `/api/me/calls` | Wondr Customer JWT | `200` | `?from=&to=&page=1&pageSize=20` | `Page<CallerCall>` |
+| `GET` | `/api/me/tickets` | Wondr Customer JWT | `200` | `?page=1&pageSize=20` | `Page<CustomerTicket>` |
+| `GET` | `/api/me/tickets/:ticketNo` | Wondr Customer JWT | `200` | — | `CustomerTicketDetail` |
+| `POST` | `/api/me/tickets/:ticketNo/reply` | Wondr Customer JWT | `200` | `{ message }` | `CustomerTicketDetail` |
+
+### 4.7 Mini-Tickets (Staff & Public Guest Lookup)
+
+| Method | Path | Auth | Status | Query / Body | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/tickets` | `AGENT`, `SUPERVISOR` | `201` | `{ callUuid, category?, priority?, subject, description }` | `StaffTicketDetail` |
+| `GET` | `/api/tickets` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | `?status=&category=&priority=&assignedTo=&unassigned=&overdue=&dueWithinHours=&cif=&callUuid=&q=&page=1&pageSize=20` | `Page<StaffTicket>` |
+| `GET` | `/api/tickets/:ticketNo` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | — | `StaffTicketDetail` |
+| `PATCH` | `/api/tickets/:ticketNo` | `AGENT`, `SUPERVISOR` | `200` | `{ status?, assignedTo?, priority?, message?, resolutionNotes? }` | `StaffTicketDetail` |
+| `POST` | `/api/tickets/:ticketNo/notes` | `AGENT`, `SUPERVISOR` | `200` | `{ message, isPublic }` | `StaffTicketDetail` |
+| `POST` | `/api/guest/tickets/lookup` | Public *(rate-limited)* | `200` | `{ ticketNumber, phone }` | `CustomerTicketDetail` |
+
+### 4.8 Supervisor Dashboard
+
+| Method | Path | Auth | Status | Query / Content-Type | Response |
+| --- | --- | --- | --- | --- | --- |
+| `GET` | `/api/dashboard/snapshot` | `SUPERVISOR`, `ADMIN` | `200` | `application/json` | `DashboardSnapshot` |
+| `GET` | `/api/dashboard/stream` | `SUPERVISOR`, `ADMIN` | `200` | `text/event-stream` | SSE stream (`snapshot`, `alert`, `: heartbeat`) |
+| `GET` | `/api/dashboard/callbacks` | `SUPERVISOR`, `ADMIN` | `200` | `?date=YYYY-MM-DD&handled=true\|false&page=1&pageSize=20` | `Page<CallbackItem>` |
+
+### 4.9 Staff Management
+
+| Method | Path | Auth | Status | Query / Body | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `PUT` | `/api/staff/me/availability` | `AGENT` | `200` | `{ availability: "OFFLINE" \| "AVAILABLE" \| "AWAY" }` | `Staff` |
+| `POST` | `/api/staff/:id/force-offline` | `SUPERVISOR`, `ADMIN` | `200` | `{ endActiveCall?: boolean }` | `Staff` |
+| `GET` | `/api/staff` | `SUPERVISOR`, `ADMIN` | `200` | `?q=&role=&page=1&pageSize=20` | `Page<Staff>` |
+| `GET` | `/api/staff/:id` | `SUPERVISOR`, `ADMIN` | `200` | — | `Staff` |
+| `POST` | `/api/staff` | `ADMIN` | `201` | `{ fullName, email, password, role, employeeCode? }` | `Staff` |
+| `PATCH` | `/api/staff/:id` | `ADMIN` | `200` | `{ fullName?, email?, password?, employeeCode?, isActive? }` | `Staff` |
+| `DELETE` | `/api/staff/:id` | `ADMIN` | `200` | — *(soft-deactivates staff)* | `Staff` |
+
+### 4.10 Customers (Staff)
+
+| Method | Path | Auth | Status | Query / Body | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/customers` | `ADMIN` | `201` | `{ cif, fullName, phone?, wondrUserId? }` | `Customer` |
+| `GET` | `/api/customers` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | `?q=&page=1&pageSize=20` | `Page<Customer>` |
+| `GET` | `/api/customers/:cif` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | — | `Customer` |
+| `GET` | `/api/customers/:cif/calls` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | `?from=&to=&page=1&pageSize=20` | `Page<StaffCall>` |
+| `PATCH` | `/api/customers/:cif` | `ADMIN` | `200` | `{ fullName?, phone?, wondrUserId? }` | `Customer` |
+| `DELETE` | `/api/customers/:cif` | `ADMIN` | `200` | — | `{ cif: string, deleted: true }` |
+
+---
+
+## 5. Realtime Contracts
+
+### 5.1 Supervisor Wallboard SSE (`GET /api/dashboard/stream`)
+
+Browser `EventSource` cannot send `Authorization` headers, so FE **must** consume the stream via `fetch()` + `ReadableStream` (or `@microsoft/fetch-event-source`):
+
+```ts
+const controller = new AbortController();
+const res = await fetch(`${API_BASE}/api/dashboard/stream`, {
+  headers: { Authorization: `Bearer ${staffToken}`, Accept: "text/event-stream" },
+  signal: controller.signal,
+});
+// Parse frames split by "\n\n":
+// - `id: <number>`
+// - `event: snapshot` -> JSON.parse(data) as DashboardSnapshot
+// - `event: alert`    -> JSON.parse(data) as DashboardAlert
+// - `: heartbeat`     -> keep-alive comment (ignore)
+```
+
+- **Initial push:** Immediate `snapshot` frame on connect.
+- **Updates:** Pushed after relevant changes (throttled to max 1/sec) and every 5 seconds while calls are waiting.
+- **Alerts:** `VERIFICATION_FAILED` (3 failed attempts on a guest call) and `FRAUD_REPORTED`.
+- **Stream close:** Server ends the stream automatically when the Staff JWT expires or account access is revoked. Reconnect after refreshing login.
+
+### 5.2 Socket.IO Signaling & WebRTC (`/ws/signaling`)
+
+Connect using `socket.io-client` with `transports: ["websocket"]` and `path: "/ws/signaling"`:
+
+```ts
+import { io } from "socket.io-client";
+
+// A. Agent Presence Socket (Web Console — keep open while agent is logged in)
+const agentSocket = io(API_BASE, {
+  path: "/ws/signaling",
+  transports: ["websocket"],
+  auth: { token: staffJwt },
+});
+
+// B. Call Socket (Caller or Agent — open per active call)
+const callSocket = io(API_BASE, {
+  path: "/ws/signaling",
+  transports: ["websocket"],
+  auth: { token: session.callToken },
+});
+```
+*(Handshake also accepts `Authorization: Bearer <token>` header for non-browser clients like Postman. Query-string `?token=` is always rejected.)*
+
+#### Agent Socket — Server → Client Events
+
+| Event | Payload | Purpose |
+| --- | --- | --- |
+| `agent_state` | `{ availability, statusChangedAt }` | Live agent availability sync (`OFFLINE`, `AVAILABLE`, `BUSY`, `WRAP_UP`, `AWAY`) |
+| `incoming_call` | `{ call: StaffCall, context: CallContext, priority: boolean, customer: { cif, fullName, phone } \| null, ringExpiresAt: string }` | Screen-pop when a call is dispatched (`RINGING`) — render ring countdown until `ringExpiresAt` |
+| `call_state` | Same as Call Socket `call_state` | Ring cancelled/timed out or call status change |
+| `server_shutdown` | `{ reason: string }` | Graceful backend restart notice |
+
+#### Call Socket — Client → Server Events (with Ack `{ ok: true, data }` or `{ ok: false, error }`)
+
+| Event | Request Payload | Ack `data` |
+| --- | --- | --- |
+| `get_rtp_capabilities` | `{}` | `{ rtpCapabilities }` (load into `mediasoup-client` `Device`) |
+| `create_transport` | `{ direction: "send" \| "recv" }` | `{ id, iceParameters, iceCandidates, dtlsParameters }` |
+| `connect_transport` | `{ transportId, dtlsParameters }` | `{}` |
+| `produce` | `{ transportId, rtpParameters }` | `{ producerId }` |
+| `consume` | `{ transportId, rtpCapabilities }` | `{ consumer: { id, producerId, kind: "audio", rtpParameters } \| null }` |
+| `resume_consumer` | `{ consumerId }` | `{}` |
+| `restart_ice` | `{ transportId }` | `{ iceParameters }` |
+| `media_connected` | `{ candidateType: "DIRECT" \| "RELAY" }` | `{}` |
+| `media_disconnected` | `{}` | `{}` |
+| `recording_consent` | `{ decision: "GIVEN" \| "DECLINED" }` *(Caller only)* | `{ decision, recordedAt }` |
+
+#### Call Socket — Server → Client Events
+
+| Event | Audience | Payload |
+| --- | --- | --- |
+| `call_state` | Caller & Agent | `{ uuid, status, verificationStatus, queuedAt, answeredAt, endedAt, endedBy? }` |
+| `queue_position` | Caller only | `{ uuid, position: number }` |
+| `consent_prompt` | Caller only | `{ uuid, promptText }` *(Recording consent prompt — "Tombol 1")* |
+| `consent_recorded` | Caller & Agent | `{ uuid, decision: "GIVEN" \| "DECLINED", recordedAt }` |
+| `producer_ready` | Other peer | `{ producerId }` *(Trigger `consume` + `resume_consumer`)* |
+| `peer_connection` | Caller & Agent | `{ side: "CALLER" \| "AGENT", state: "CONNECTED" \| "RECONNECTING" \| "DISCONNECTED" }` |
+| `card_blocked` | Caller & Agent | `{ uuid, cardId, blockRef, blockedAt }` |
+| `ticket_created` | Caller & Agent | `{ uuid, ticketNumber, category, priority, subject }` |
+| `server_shutdown` | All sockets | `{ reason }` |
+
+> For full `mediasoup-client` WebRTC code, ICE restart handling, and reconnect grace rules (45s), see [`docs/realtime-api.md`](./realtime-api.md).
+
+---
+
+## 6. Key State Machines & Business Rules for FE
+
+### 6.1 Call Lifecycle
+- **Priority Queue:** `BLOCK_CARD` and `FRAUD_REPORT` jump ahead of `GENERAL` and `LOGIN_ISSUE` (`priority: "EMERGENCY"` vs `"STANDARD"`).
+- **Statuses:**
+  - `QUEUED` → `RINGING` → `ONGOING` → `ENDED`
+  - Terminal non-completed states: `CANCELLED` (caller or supervisor cancelled before answer), `MISSED` (queue timeout: 180s emergency / 300s standard), `FAILED` (media/signaling failed past 45s reconnect grace or agent forced offline with `endActiveCall: true`).
+- **One Active Call Rule:** A customer or guest device can have at most 1 active (`QUEUED`/`RINGING`/`ONGOING`) call.
+- **Guest Verification:** Guests start `UNVERIFIED` (logged-in customers start `LOGGED_IN`). Agents can call `POST /api/calls/:uuid/verify` up to **3 attempts**; after 3 failures `verificationStatus` becomes `FAILED`. Protective actions (`GET .../cards`, `POST .../block`, `POST .../fraud-report`) require `LOGGED_IN` or `VERIFIED`.
+
+### 6.2 Agent Availability
+- **Manual transitions** (`PUT /api/staff/me/availability`): `OFFLINE`, `AVAILABLE`, `AWAY`.
+- **System-managed transitions:** `BUSY` (during `RINGING` / `ONGOING`), `WRAP_UP` (auto-entered for 30s after call ends, then auto-returns to `AVAILABLE` unless changed).
+- **Ring Timeout:** If an agent ignores a `RINGING` call for 30s, the call re-queues and the agent is moved to `AWAY`.
+- **Presence Grace:** If the agent's Socket.IO connection drops for > 15s, the agent is marked `OFFLINE`.
+
+### 6.3 Mini-Ticket Lifecycle & Customer Stepper
+- **Valid Transitions:**
+  - `CREATED` → `IN_PROGRESS` | `CANCELLED`
+  - `IN_PROGRESS` → `WAITING_CUSTOMER` | `COMPLETED`
+  - `WAITING_CUSTOMER` → `IN_PROGRESS` *(via customer reply or staff update)* | `CANCELLED` *(or auto-cancelled after 7 days without customer reply)*
+- **SLA Clock:** `URGENT` = 4h, `HIGH` = 24h, `MEDIUM` = 72h, `LOW` = 120h. SLA pauses while `WAITING_CUSTOMER` (never counted as `overdue`).
+- **Customer 3-Stage Stepper (`stage` / `stageLabel` / `needsAction`):**
+  - `CREATED` → Stage `1` (`"Dibuat"`, `needsAction: false`)
+  - `IN_PROGRESS` → Stage `2` (`"Diproses"`, `needsAction: false`)
+  - `WAITING_CUSTOMER` → Stage `2` (`"Diproses"`, `needsAction: true` → render reply box)
+  - `COMPLETED` → Stage `3` (`"Selesai"`, `needsAction: false`)
+  - `CANCELLED` → Stage `3` (`"Dibatalkan"`, `needsAction: false`)
+
+---
+
+## 7. Ready-to-Use TypeScript Types (`types/api.ts`)
+
+FE can either generate types directly from `docs/openapi.yaml`:
+```bash
+npx openapi-typescript docs/openapi.yaml -o src/types/openapi.d.ts
+```
+or copy these exact interfaces matching the backend DTOs:
+
+```ts
+export interface ApiSuccess<T> {
+  success: true;
+  data: T;
+  server_time: string;
+}
+
+export interface ApiErrorBody {
+  success: false;
+  error: {
+    code: string;
+    message: string;
+    details?: Array<{ in: "params" | "query" | "body"; path: string; message: string }> | unknown;
+  };
+  server_time: string;
+  server_message?: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+}
+
+export type StaffRole = "AGENT" | "SUPERVISOR" | "ADMIN";
+export type AgentAvailability = "OFFLINE" | "AVAILABLE" | "BUSY" | "WRAP_UP" | "AWAY";
+export type ManualAgentAvailability = "OFFLINE" | "AVAILABLE" | "AWAY";
+export type CallerType = "AUTHENTICATED" | "GUEST";
+export type CallReason = "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT";
+export type CallStatus = "QUEUED" | "RINGING" | "ONGOING" | "ENDED" | "MISSED" | "CANCELLED" | "FAILED";
+export type VerificationStatus = "LOGGED_IN" | "UNVERIFIED" | "VERIFIED" | "FAILED";
+export type EndedBy = "CALLER" | "AGENT" | "SYSTEM";
+export type CandidateType = "DIRECT" | "RELAY";
+export type CardBlockReason = "LOST" | "STOLEN" | "FRAUD" | "OTHER";
+export type TicketStatus = "CREATED" | "IN_PROGRESS" | "WAITING_CUSTOMER" | "COMPLETED" | "CANCELLED";
+export type TicketCategory =
+  | "LOGIN_ISSUE"
+  | "CARD_REPLACEMENT"
+  | "FRAUD_INVESTIGATION"
+  | "TRANSACTION_DISPUTE"
+  | "GENERAL";
+export type TicketPriority = "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+export type TicketEventType =
+  | "CREATED"
+  | "ASSIGNED"
+  | "STATUS_CHANGED"
+  | "PUBLIC_UPDATE"
+  | "INTERNAL_NOTE"
+  | "CUSTOMER_REPLY";
+export type QueuePriority = "EMERGENCY" | "STANDARD";
+
+export interface Staff {
+  id: number;
+  fullName: string;
+  email: string;
+  role: StaffRole;
+  isActive: boolean;
+  lastLoginAt: string | null;
+  agent: {
+    employeeCode: string;
+    availability: AgentAvailability;
+    statusChangedAt: string;
+  } | null;
+}
+
+export interface StaffSession {
+  token: string;
+  tokenType: "Bearer";
+  expiresAt: string;
+  staff: Staff;
+}
+
+export interface GuestSession {
+  token: string;
+  tokenType: "Bearer";
+  expiresAt: string;
+  callUuid: string;
+}
+
+export interface IceServer {
+  urls: string[];
+  username: string;
+  credential: string;
+}
+
+export interface RealtimeSession {
+  callToken: string;
+  expiresAt: string;
+  signalingPath: string;
+  iceServers: IceServer[];
+  iceExpiresAt: string;
+  reconnect: { graceSec: number; retryDelaysMs: number[] };
+}
+
+export interface CallerCall {
+  uuid: string;
+  status: CallStatus;
+  callReason: CallReason;
+  verificationStatus: VerificationStatus;
+  queuedAt: string;
+  answeredAt: string | null;
+  endedAt: string | null;
+}
+
+export interface StaffCall {
+  uuid: string;
+  callerType: CallerType;
+  customerId: number | null;
+  deviceId: string;
+  guestName: string | null;
+  guestPhone: string | null;
+  callReason: CallReason;
+  verificationStatus: VerificationStatus;
+  failedVerifications: number;
+  verifiedBy: number | null;
+  verifiedAt: string | null;
+  agentId: number | null;
+  status: CallStatus;
+  queuedAt: string;
+  answeredAt: string | null;
+  endedAt: string | null;
+  durationSec: number | null;
+  endedBy: EndedBy | null;
+  agentNotes: string | null;
+  candidateType: CandidateType | null;
+}
+
+export interface Customer {
+  id: number;
+  cif: string;
+  fullName: string;
+  phone: string | null;
+  hasWondrAccount: boolean;
+}
+
+export interface Card {
+  id: number;
+  cardType: string;
+  maskedNumber: string;
+  status: string;
+  maskedAccountNumber: string;
+}
+
+export interface StaffTicket {
+  ticketNumber: string;
+  subject: string;
+  category: TicketCategory;
+  priority: TicketPriority;
+  status: TicketStatus;
+  callUuid: string | null;
+  customer: { cif: string; fullName: string } | null;
+  contactPhone: string | null;
+  createdBy: number | null;
+  assignedTo: { id: number; fullName: string } | null;
+  resolutionNotes: string | null;
+  slaDueAt: string;
+  overdue: boolean;
+  resolvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffTicketEvent {
+  type: TicketEventType;
+  fromStatus: TicketStatus | null;
+  toStatus: TicketStatus | null;
+  actorType: "SYSTEM" | "CALLER" | "AGENT" | "SUPERVISOR" | "ADMIN";
+  actorId: number | null;
+  actorName: string | null;
+  isPublic: boolean;
+  message: string | null;
+  occurredAt: string;
+}
+
+export interface StaffTicketDetail extends StaffTicket {
+  description: string;
+  events: StaffTicketEvent[];
+}
+
+export interface CustomerTicket {
+  ticketNumber: string;
+  subject: string;
+  category: TicketCategory;
+  status: TicketStatus;
+  stage: 1 | 2 | 3;
+  stageLabel: "Dibuat" | "Diproses" | "Selesai" | "Dibatalkan";
+  needsAction: boolean;
+  slaDueAt: string | null;
+  resolutionNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerTicketEvent {
+  type: "CREATED" | "STATUS_CHANGED" | "PUBLIC_UPDATE" | "CUSTOMER_REPLY";
+  status: TicketStatus | null;
+  message: string | null;
+  time: string;
+  fromBank: boolean;
+}
+
+export interface CustomerTicketDetail extends CustomerTicket {
+  events: CustomerTicketEvent[];
+}
+
+export interface DashboardSnapshot {
+  queue: {
+    emergency: number;
+    standard: number;
+    averageWaitSec: number;
+    longestWaitSec: number;
+    emergencySlaBreached: boolean;
+    calls: Array<{
+      uuid: string;
+      position: number;
+      callReason: CallReason;
+      priority: QueuePriority;
+      callerType: CallerType;
+      waitSec: number;
+      status: "QUEUED";
+    }>;
+  };
+  activeCalls: number;
+  today: {
+    total: number;
+    ended: number;
+    missed: number;
+    cancelled: number;
+    failed: number;
+    abandonedRatePct: number;
+    averageHandleSec: number | null;
+    averageAnswerSec: { emergency: number | null; standard: number | null };
+  };
+  agents: {
+    counts: Record<AgentAvailability, number>;
+    roster: Array<{
+      id: number;
+      fullName: string;
+      employeeCode: string;
+      availability: AgentAvailability;
+      statusChangedAt: string;
+      currentCallUuid: string | null;
+    }>;
+  };
+  tickets: { open: number; overdue: number; unassigned: number };
+  generatedAt: string;
+}
+
+export interface DashboardAlert {
+  kind: "VERIFICATION_FAILED" | "FRAUD_REPORTED";
+  callUuid: string;
+  agentId: number | null;
+  at: string;
+}
+
+export interface CallbackItem {
+  uuid: string;
+  status: "MISSED" | "FAILED";
+  callReason: CallReason;
+  callerName: string | null;
+  callbackPhone: string | null;
+  cif: string | null;
+  endedAt: string;
+  ticketNumber: string | null;
+}
+```

@@ -1,6 +1,6 @@
 import { AggregateRoot } from "../aggregate-root";
 import { AgentNotAssigned, CallerNotVerified, CallNotOngoing, InvalidCallInput, InvalidCallTransition, VerificationLimitReached, VerificationNotRequired } from "./call.errors";
-import { agent, CALLER, SYSTEM, type Actor, type CallEvent, type CallEventType } from "./call-session.events";
+import { agent, CALLER, supervisor, SYSTEM, type Actor, type CallEvent, type CallEventType } from "./call-session.events";
 
 // =============================================================================
 // Value objects
@@ -24,6 +24,76 @@ export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
 
 export const ENDED_BY = ["CALLER", "AGENT", "SYSTEM"] as const;
 export type EndedBy = (typeof ENDED_BY)[number];
+
+/** Which route the audio takes to the SFU (PRD §4.4.A). Matches ck_call_candidate. */
+export const CANDIDATE_TYPES = ["DIRECT", "RELAY"] as const;
+export type CandidateType = (typeof CANDIDATE_TYPES)[number];
+
+/** The two participants of a call, for connection events. */
+export const CALL_SIDES = ["CALLER", "AGENT"] as const;
+export type CallSide = (typeof CALL_SIDES)[number];
+
+export const CONSENT_DECISIONS = ["GIVEN", "DECLINED"] as const;
+export type ConsentDecision = (typeof CONSENT_DECISIONS)[number];
+
+/**
+ * Non-sensitive hint a logged-in customer sends when calling from a transaction or card screen
+ * (PRD §7.2). Stored in the CREATED event's detail as `txRef=…;type=…;status=…;cardLast4=…`.
+ */
+export type CallContext = { txRef?: string; txType?: string; txStatus?: string; cardLast4?: string };
+
+// Detail key for each context field, in the order they are written.
+const CONTEXT_KEYS: readonly (readonly [keyof CallContext, string])[] = [
+  ["txRef", "txRef"],
+  ["txType", "type"],
+  ["txStatus", "status"],
+  ["cardLast4", "cardLast4"],
+];
+
+const MAX_CONTEXT_VALUE = 40;
+
+/**
+ * One context value. The detail is `key=value;…`, so `;` and `=` would corrupt it, and a run of 13-19 digits
+ * could be a card number that must never reach the audit trail (spec §17). Whitespace is ignored when looking
+ * for the digit run, so "5264 1234 5678 9012" is refused too.
+ */
+function contextValue(value: string, field: string): string {
+  const v = value.trim();
+  if (v.length === 0) throw new InvalidCallInput(`context.${field} must not be empty`);
+  if (v.length > MAX_CONTEXT_VALUE) throw new InvalidCallInput(`context.${field} must be at most ${MAX_CONTEXT_VALUE} characters`);
+  if (/[;=]/.test(v) || /[\u0000-\u001f\u007f]/.test(v)) throw new InvalidCallInput(`context.${field} contains characters that are not allowed`);
+  if (/\d{13,19}/.test(v.replace(/\s/g, ""))) throw new InvalidCallInput(`context.${field} looks like a card number`);
+  return v;
+}
+
+/** Validates the context and renders the CREATED detail; null when there is nothing to store. */
+export function formatCallContext(context: CallContext | undefined): string | null {
+  if (!context) return null;
+  const parts: string[] = [];
+  for (const [field, key] of CONTEXT_KEYS) {
+    const raw = context[field];
+    if (raw === undefined) continue;
+    const value = contextValue(raw, field);
+    if (field === "cardLast4" && !/^\d{4}$/.test(value)) throw new InvalidCallInput("context.cardLast4 must be exactly 4 digits");
+    parts.push(`${key}=${value}`);
+  }
+  return parts.length === 0 ? null : parts.join(";");
+}
+
+/** Reads a CREATED event's detail back into a context (anything unknown is ignored). */
+export function parseCallContext(detail: string | null): CallContext {
+  const context: CallContext = {};
+  if (!detail) return context;
+  for (const part of detail.split(";")) {
+    const at = part.indexOf("=");
+    if (at < 0) continue;
+    const key = part.slice(0, at);
+    const value = part.slice(at + 1);
+    const field = CONTEXT_KEYS.find(([, k]) => k === key)?.[0];
+    if (field) context[field] = value;
+  }
+  return context;
+}
 
 /** Spec rule #6: after this many failed verifications the call's verification becomes FAILED. */
 export const MAX_VERIFICATION_ATTEMPTS = 3;
@@ -142,10 +212,20 @@ export type CallSessionState = {
   durationSec: number | null;
   endedBy: EndedBy | null;
   agentNotes: string | null;
+  candidateType: CandidateType | null;
 };
 
-/** What the row looked like when loaded; save() uses it for the conditional UPDATE. */
-export type LoadedVersion = { status: CallStatus; verificationStatus: VerificationStatus };
+/**
+ * What the row looked like when loaded; save() makes its UPDATE conditional on it. The agent is part of it
+ * because a call can leave an agent and come back to another one while status stays RINGING (a sweep that
+ * loaded the old state must not overwrite the new ring).
+ */
+export type LoadedVersion = { status: CallStatus; verificationStatus: VerificationStatus; agentId: number | null };
+
+/** Columns the repository may UPDATE; the rest (uuid, caller type, device, reason, queued_at) never change. */
+export type CallColumn = Exclude<keyof CallSessionState, "id" | "uuid" | "callerType" | "deviceId" | "callReason" | "queuedAt">;
+
+const sameValue = (a: unknown, b: unknown): boolean => (a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b);
 
 /**
  * Aggregate root for one call: CALL_SESSION plus its CALL_EVENT audit trail.
@@ -156,7 +236,8 @@ export class CallSession extends AggregateRoot<CallEvent> {
   private constructor(
     private state: CallSessionState,
     private failedVerifications: number,
-    private loaded: LoadedVersion | null,
+    /** The state as stored; null for a call that was never saved. */
+    private loadedState: CallSessionState | null,
   ) {
     super();
   }
@@ -164,7 +245,8 @@ export class CallSession extends AggregateRoot<CallEvent> {
   // ---------------------------------------------------------------- creation
 
   /** Logged-in wondr customer (identity comes from the wondr token). Spec rule #2. */
-  static startAuthenticated(input: { customerId: number; deviceId: string; callReason: CallReason; now: Date }): CallSession {
+  static startAuthenticated(input: { customerId: number; deviceId: string; callReason: CallReason; context?: CallContext; now: Date }): CallSession {
+    const contextDetail = formatCallContext(input.context);
     const call = new CallSession(
       {
         ...CallSession.blank(input.now),
@@ -177,15 +259,19 @@ export class CallSession extends AggregateRoot<CallEvent> {
       0,
       null,
     );
-    call.emit("CREATED", CALLER, input.now);
+    call.emit("CREATED", CALLER, input.now, contextDetail);
     return call;
   }
 
-  /** Caller who cannot log in. Unverified until an agent verifies them. Spec §8, rule #3. */
-  static startGuest(input: { deviceId: string; guestName: string; guestPhone?: string | null; callReason: CallReason; now: Date }): CallSession {
+  /**
+   * Caller who cannot log in. Unverified until an agent verifies them. Spec §8, rule #3.
+   * `uuid` is the id the guest token was issued for (one token, one call); omit it to generate one.
+   */
+  static startGuest(input: { uuid?: string; deviceId: string; guestName: string; guestPhone?: string | null; callReason: CallReason; now: Date }): CallSession {
     const call = new CallSession(
       {
         ...CallSession.blank(input.now),
+        ...(input.uuid === undefined ? {} : { uuid: CallUuid.of(input.uuid) }),
         callerType: "GUEST",
         customerId: null,
         deviceId: boundedText(input.deviceId, 64, "deviceId"),
@@ -203,7 +289,7 @@ export class CallSession extends AggregateRoot<CallEvent> {
 
   /** Rebuilds a stored call. Only the repository should call this. */
   static restore(state: CallSessionState, failedVerifications: number): CallSession {
-    return new CallSession({ ...state }, failedVerifications, { status: state.status, verificationStatus: state.verificationStatus });
+    return new CallSession({ ...state }, failedVerifications, { ...state });
   }
 
   private static blank(now: Date): Omit<CallSessionState, "callerType" | "callReason" | "verificationStatus" | "deviceId"> {
@@ -223,6 +309,7 @@ export class CallSession extends AggregateRoot<CallEvent> {
       durationSec: null,
       endedBy: null,
       agentNotes: null,
+      candidateType: null,
     };
   }
 
@@ -253,6 +340,18 @@ export class CallSession extends AggregateRoot<CallEvent> {
     return timedOutAgent;
   }
 
+  /**
+   * A supervisor or admin takes the ringing agent offline: the call goes back to the queue (queued_at kept).
+   * The event reuses REJECTED with the forcing staff member as actor. Returns the agent who was ringing.
+   */
+  returnToQueue(by: Actor, now: Date, why: string): number {
+    const ringingAgent = this.state.agentId;
+    this.moveTo("QUEUED");
+    this.state.agentId = null;
+    this.emit("REJECTED", by, now, `${boundedText(why, 200, "why")};agentId=${ringingAgent}`);
+    return ringingAgent!;
+  }
+
   /** Spec rule #12: nobody picked it up in time. */
   markMissed(now: Date): void {
     this.moveTo("MISSED");
@@ -272,10 +371,19 @@ export class CallSession extends AggregateRoot<CallEvent> {
 
   /** Caller hangs up before an agent answers. Returns the ringing agent to free, if any. */
   cancelByCaller(now: Date): number | null {
+    return this.cancel("CALLER", CALLER, now);
+  }
+
+  /** PRD §3.2: a supervisor removes a waiting or ringing call. Returns the ringing agent to free, if any. */
+  cancelBySupervisor(supervisorId: number, now: Date): number | null {
+    return this.cancel("SYSTEM", supervisor(supervisorId), now);
+  }
+
+  private cancel(endedBy: EndedBy, actor: Actor, now: Date): number | null {
     const ringingAgent = this.state.agentId;
     this.moveTo("CANCELLED");
-    this.finish("CALLER", now);
-    this.emit("CANCELLED", CALLER, now);
+    this.finish(endedBy, now);
+    this.emit("CANCELLED", actor, now);
     return ringingAgent;
   }
 
@@ -306,6 +414,48 @@ export class CallSession extends AggregateRoot<CallEvent> {
     this.assertAssigned(agentId);
     if (this.state.status !== "ONGOING" && this.state.status !== "ENDED") throw new CallNotOngoing();
     this.state.agentNotes = optionalBoundedText(notes, 1000, "agentNotes");
+  }
+
+  // ---------------------------------------------------------------- connection and consent events (ONGOING only)
+
+  /**
+   * The audio reached the SFU (or came back after a drop). The caller's latest candidate type wins; the
+   * agent's is kept only while nothing is known yet, because the caller's network is the one that varies.
+   */
+  recordMediaConnected(side: CallSide, candidate: CandidateType, reconnected: boolean, now: Date): void {
+    const actor = this.connectionActor(side);
+    if (side === "CALLER" || this.state.candidateType === null) this.state.candidateType = candidate;
+    this.emit(reconnected ? "MEDIA_RECONNECTED" : "MEDIA_CONNECTED", actor, now, `side=${side};candidate=${candidate}`);
+  }
+
+  recordMediaDisconnected(side: CallSide, now: Date): void {
+    this.emit("MEDIA_DISCONNECTED", this.connectionActor(side), now, `side=${side}`);
+  }
+
+  recordSignalingDisconnected(side: CallSide, now: Date): void {
+    this.emit("SIGNALING_DISCONNECTED", this.connectionActor(side), now, `side=${side}`);
+  }
+
+  recordSignalingReconnected(side: CallSide, now: Date): void {
+    this.emit("SIGNALING_RECONNECTED", this.connectionActor(side), now, `side=${side}`);
+  }
+
+  /** The caller answered the recording prompt (PRD §4.4.B). Declining changes nothing else about the call. */
+  recordRecordingConsent(decision: ConsentDecision, textVersion: string, now: Date): void {
+    if (this.state.status !== "ONGOING") throw new CallNotOngoing();
+    this.emit(decision === "GIVEN" ? "RECORDING_CONSENT_GIVEN" : "RECORDING_CONSENT_DECLINED", CALLER, now, `textVersion=${boundedText(textVersion, 20, "textVersion")}`);
+  }
+
+  /** A follow-up ticket was created for this call. Allowed in every status: agents also write tickets during wrap-up. */
+  recordTicketCreated(by: Actor, ticketNumber: string, now: Date): void {
+    this.emit("TICKET_CREATED", by, now, `ticket=${boundedText(ticketNumber, 30, "ticketNumber")}`);
+  }
+
+  private connectionActor(side: CallSide): Actor {
+    if (this.state.status !== "ONGOING") throw new CallNotOngoing();
+    if (side === "CALLER") return CALLER;
+    if (this.state.agentId === null) throw new AgentNotAssigned();
+    return agent(this.state.agentId);
   }
 
   // ---------------------------------------------------------------- verification (guest only)
@@ -357,10 +507,16 @@ export class CallSession extends AggregateRoot<CallEvent> {
     // change phone, transactions) must NOT be added to ProtectiveAction: they need LOGGED_IN.
   }
 
-  /** Record a block that core banking already confirmed. `blockRef` comes from core banking. */
-  recordCardBlocked(agentId: number, cardId: number, blockRef: string, now: Date): void {
+  /**
+   * Record a block that core banking already confirmed (PRD §5.2.D): `last4=1234;reason=LOST;core_ref=BLK-…`.
+   * Only the last four digits of the card are ever stored.
+   */
+  recordCardBlocked(agentId: number, block: { last4: string; reason: string; blockRef: string }, now: Date): void {
     this.assertCanPerform(agentId, "BLOCK_CARD");
-    this.emit("CARD_BLOCKED", agent(agentId), now, `cardId=${cardId} blockRef=${blockRef}`);
+    if (!/^\d{4}$/.test(block.last4)) throw new InvalidCallInput("last4 must be exactly 4 digits");
+    const reason = boundedText(block.reason, 20, "reason");
+    const blockRef = boundedText(block.blockRef, 60, "blockRef");
+    this.emit("CARD_BLOCKED", agent(agentId), now, `last4=${block.last4};reason=${reason};core_ref=${blockRef}`);
   }
 
   recordFraudReported(agentId: number, summary: string, now: Date): void {
@@ -400,6 +556,13 @@ export class CallSession extends AggregateRoot<CallEvent> {
   get failedVerificationCount(): number {
     return this.failedVerifications;
   }
+  get candidateType(): CandidateType | null {
+    return this.state.candidateType;
+  }
+  /** The CALL_EVENT rows that save() will write, without taking them. */
+  pendingEvents(): readonly CallEvent[] {
+    return this.peek();
+  }
 
   /** Copy of the full state, for the repository and response mappers. */
   snapshot(): Readonly<CallSessionState> {
@@ -408,13 +571,30 @@ export class CallSession extends AggregateRoot<CallEvent> {
 
   /** null for a new call (INSERT); otherwise the values the UPDATE must still match. */
   get loadedVersion(): LoadedVersion | null {
-    return this.loaded;
+    const l = this.loadedState;
+    return l && { status: l.status, verificationStatus: l.verificationStatus, agentId: l.agentId };
+  }
+
+  /**
+   * Columns that differ from what was loaded. The repository updates only these, so two requests that touch
+   * different columns (agent notes vs a media event) do not overwrite each other with stale values.
+   */
+  changedColumns(): CallColumn[] {
+    const before = this.loadedState;
+    if (before === null) return [];
+    const after = this.state;
+    const columns: CallColumn[] = [];
+    for (const key of Object.keys(after) as (keyof CallSessionState)[]) {
+      if (key === "id" || key === "uuid" || key === "callerType" || key === "deviceId" || key === "callReason" || key === "queuedAt") continue;
+      if (!sameValue(before[key], after[key])) columns.push(key);
+    }
+    return columns;
   }
 
   /** Repository calls this after a successful save. */
   markSaved(id: number): void {
     this.state.id = id;
-    this.loaded = { status: this.state.status, verificationStatus: this.state.verificationStatus };
+    this.loadedState = { ...this.state };
   }
 
   // ---------------------------------------------------------------- helpers
@@ -478,6 +658,7 @@ export type CallSessionSummary = {
   durationSec: number | null;
   endedBy: EndedBy | null;
   agentNotes: string | null;
+  candidateType: CandidateType | null;
 };
 
 export function toCallSessionSummary(call: CallSession): CallSessionSummary {
@@ -503,5 +684,6 @@ export function toCallSessionSummary(call: CallSession): CallSessionSummary {
     durationSec: s.durationSec,
     endedBy: s.endedBy,
     agentNotes: s.agentNotes,
+    candidateType: s.candidateType,
   };
 }

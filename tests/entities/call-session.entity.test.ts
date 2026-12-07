@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CALL_STATUSES, CallSession, CallUuid, canTransition, isFinal, isPriorityReason } from "../../src/entities/call/call-session.entity";
+import { CALL_STATUSES, CallSession, CallUuid, canTransition, isFinal, isPriorityReason, parseCallContext } from "../../src/entities/call/call-session.entity";
 import {
   AgentNotAssigned,
   CallerNotVerified,
@@ -210,9 +210,15 @@ describe("protective actions (spec rules #7, #9)", () => {
     const call = ongoingGuest();
     call.recordVerificationSuccess(AGENT, 42, at(30));
     call.pullEvents();
-    call.recordCardBlocked(AGENT, 501, "BLK-123", at(40));
+    call.recordCardBlocked(AGENT, { last4: "1234", reason: "LOST", blockRef: "BLK-123" }, at(40));
     const [event] = call.pullEvents();
-    expect(event).toMatchObject({ type: "CARD_BLOCKED", detail: "cardId=501 blockRef=BLK-123" });
+    expect(event).toMatchObject({ type: "CARD_BLOCKED", detail: "last4=1234;reason=LOST;core_ref=BLK-123" });
+  });
+
+  test("only the last four digits of a card may be recorded", () => {
+    const call = ongoingGuest();
+    call.recordVerificationSuccess(AGENT, 42, at(30));
+    expect(() => call.recordCardBlocked(AGENT, { last4: "5264123412341234", reason: "LOST", blockRef: "BLK-1" }, at(40))).toThrow(InvalidCallInput);
   });
 
   test("logged-in caller can report fraud", () => {
@@ -231,7 +237,7 @@ describe("persistence hooks", () => {
     call.ring(AGENT, at(1));
     call.markSaved(123);
     expect(call.id).toBe(123);
-    expect(call.loadedVersion).toEqual({ status: "RINGING", verificationStatus: "LOGGED_IN" });
+    expect(call.loadedVersion).toEqual({ status: "RINGING", verificationStatus: "LOGGED_IN", agentId: AGENT });
   });
 
   test("pullEvents empties the pending list", () => {
@@ -245,4 +251,163 @@ test("BLOCK_CARD and FRAUD_REPORT are priority reasons (spec rule #13)", () => {
   expect(isPriorityReason("BLOCK_CARD")).toBe(true);
   expect(isPriorityReason("FRAUD_REPORT")).toBe(true);
   expect(isPriorityReason("GENERAL")).toBe(false);
+});
+
+describe("call context (PRD §7.2)", () => {
+  const withContext = (context: Parameters<typeof CallSession.startAuthenticated>[0]["context"]) =>
+    CallSession.startAuthenticated({ customerId: 1, deviceId: "dev-1", callReason: "GENERAL", context, now: T0 });
+
+  test("is stored as key=value pairs in the CREATED detail and read back", () => {
+    const call = withContext({ txRef: "TRX-99812", txType: "QRIS", txStatus: "PENDING", cardLast4: "1234" });
+    const [created] = call.pullEvents();
+    expect(created!.detail).toBe("txRef=TRX-99812;type=QRIS;status=PENDING;cardLast4=1234");
+    expect(parseCallContext(created!.detail)).toEqual({ txRef: "TRX-99812", txType: "QRIS", txStatus: "PENDING", cardLast4: "1234" });
+  });
+
+  test("no context means no detail; unknown keys are ignored when reading", () => {
+    expect(withContext(undefined).pullEvents()[0]!.detail).toBeNull();
+    expect(withContext({}).pullEvents()[0]!.detail).toBeNull();
+    expect(parseCallContext("other=1;txRef=A")).toEqual({ txRef: "A" });
+    expect(parseCallContext(null)).toEqual({});
+  });
+
+  test("values that could corrupt the detail or hide a card number are rejected", () => {
+    for (const bad of ["a;b", "a=b", "a\nb", "x".repeat(41), "5264123412341234", "1234567890123", "5264 1234 5678 9012", "  "]) {
+      expect(() => withContext({ txRef: bad })).toThrow(InvalidCallInput);
+    }
+    expect(() => withContext({ cardLast4: "12345" })).toThrow(InvalidCallInput);
+    expect(() => withContext({ cardLast4: "12ab" })).toThrow(InvalidCallInput);
+    expect(withContext({ txRef: "TRX-123456789012" }).status).toBe("QUEUED"); // 12 digits is not a card number
+    expect(withContext({ txRef: "x".repeat(40) }).status).toBe("QUEUED");
+  });
+});
+
+describe("guest uuid", () => {
+  test("a guest call can be created with the id its token carries", () => {
+    const call = CallSession.startGuest({ uuid: "GUEST-TOKEN-UUID", deviceId: "d", guestName: "Budi", callReason: "GENERAL", now: T0 });
+    expect(call.uuid.value).toBe("GUEST-TOKEN-UUID");
+    expect(() => CallSession.startGuest({ uuid: "x".repeat(27), deviceId: "d", guestName: "Budi", callReason: "GENERAL", now: T0 })).toThrow(InvalidCallInput);
+  });
+});
+
+describe("supervisor cancel and forced return to the queue", () => {
+  test("a supervisor cancels a queued call: CANCELLED by SYSTEM, event actor SUPERVISOR", () => {
+    const call = authCall();
+    call.pullEvents();
+    expect(call.cancelBySupervisor(12, at(5))).toBeNull();
+    expect(call.snapshot()).toMatchObject({ status: "CANCELLED", endedBy: "SYSTEM", endedAt: at(5) });
+    expect(call.pullEvents()).toEqual([{ type: "CANCELLED", actor: { type: "SUPERVISOR", id: 12 }, detail: null, occurredAt: at(5) }]);
+  });
+
+  test("a supervisor cancels a ringing call and learns which agent to free; ongoing calls cannot be cancelled", () => {
+    const ringing = authCall();
+    ringing.ring(AGENT, at(1));
+    expect(ringing.cancelBySupervisor(12, at(2))).toBe(AGENT);
+    expect(() => ongoingGuest().cancelBySupervisor(12, at(10))).toThrow(InvalidCallTransition);
+  });
+
+  test("returnToQueue keeps queued_at, clears the agent and names who forced it", () => {
+    const call = authCall();
+    call.ring(AGENT, at(1));
+    call.pullEvents();
+    expect(call.returnToQueue({ type: "ADMIN", id: 3 }, at(9), "forced offline")).toBe(AGENT);
+    expect(call.snapshot()).toMatchObject({ status: "QUEUED", agentId: null, queuedAt: T0 });
+    expect(call.pullEvents()).toEqual([{ type: "REJECTED", actor: { type: "ADMIN", id: 3 }, detail: `forced offline;agentId=${AGENT}`, occurredAt: at(9) }]);
+    expect(() => call.returnToQueue({ type: "ADMIN", id: 3 }, at(10), "again")).toThrow(InvalidCallTransition);
+  });
+});
+
+describe("connection events (PRD §4.4.C)", () => {
+  test("media connected records the side and candidate; the caller's latest value wins, the agent's only fills a gap", () => {
+    const call = ongoingGuest();
+    call.recordMediaConnected("AGENT", "DIRECT", false, at(10));
+    expect(call.candidateType).toBe("DIRECT");
+    call.recordMediaConnected("CALLER", "RELAY", false, at(11));
+    expect(call.candidateType).toBe("RELAY");
+    call.recordMediaConnected("AGENT", "DIRECT", true, at(12));
+    expect(call.candidateType).toBe("RELAY");
+    call.recordMediaConnected("CALLER", "DIRECT", true, at(13));
+    expect(call.candidateType).toBe("DIRECT");
+    expect(call.pullEvents()).toEqual([
+      { type: "MEDIA_CONNECTED", actor: { type: "AGENT", id: AGENT }, detail: "side=AGENT;candidate=DIRECT", occurredAt: at(10) },
+      { type: "MEDIA_CONNECTED", actor: { type: "CALLER" }, detail: "side=CALLER;candidate=RELAY", occurredAt: at(11) },
+      { type: "MEDIA_RECONNECTED", actor: { type: "AGENT", id: AGENT }, detail: "side=AGENT;candidate=DIRECT", occurredAt: at(12) },
+      { type: "MEDIA_RECONNECTED", actor: { type: "CALLER" }, detail: "side=CALLER;candidate=DIRECT", occurredAt: at(13) },
+    ]);
+  });
+
+  test("disconnect and reconnect events carry the side only", () => {
+    const call = ongoingGuest();
+    call.recordMediaDisconnected("CALLER", at(10));
+    call.recordSignalingDisconnected("AGENT", at(11));
+    call.recordSignalingReconnected("AGENT", at(12));
+    expect(call.pullEvents().map((e) => [e.type, e.actor.type, e.detail])).toEqual([
+      ["MEDIA_DISCONNECTED", "CALLER", "side=CALLER"],
+      ["SIGNALING_DISCONNECTED", "AGENT", "side=AGENT"],
+      ["SIGNALING_RECONNECTED", "AGENT", "side=AGENT"],
+    ]);
+  });
+
+  test("only an ONGOING call records them", () => {
+    expect(() => guestCall().recordMediaDisconnected("CALLER", at(1))).toThrow(CallNotOngoing);
+    const ended = ongoingGuest();
+    ended.endByCaller(at(20));
+    expect(() => ended.recordSignalingDisconnected("CALLER", at(21))).toThrow(CallNotOngoing);
+  });
+});
+
+describe("consent and ticket events", () => {
+  test("consent is recorded for an ongoing call only, by the caller, with the text version", () => {
+    const call = ongoingGuest();
+    call.recordRecordingConsent("DECLINED", "v1.0", at(10));
+    expect(call.pullEvents()).toEqual([{ type: "RECORDING_CONSENT_DECLINED", actor: { type: "CALLER" }, detail: "textVersion=v1.0", occurredAt: at(10) }]);
+    expect(call.status).toBe("ONGOING"); // declining never ends the call
+    expect(() => guestCall().recordRecordingConsent("GIVEN", "v1.0", at(1))).toThrow(CallNotOngoing);
+  });
+
+  test("a ticket can be recorded in every status, including after the call ended", () => {
+    for (const call of [authCall(), ongoingGuest()]) {
+      call.pullEvents();
+      call.recordTicketCreated({ type: "AGENT", id: AGENT }, "TKT-20261207-0042", at(50));
+      expect(call.pullEvents()).toEqual([{ type: "TICKET_CREATED", actor: { type: "AGENT", id: AGENT }, detail: "ticket=TKT-20261207-0042", occurredAt: at(50) }]);
+    }
+    const ended = ongoingGuest();
+    ended.endByAgent(AGENT, at(30));
+    ended.pullEvents();
+    ended.recordTicketCreated({ type: "SUPERVISOR", id: 4 }, "TKT-1", at(40));
+    expect(ended.pullEvents()[0]).toMatchObject({ type: "TICKET_CREATED", actor: { type: "SUPERVISOR", id: 4 } });
+  });
+});
+
+describe("changed columns (what the repository may UPDATE)", () => {
+  const stored = () => CallSession.restore(ongoingGuest().snapshot(), 0);
+
+  test("a new call has none (it is an INSERT)", () => {
+    expect(authCall().changedColumns()).toEqual([]);
+  });
+
+  test("only the columns that differ are reported, so unrelated updates do not overwrite each other", () => {
+    const notes = stored();
+    notes.updateNotes(AGENT, "catatan");
+    expect(notes.changedColumns()).toEqual(["agentNotes"]);
+
+    const media = stored();
+    media.recordMediaConnected("CALLER", "RELAY", false, at(40));
+    expect(media.changedColumns()).toEqual(["candidateType"]);
+
+    const events = stored();
+    events.recordMediaDisconnected("CALLER", at(41));
+    expect(events.changedColumns()).toEqual([]);
+
+    const ended = stored();
+    ended.endByAgent(AGENT, at(60));
+    expect(ended.changedColumns().sort()).toEqual(["durationSec", "endedAt", "endedBy", "status"]);
+  });
+
+  test("markSaved resets the baseline", () => {
+    const call = stored();
+    call.updateNotes(AGENT, "x");
+    call.markSaved(1);
+    expect(call.changedColumns()).toEqual([]);
+  });
 });

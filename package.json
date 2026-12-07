@@ -6,9 +6,19 @@
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "dev:core": "bun --watch core-sim/index.ts",
-    "dev:all": "trap 'kill 0' INT TERM; bun --watch core-sim/index.ts & bun --watch src/index.ts & wait",
+    "dev:sfu": "bun --watch sfu/index.ts",
+    "dev:mock": "bun --watch mock/server.ts",
+    "dev:all": "trap 'kill 0' INT TERM; bun --watch core-sim/index.ts & bun --watch sfu/index.ts & bun --watch src/index.ts & wait",
     "start": "bun src/index.ts",
     "start:core": "bun core-sim/index.ts",
+    "start:sfu": "bun sfu/index.ts",
+    "db:migrate": "bun scripts/migrate.ts",
+    "db:status": "bun scripts/migrate.ts --status",
+    "db:run": "bun scripts/run-sql.ts",
+    "db:seed-dev-staff": "bun scripts/seed-dev-staff.ts",
+    "turn:up": "sh coturn/local-up.sh",
+    "turn:down": "docker compose -f coturn/docker-compose.local.yml down",
+    "postman:run": "sh -c 'SFU_KEY=$(sed -n \"s/^SFU_API_KEY=//p\" .env | tail -n 1); CORE_KEY=$(sed -n \"s/^CORE_BANKING_API_KEY=//p\" .env | tail -n 1); postman collection run postman/wondr-call-cs-e2e-runner.postman_collection.json -e postman/wondr-local.postman_environment.json --env-var \"sfuApiKey=$SFU_KEY\" --env-var \"coreApiKey=$CORE_KEY\"'",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
@@ -16,7 +26,9 @@
     "@types/bun": "latest",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
-    "@types/oracledb": "^26.0.1"
+    "@types/oracledb": "^26.0.1",
+    "mediasoup-client": "3.26.0",
+    "socket.io-client": "4.8.4"
   },
   "peerDependencies": {
     "typescript": "^5"
@@ -24,8 +36,15 @@
   "dependencies": {
     "cors": "^2.8.6",
     "express": "^5.3.0",
+    "jose": "6.3.0",
     "loglevel": "^1.9.2",
+    "mediasoup": "3.34.0",
     "oracledb": "^26.1.0",
+    "socket.io": "4.8.4",
+    "swagger-ui-dist": "^5.36.0",
     "zod": "^4.6.7"
-  }
+  },
+  "trustedDependencies": [
+    "mediasoup"
+  ]
 }

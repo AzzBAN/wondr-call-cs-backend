@@ -53,6 +53,12 @@ export const UpdateStaffBody = z
   });
 export type UpdateStaffBody = z.infer<typeof UpdateStaffBody>;
 
+/** POST /api/staff/:id/force-offline. Taking an agent off an ONGOING call needs `endActiveCall` (the call then FAILS). */
+export const ForceOfflineBody = z.object({
+  endActiveCall: z.boolean().default(false),
+});
+export type ForceOfflineBody = z.infer<typeof ForceOfflineBody>;
+
 export const SetAvailabilityBody = z.object({
   availability: z.enum(MANUAL_AGENT_AVAILABILITIES),
 });
@@ -68,7 +74,7 @@ export type StaffResponse = {
   role: StaffRole;
   isActive: boolean;
   lastLoginAt: Date | null;
-  agent: { employeeCode: string; availability: AgentAvailability } | null;
+  agent: { employeeCode: string; availability: AgentAvailability; statusChangedAt: Date } | null;
 };
 
 export function toStaffResponse(s: StaffSummary): StaffResponse {
@@ -79,6 +85,6 @@ export function toStaffResponse(s: StaffSummary): StaffResponse {
     role: s.role,
     isActive: s.isActive,
     lastLoginAt: s.lastLoginAt,
-    agent: s.agent && { employeeCode: s.agent.employeeCode, availability: s.agent.availability },
+    agent: s.agent && { employeeCode: s.agent.employeeCode, availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt },
   };
 }

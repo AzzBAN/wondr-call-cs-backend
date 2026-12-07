@@ -1,15 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Router, type RequestHandler } from "express";
+import { Router } from "express";
 import type { Server } from "node:http";
-import { createApp } from "../../src/app";
 import { makeCustomerController, type CustomerController } from "../../src/controllers/customer.controller";
 import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
 import type { CustomerSummary } from "../../src/entities/customer/customer.entity";
 import { CustomerHasCalls, DuplicateCustomer } from "../../src/entities/customer/customer.errors";
 import { makeCustomerRoutes } from "../../src/routes/customer.routes";
-import { notFound, unauthorized } from "../../src/shared/app-error";
+import { notFound } from "../../src/shared/app-error";
 import { setupLogger } from "../../src/shared/logger";
 import type { CustomerUseCases } from "../../src/use-cases/customer.use-cases";
+import { makeAuthKit } from "../policies/auth-fakes";
+import { listen, send } from "./test-server";
 
 const T0 = new Date("2026-12-02T08:00:00Z");
 const CUSTOMERS: CustomerSummary[] = [
@@ -38,6 +39,7 @@ const SAMPLE_CALL: CallSessionSummary = {
   durationSec: null,
   endedBy: null,
   agentNotes: null,
+  candidateType: null,
 };
 
 const seen: unknown[][] = [];
@@ -83,35 +85,25 @@ const fakeUseCases: Pick<CustomerUseCases, keyof CustomerController> = {
   },
 };
 
-// Stand-in for the real staff auth policy.
-const fakeGuard: RequestHandler = (req, _res, next) => (req.header("x-test-staff") ? next() : next(unauthorized()));
-
+const kit = makeAuthKit();
 let server: Server;
 let base = "";
+let tokens = { admin: "", agent: "" };
 /** Standard response envelope, loosely typed for assertions. */
 type Body = { data: { items?: Record<string, unknown>[] } & Record<string, unknown>; error: { code: string } };
-const request = async (method: string, path: string, opts: { staff?: boolean; body?: unknown } = {}): Promise<{ status: number; body: Body }> => {
-  const headers: Record<string, string> = {};
-  if (opts.staff !== false) headers["x-test-staff"] = "1";
-  if (opts.body !== undefined) headers["content-type"] = "application/json";
-  const res = await fetch(base + path, {
-    method,
-    headers,
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-  });
-  return { status: res.status, body: (await res.json()) as Body };
+const request = async (method: string, path: string, opts: { staff?: boolean; admin?: boolean; body?: unknown } = {}): Promise<{ status: number; body: Body }> => {
+  const token = opts.staff === false ? undefined : opts.admin === false ? tokens.agent : tokens.admin;
+  const res = await send(base, method, path, { token, body: opts.body });
+  return { status: res.status, body: res.body as Body };
 };
+// Reads are open to every staff role; the write tests below run as ADMIN.
 const get = (path: string, staff = true) => request("GET", path, { staff });
 
 beforeAll(async () => {
   setupLogger("silent");
-  const routes = Router().use("/api/customers", makeCustomerRoutes({ controller: makeCustomerController(fakeUseCases), guard: fakeGuard }));
-  const app = createApp({ corsOrigins: [], nodeEnv: "test", routes });
-  const listening = Promise.withResolvers<void>();
-  server = app.listen(0, () => listening.resolve());
-  await listening.promise;
-  const addr = server.address();
-  base = `http://localhost:${typeof addr === "object" && addr ? addr.port : 0}`;
+  tokens = { admin: (await kit.addStaff("ADMIN")).token, agent: (await kit.addStaff("AGENT")).token };
+  const routes = Router().use("/api/customers", makeCustomerRoutes({ controller: makeCustomerController(fakeUseCases), policies: kit.policies }));
+  ({ base, server } = await listen(routes));
 });
 afterAll(() => server?.close());
 

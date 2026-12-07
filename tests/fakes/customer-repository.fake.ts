@@ -48,6 +48,10 @@ export class FakeCustomerRepository implements CustomerRepository {
     }
     this.rows.delete(customer.cif.value);
   }
+  async findSummaryById(id: number) {
+    for (const c of this.rows.values()) if (c.id === id) return toCustomerSummary(c);
+    return null;
+  }
   async list({ page, pageSize }: PageParams) {
     const items = [...this.rows.values()].map(toCustomerSummary);
     return { items: items.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: items.length };

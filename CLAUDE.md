@@ -17,7 +17,7 @@ Default to using Bun instead of Node.js.
 - `bun:sqlite` for SQLite. Don't use `better-sqlite3`.
 - `Bun.redis` for Redis. Don't use `ioredis`.
 - `Bun.sql` for Postgres. Don't use `pg` or `postgres.js`.
-- **WebSockets (realtime signaling) are not decided yet.** Express has no built-in WebSocket server; Bun's built-in one needs `Bun.serve()`. Options: `ws`/socket.io on the Express server, or a separate `Bun.serve` WebSocket server. Ask the user before building realtime signaling.
+- **WebSockets & realtime:** Socket.IO (`socket.io`) mounted on the Express HTTP server at `path: "/ws/signaling"` (`src/signaling/`), paired with a separate `mediasoup` SFU process (`sfu/`) and `coturn` NAT relay (`coturn/`). Supervisor live wallboard uses read-only SSE (`GET /api/dashboard/stream`). See [`docs/realtime-api.md`](docs/realtime-api.md).
 - Prefer `Bun.file` over `node:fs`'s readFile/writeFile
 - Bun.$`ls` instead of execa.
 
@@ -25,12 +25,16 @@ Default to using Bun instead of Node.js.
 
 | Command | What it does |
 | --- | --- |
-| `bun run dev` | Start with watch mode (`src/index.ts`); needs `.env` (copy `.env.example`) and a running Oracle |
+| `bun run dev` | Start CS backend in watch mode (`src/index.ts`); needs `.env` (copy `.env.example`), migrated Oracle (`bun run db:migrate`) |
 | `bun run dev:core` | Start Wondr Core Simulator in watch mode (`core-sim/index.ts`, port 4000) |
-| `bun run dev:all` | Start both `core-sim` and CS backend in watch mode |
-| `bun run start` | Start without watch |
-| `bun run start:core` | Start Wondr Core Simulator without watch |
-| `bun test` | All tests (`tests/**`, mirrors `src/` + `core-sim/`); no test needs a DB or `.env` |
+| `bun run dev:sfu` | Start mediasoup SFU in watch mode (`sfu/index.ts`, port 4100) |
+| `bun run dev:all` | Start `core-sim`, `sfu`, and CS backend together in watch mode |
+| `bun run start` / `start:core` / `start:sfu` | Start each service without watch |
+| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V4`) or show status |
+| `bun run db:run <file.sql>` | Run an Oracle SQL script against the configured DB |
+| `DEV_STAFF_PASSWORD=... bun run db:seed-dev-staff` | Create/update loginable dev staff (`agent1`, `agent2`, `supervisor`, `admin`@`dev.local`) |
+| `bun run turn:up` / `turn:down` | Start/stop local `coturn` Docker container using `TURN_SECRET` from `.env` |
+| `bun test` | All tests (`tests/**`, mirrors `src/`, `sfu/`, `scripts/`, `core-sim/`); no test needs a DB or `.env` |
 | `bun run typecheck` | `tsc --noEmit`; must pass before finishing a change |
 
 Tests use `bun:test` (`import { test, expect, describe } from "bun:test"`).
@@ -99,52 +103,55 @@ Wiring chain (built once, at import): `database.ts` → `repositories/index.ts` 
 
 ```
 src/
-├── index.ts                     # [5] entry: setupLogger, initPool, createApp({ routes }), listen, graceful shutdown
-├── app.ts                       # [5] createApp: cors → json → /health → routes → 404 → error handler. No listen(). Refuses production (temporary auth)
+├── index.ts                     # [5] entry: setupLogger, initPool, assertSchemaCurrent, createApp({ routes }), listen, attachSignaling, sweep, graceful shutdown
+├── app.ts                       # [5] createApp: trust proxy → cors → json → /health → /health/db → routes → 404 → error handler. No listen()
 ├── config.ts                    # [5] reads + validates ALL env vars once; typed `config`. Nothing else reads process.env
 ├── database.ts                  # [5] initPool (forces TZ=UTC), closePool, query(sql, binds, opts, conn?), withTransaction, likeEscape
+├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V4) are missing
 ├── entities/                    # [1] business rules, no framework, no DB
 │   ├── aggregate-root.ts, domain-error.ts
 │   ├── call/                    # call-session.entity.ts, call-session.events.ts, call.errors.ts
+│   ├── consent/                 # recording-consent.entity.ts, consent.errors.ts
 │   ├── customer/                # customer.entity.ts, customer.errors.ts
-│   └── staff/                   # staff.entity.ts, staff.errors.ts
-├── repositories/                # [1b] Oracle. One file per entity (= its tables)
+│   ├── staff/                   # staff.entity.ts, staff.errors.ts
+│   └── ticket/                  # ticket.entity.ts, ticket.events.ts, ticket.errors.ts
+├── repositories/                # [1b] Oracle. One file per entity (+ dashboard read queries)
 │   ├── types.ts                 # Tx (open transaction), Transaction (runner), Query
-│   ├── call-sessions.repo.ts    # interface CallSessionRepository + makeCallSessionRepository({ query }): CALL_SESSION + CALL_EVENT
-│   ├── customers.repo.ts        # interface CustomerRepository + makeCustomerRepository({ query }): CUSTOMER
-│   ├── staff.repo.ts            # interface StaffRepository + makeStaffRepository({ query }): STAFF_USER + AGENT
-│   └── index.ts                 # callSessionRepository, customerRepository, staffRepository, transaction (= withTransaction)
+│   ├── call-sessions.repo.ts    # CALL_SESSION + CALL_EVENT
+│   ├── customers.repo.ts        # CUSTOMER
+│   ├── dashboard.repo.ts        # Read-only wallboard + callbacks queries (index-backed on IX_CALL_STATUS)
+│   ├── recording-consents.repo.ts # CONSENT_TEXT + RECORDING_CONSENT
+│   ├── staff.repo.ts            # STAFF_USER + AGENT + AGENT_STATUS_LOG
+│   ├── tickets.repo.ts          # TICKET + TICKET_EVENT
+│   └── index.ts                 # repository singletons + transaction (= withTransaction)
 ├── gateways/
-│   └── core-banking/
-│       ├── core-banking.client.ts       # interface CoreBankingClient { verifyCustomer, listCards, blockCard } + types (spec §9)
-│       ├── http-core-banking.client.ts  # HttpCoreBankingClient: /mb/** over fetch, zod-validated responses, X-API-Key
-│       └── index.ts                     # coreBanking = new HttpCoreBankingClient(config.coreBanking)
+│   ├── core-banking/            # CoreBankingClient + HttpCoreBankingClient (/mb/**)
+│   ├── media-server/            # MediaServerClient + HttpMediaServerClient (sfu/ control API)
+│   └── wondr-auth/              # WondrTokenVerifier + JwksWondrTokenVerifier (RS256 JWKS)
 ├── use-cases/                   # [2] one file per domain, one method per use case
-│   ├── call.use-cases.ts        # types (CallerIdentity, CallerCallInput, AgentCallInput, VerificationAnswers, QueuePosition, VerificationOutcome, CardBlocked),
-│   │                            #   interface CallUseCases + makeCallUseCases(deps):
-│   │                            #   caller: startCall, getQueuePosition, cancelCall, hangUpCall
-│   │                            #   agent: answerCall, rejectCall, endCall, updateCallNotes, verifyCaller, listCallerCards, blockCard, reportFraud
-│   │                            #   staff reads: listCalls, getCall, listCallEvents
-│   ├── customer.use-cases.ts    # upsertCustomer (takes the caller's tx; used by calls), createCustomer, listCustomers, getCustomer, updateCustomer, deleteCustomer, listCustomerCalls
-│   ├── staff.use-cases.ts       # createStaff (hashes the password outside the transaction), listStaff, getStaff, updateStaff, deactivateStaff, setMyAvailability
-│   └── index.ts                 # callUseCases, customerUseCases, staffUseCases (calls get customerUseCases.upsertCustomer injected)
-├── controllers/                 # [3] no Express
-│   ├── http.ts                  # HttpRequest, HttpResponse, Controller, ok()/created(), validateRequest(), staffIdOf(), callerOf()
-│   ├── call.dto.ts, customer.dto.ts, staff.dto.ts         # zod request schemas + to…Response mappers
-│   ├── call.controller.ts, customer.controller.ts, staff.controller.ts   # make…Controller(useCases): one handler per use case, same name
-│   └── index.ts                 # callController, customerController, staffController
-├── policies/                    # [4] auth middleware: sets req.staffId / req.caller or answers 401
-│   ├── express.d.ts             # adds staffId?, caller? to Express Request
-│   └── dev-auth.ts              # TEMPORARY devStaffAuth (X-Dev-Staff-Id), devCallerAuth (X-Dev-Caller JSON)
-├── routes/                      # [4]
-│   ├── call.routes.ts, customer.routes.ts, staff.routes.ts   # make…Routes({ controller, policies }): Router
-│   ├── make-callback.ts         # req → HttpRequest → controller → success envelope; errors → next(err)
-│   ├── error-handler.ts         # notFoundHandler, createErrorHandler: the ONLY sender of error bodies
-│   ├── response.ts              # envelope types, serverTime, sendSuccess
-│   └── index.ts                 # `routes`: /api/customers, /api/calls and /api/staff (dev policies)
-└── shared/                      # app-error.ts (AppError + notFound()/conflict()…), logger.ts, page.ts (Page<T>, PageParams), password.ts (PasswordHasher, BCrypt)
+│   ├── app-events.ts            # AppEvent union + AppEventBus (post-commit in-process bus)
+│   ├── unit-of-work.ts          # Post-commit event publish + dispatch trigger helper
+│   ├── auth.use-cases.ts        # Staff login/auth + guest session + caller token auth
+│   ├── call.use-cases.ts        # Caller, agent, supervisor, dispatch, timeout/missed sweeps, connection events
+│   ├── consent.use-cases.ts     # Button-1 consent prompt (HMAC nonce) + recordConsent
+│   ├── customer.use-cases.ts    # upsertCustomer + CRUD + listCustomerCalls
+│   ├── dashboard.use-cases.ts   # Snapshot + callbacks + stream hub wiring
+│   ├── dashboard-stream.ts      # Shared SSE hub (coalescing, alerts, heartbeat, token/account recheck, backpressure)
+│   ├── realtime.use-cases.ts    # Call sessions, TURN credentials, media room proxy
+│   ├── staff.use-cases.ts       # CRUD, availability, WRAP_UP sweep, absent-agent offline
+│   ├── ticket.use-cases.ts      # 5-phase mini-tickets, SLA pause/resume, customer/guest views, callback, expiry sweep
+│   └── index.ts                 # All use-case singletons, appEvents, agentPresence, tokenService
+├── controllers/                 # [3] no Express: auth, call, customer, dashboard, me, realtime, staff, ticket (+ *.dto.ts, http.ts)
+├── policies/                    # [4] requireStaff(...roles), requireCaller, requireCallParticipant, requireCustomer, rate-limit.ts
+├── routes/                      # [4] auth, call, customer, dashboard, me, realtime, staff, ticket + make-callback, make-stream-callback, error-handler, response
+├── signaling/                   # [4/5] Socket.IO server (/ws/signaling), 4-case reconnect tracker (call-connections.ts), keyed-serial.ts
+└── shared/                      # app-error.ts, agent-presence.ts, event-bus.ts, ice-servers.ts, jakarta-day.ts, logger.ts, page.ts, password.ts, phone.ts, sweep.ts, tokens.ts
+sfu/                             # dedicated mediasoup SFU process (index.ts, app.ts, config.ts, media.ts)
 core-sim/                        # simulated Wondr Core Service (/wondr/auth/**, /mb/**)
-tests/                           # mirrors src/: entities/, use-cases/ (fakes, no DB), routes/ (HTTP via createApp), gateways/, fakes/, app.test.ts
+coturn/                          # STUN/TURN server (production + docker-compose.local.yml + local-up.sh)
+db/migrations/                   # versioned Oracle migrations (V1__init .. V4__active_call_indexes)
+scripts/                         # migrate.ts, run-sql.ts, seed-dev-staff.ts
+tests/                           # mirrors src/, sfu/, scripts/, core-sim/ (no DB needed)
 ```
 
 ## What goes where
@@ -192,18 +199,17 @@ Update this table whenever a piece is written.
 
 | Area | Status |
 | --- | --- |
-| Frameworks & drivers: `index.ts`, `app.ts`, `config.ts`, `database.ts`; routes glue (`make-callback`, `error-handler`, `response`); `controllers/http.ts`; `shared/` | ✅ Done, tested (`tests/app.test.ts`) |
-| Entities: `CallSession` (+ events, errors), `Customer`, `Staff` | ✅ Done. Tested: `tests/entities/` |
-| Repositories: `call-sessions.repo.ts`, `customers.repo.ts`, `staff.repo.ts` | ✅ Done; SQL verified against local Oracle (rolled back) |
-| Gateway: core banking (`HttpCoreBankingClient`) | ✅ Done, tested with a fake fetch (`tests/gateways/core-banking/`) |
-| Use cases: `call.use-cases.ts` (18 incl. dispatch & timeout sweeps), `customer.use-cases.ts` (CRUD + `listCustomerCalls`), `staff.use-cases.ts` (CRUD + `setMyAvailability`) | ✅ Done. Tested with fakes: `tests/use-cases/` |
-| Controllers + routes: `/api/calls`, `/api/customers`, `/api/staff` | ✅ Done, mounted. Tested: `tests/routes/`. **TEMPORARY auth:** `/api/customers`, `/api/calls` and `/api/staff` use `devStaffAuth`/`devCallerAuth` (trusts headers); `createApp` refuses production. When staff auth exists, add `policies/require-staff.ts` (+ ADMIN check for `/api/staff`, wondr/guest token policy), swap them in `routes/index.ts`, delete `dev-auth.ts` and the production check |
-| Staff: `createStaff`, `listStaff`, `getStaff`, `updateStaff`, `deactivateStaff` (`is_active = false`), `setMyAvailability` (`PUT /api/staff/me/availability`) | ✅ Done, mounted. Tested: `tests/entities/staff.entity.test.ts`, `tests/use-cases/staff.use-cases.test.ts`, `tests/routes/staff.routes.test.ts`. **TEMPORARY:** guarded by `devStaffAuth` (any staff id, no ADMIN check). Missing: login (JWT, `last_login_at`) |
-| Calls: dispatch (`dispatchNextCall`: priority + longest-idle AVAILABLE agent in one `tx`), agent release on call finish (rule #15), post-commit dispatch triggers, ring-timeout & missed-call sweeps (`src/index.ts`) | ✅ Done, tested (`tests/use-cases/call.use-cases.test.ts`). Still missing: guest token (`POST /api/guest/session`) |
-| Reporting (dashboard, read-only `CS_LAP_*` views), realtime (TURN credentials, signaling) | ⬜ Not started: `repositories/reports.repo.ts` + `use-cases/reporting.use-cases.ts`; `use-cases/realtime.use-cases.ts` |
-| `core-sim/` | ✅ Done, tested (`tests/core-sim/core-sim.test.ts`; `/health`, `/mb/**`, `/wondr/auth/**`, `/wondr/.well-known/jwks.json`, verified against local Oracle) |
-| `shared/jwt.ts`, `policies/rate-limit.ts` | ⬜ With staff auth |
-| Phase 2: `CallFeedback`, `CallQuality`, `CallRecording` | ⬜ Not started (spec §5, `V2__phase2.sql`): new entities, `*.repo.ts`, methods in `call.use-cases.ts` (split into `call-feedback.use-cases.ts` etc. only if the file gets hard to read) |
+| Frameworks & drivers: `index.ts`, `app.ts`, `config.ts`, `database.ts`, `schema-version.ts`; routes glue (`make-callback`, `make-stream-callback`, `error-handler`, `response`); `controllers/http.ts`; `shared/` | ✅ Done, tested (`tests/app.test.ts`, `tests/shared/`) |
+| Database migrations (`db/migrations/V1..V4`), CLI (`db:migrate`, `db:status`, `db:run`, `db:seed-dev-staff`), local `coturn` (`turn:up`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle |
+| Auth & RBAC: HS256 staff/guest/call tokens (`shared/tokens.ts`), Wondr RS256 JWKS (`gateways/wondr-auth/`), `policies/policies.ts`, `policies/rate-limit.ts`, `/api/auth/staff/*`, `/api/guest/session` | ✅ Done, tested (`tests/routes/rbac.test.ts` — full route × actor matrix, `tests/routes/auth.routes.test.ts`, `tests/gateways/wondr-auth/`) |
+| Entities & Repositories: `CallSession`, `Customer`, `Staff` (`SUPERVISOR`, `WRAP_UP`, `AGENT_STATUS_LOG`), `RecordingConsent`, `Ticket` (+ `TICKET_EVENT`), `DashboardRepository` | ✅ Done, tested (`tests/entities/`) + SQL/EXPLAIN PLAN verified on Oracle |
+| Gateways: Core Banking (`HttpCoreBankingClient`), Media Server (`HttpMediaServerClient`), Wondr Auth (`JwksWondrTokenVerifier`) | ✅ Done, tested (`tests/gateways/`) |
+| Dedicated SFU (`sfu/`): `mediasoup` multi-worker server, control API, idle room cleanup | ✅ Done, tested (`tests/sfu/sfu.test.ts` + real Chromium audio proof `tests/sfu/audio.test.ts`) |
+| Realtime Signaling (`src/signaling/`, `realtime.use-cases.ts`, `consent.use-cases.ts`): Socket.IO `/ws/signaling`, TURN HMAC credentials, Button-1 consent, 4-case reconnect matrix, agent presence | ✅ Done, tested (`tests/signaling/`, `tests/routes/realtime.routes.test.ts`) + real Chromium Direct & TURN-relay E2E verified. Docs: [`docs/realtime-api.md`](docs/realtime-api.md) |
+| Mini-Tickets (`ticket.use-cases.ts`, `/api/tickets`, `/api/me/tickets`, `/api/guest/tickets/lookup`, `/api/calls/:uuid/callback`) | ✅ Done, tested (`tests/entities/ticket.entity.test.ts`, `tests/use-cases/ticket.use-cases.test.ts`, `tests/routes/ticket.routes.test.ts`) |
+| Supervisor Dashboard (`dashboard.use-cases.ts`, `dashboard-stream.ts`, `/api/dashboard/stream` SSE, `/snapshot`, `/callbacks`) | ✅ Done, tested (`tests/use-cases/dashboard*.test.ts`, `tests/routes/dashboard.routes.test.ts`) |
+| `core-sim/` | ✅ Done, tested (`tests/core-sim/core-sim.test.ts`; `/health`, `/mb/**`, `/wondr/auth/**`, `/wondr/.well-known/jwks.json`) |
+| Phase 2+: `CallFeedback`, `CallQuality`, `CallRecording` (SFU recording + playback), reports, Redis, Kafka | ⬜ Out of scope for Phase 1.5 (tables created by V2/V3 migrations) |
 
 ## Business rules (entities)
 

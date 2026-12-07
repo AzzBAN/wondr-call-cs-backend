@@ -1,10 +1,24 @@
-// Server entry (Frameworks & Drivers): config, logger, Oracle pool, listen, sweep, shutdown.
+// Server entry (Frameworks & Drivers): config, logger, Oracle pool, schema check, HTTP + Socket.IO, sweep, shutdown.
 import { createApp } from "./app";
 import { config } from "./config";
 import { closePool, initPool } from "./database";
 import { routes } from "./routes";
+import { assertSchemaCurrent } from "./schema-version";
 import { logger, setupLogger } from "./shared/logger";
-import { callUseCases } from "./use-cases";
+import { runSweep } from "./shared/sweep";
+import { attachSignaling } from "./signaling";
+import {
+  agentPresence,
+  appEvents,
+  authUseCases,
+  callUseCases,
+  consentUseCases,
+  dashboardUseCases,
+  realtimeUseCases,
+  staffUseCases,
+  ticketUseCases,
+  tokenService,
+} from "./use-cases";
 setupLogger(config.logLevel);
 
 // A crash leaves the process in an unknown state: log it and exit so it can be restarted.
@@ -20,44 +34,94 @@ process.on("unhandledRejection", (reason) => {
 try {
   await initPool(config.db);
   logger.info(`Oracle pool ready (${config.db.user}@${config.db.connectString})`);
+  await assertSchemaCurrent();
 } catch (err) {
-  logger.error(`Cannot connect to Oracle as ${config.db.user}@${config.db.connectString}`, err);
+  logger.error(`Startup failed against Oracle (${config.db.user}@${config.db.connectString})`, err);
+  await closePool().catch(() => undefined);
   process.exit(1);
 }
 
-const app = createApp({ corsOrigins: config.corsOrigins, nodeEnv: config.nodeEnv, routes });
+const app = createApp({
+  corsOrigins: config.corsOrigins,
+  nodeEnv: config.nodeEnv,
+  trustProxyHops: config.trustProxyHops,
+  routes,
+});
 const server = app.listen(config.port, () => {
   logger.info(`Listening on http://localhost:${config.port} (${config.nodeEnv})`);
 });
+
+const signaling = attachSignaling(server, {
+  corsOrigins: config.corsOrigins,
+  trustProxyHops: config.trustProxyHops,
+  handshakeRateLimit: {
+    limit: config.rateLimits.signalingHandshakePerIp,
+    windowMs: config.rateLimits.windowMs,
+  },
+  reconnectGraceMs: config.calls.reconnectGraceMs,
+  agentOfflineGraceMs: config.agents.offlineGraceMs,
+  tokens: tokenService,
+  authUseCases,
+  callUseCases,
+  realtimeUseCases,
+  consentUseCases,
+  staffUseCases,
+  agentPresence,
+  appEvents,
+});
+
+// Arm reconnect grace timers for ONGOING calls whose audio was connected before a restart.
+void signaling.recoverOngoingCalls().catch((err) => logger.error("Recovering ongoing calls failed", err));
 
 const MAX_SWEEP_DISPATCHES = 20;
 let shuttingDown = false;
 let sweepRunning = false;
 
-const sweepTimer = setInterval(() => {
-  if (sweepRunning || shuttingDown) return;
-  sweepRunning = true;
-  void (async () => {
-    try {
-      await callUseCases.timeOutRingingCalls();
-      await callUseCases.markMissedCalls();
+// Order matters: ring timeouts put calls back in the queue and free agents, wrap-ups end, calls that waited
+// too long are missed, expired waiting tickets close, and only then are the calls that are left handed to free agents.
+const sweepSteps = [
+  { name: "ring timeouts", run: () => callUseCases.timeOutRingingCalls() },
+  { name: "wrap-ups", run: () => staffUseCases.finishWrapUps() },
+  { name: "missed calls", run: () => callUseCases.markMissedCalls() },
+  { name: "waiting tickets", run: () => ticketUseCases.expireWaitingTickets() },
+  {
+    name: "dispatch",
+    run: async () => {
       for (let i = 0; i < MAX_SWEEP_DISPATCHES; i++) {
         if ((await callUseCases.dispatchNextCall()) === null) break;
       }
-    } catch (err) {
-      logger.error("Call sweep failed", err);
-    } finally {
-      sweepRunning = false;
-    }
-  })();
+    },
+  },
+];
+
+const sweepTimer = setInterval(() => {
+  if (sweepRunning || shuttingDown) return;
+  sweepRunning = true;
+  void runSweep(sweepSteps).finally(() => {
+    sweepRunning = false;
+  });
 }, config.calls.sweepIntervalMs);
 sweepTimer.unref();
+
+// After a restart no browser is connected yet: give agents one grace period to reconnect, then take the
+// AVAILABLE/WRAP_UP ones that did not come back OFFLINE, so calls are not routed to dead browsers.
+const absentAgentsTimer = setTimeout(() => {
+  staffUseCases.takeAbsentAgentsOffline().catch((err) => logger.error("Taking absent agents offline failed", err));
+}, config.agents.offlineGraceMs);
+absentAgentsTimer.unref();
 
 async function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(sweepTimer);
+  clearTimeout(absentAgentsTimer);
   logger.info(`${signal} received, shutting down`);
+  dashboardUseCases.close();
+  try {
+    await signaling.close();
+  } catch (err) {
+    logger.error("Error closing signaling server", err);
+  }
   server.close();
   try {
     await closePool();

@@ -2,9 +2,12 @@ import type { StaffUseCases } from "../use-cases/staff.use-cases";
 import { created, ok, staffIdOf, validateRequest, type Controller } from "./http";
 import { CreateStaffBody, ListStaffQuery, SetAvailabilityBody, StaffIdParams, toStaffResponse, UpdateStaffBody } from "./staff.dto";
 
-export type StaffController = Readonly<Record<keyof StaffUseCases, Controller>>;
+/** The staff use cases that have an HTTP route. The rest (sweeps, presence) are for the app's own wiring. */
+type HttpStaffUseCase = "createStaff" | "listStaff" | "getStaff" | "updateStaff" | "deactivateStaff" | "setMyAvailability";
 
-export function makeStaffController(useCases: StaffUseCases): StaffController {
+export type StaffController = Readonly<Record<HttpStaffUseCase, Controller>>;
+
+export function makeStaffController(useCases: Pick<StaffUseCases, HttpStaffUseCase>): StaffController {
   const controller: StaffController = {
     async createStaff(req) {
       const { body } = validateRequest(req, { body: CreateStaffBody });

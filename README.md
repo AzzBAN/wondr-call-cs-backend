@@ -2,7 +2,44 @@
 
 Ide: `In-App Call Customer Service di wondr by BNI` · Tema: `Perbankan` · Schema: `CS_APP @ FREEPDB1` · Awalan: tabel CS tanpa awalan, tabel core banking simulasi `CB_`, view `CS_` · Anggota: `<nama panggilan, peran>`
 
-Repo ini berisi database ALP Kelompok 3 dari sesi 21-23, dipresentasikan di akhir sesi 24, lalu diserahkan ke sesi backend. Spesifikasi lengkap (status panggilan, alur guest call, kontrak API, aturan bisnis) ada di [`../docs/db-spec.md`](../docs/db-spec.md). Semua data simulasi: kode bertanda `SIM` (data contoh) dan `UJI` (data test indeks), email `example.com`, hash password placeholder, tanpa data nasabah atau data internal bank.
+Repo ini berisi database ALP Kelompok 3 dari sesi 21-23 sekaligus **Backend Phase 1 & Phase 1.5** (`wondr Care` — In-App VoIP Call Center & Mini-Ticket System). Spesifikasi produk ada di [`docs/PRD.md`](docs/PRD.md), kontrak API lengkap untuk FE di [`docs/api-contract.md`](docs/api-contract.md), spesifikasi OpenAPI 3.0.3 di [`docs/openapi.yaml`](docs/openapi.yaml) (Swagger UI aktif di `http://localhost:3000/docs` saat non-production), spesifikasi database di [`db/docs/db-spec.md`](db/docs/db-spec.md), panduan realtime Socket.IO + `mediasoup-client` di [`docs/realtime-api.md`](docs/realtime-api.md), panduan migrasi di [`db/README.md`](db/README.md), dan setup TURN lokal di [`coturn/README.md`](coturn/README.md). Semua data simulasi: kode bertanda `SIM` dan `UJI`, email `example.com` / `dev.local`, tanpa data nasabah atau data internal bank.
+
+## Menjalankan Backend (Phase 1 & 1.5)
+
+Stack lokal terdiri dari 4 komponen yang berjalan terpisah:
+
+| Layanan | Perintah | Port default | Keterangan |
+| --- | --- | ---: | --- |
+| **CS Backend** (Express 5 + Socket.IO + SSE) | `bun run dev` | `3000` | REST API `/api/**`, Socket.IO `/ws/signaling`, Supervisor SSE `/api/dashboard/stream` |
+| **Wondr Core Simulator** (`core-sim/`) | `bun run dev:core` | `4000` | Wondr Auth RS256 JWKS (`/wondr/**`) & Core Banking (`/mb/**`) |
+| **Media Server SFU** (`sfu/`, `mediasoup`) | `bun run dev:sfu` | `4100` (HTTP) + `44400` (RTC) | Audio router 2-leg (`Caller ↔ SFU ↔ Agent`) |
+| **coturn** (`coturn/`, Docker) | `bun run turn:up` | `3478` (UDP/TCP) | STUN/TURN NAT relay lokal (HMAC-SHA1 dari `TURN_SECRET`) |
+
+Langkah cepat (setelah Oracle `CS_APP @ FREEPDB1` jalan):
+
+```bash
+# 1. Salin env dan isi DB_*, JWT_SECRET, TURN_SECRET, SFU_API_KEY
+cp .env.example .env
+
+# 2. Terapkan migrasi schema V1–V4 (otomatis baseline bila 00-run-all.sql sudah dijalankan)
+bun run db:migrate
+bun run db:status
+
+# 3. Buat akun staf dev yang bisa login (agent1, agent2, supervisor, admin @dev.local)
+DEV_STAFF_PASSWORD='DevPassword123!' bun run db:seed-dev-staff
+
+# 4. Jalankan coturn lokal (Docker Desktop)
+bun run turn:up
+
+# 5. Jalankan core-sim + SFU + backend sekaligus
+bun run dev:all
+
+# Verifikasi test & typecheck (tidak butuh Oracle atau .env)
+bun run typecheck
+bun test
+```
+
+Koleksi Postman siap pakai (sudah memakai Bearer JWT untuk Agent, Supervisor, Admin, Customer Wondr, Guest, dan Call Token) tersedia di [`postman/wondr-call-cs.postman_collection.json`](postman/wondr-call-cs.postman_collection.json).
 
 ## Alur project
 

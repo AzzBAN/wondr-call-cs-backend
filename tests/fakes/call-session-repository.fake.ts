@@ -7,6 +7,7 @@ import {
 } from "../../src/entities/call/call-session.entity";
 import type { CallEvent } from "../../src/entities/call/call-session.events";
 import type {
+  ActiveCallRef,
   CallSessionRepository,
   ListCallSessionsParams,
   ListCustomerCallsParams,
@@ -16,13 +17,26 @@ import { conflict } from "../../src/shared/app-error";
 
 const DEFAULT_T0 = new Date("2026-12-02T08:00:00Z");
 
-/** In-memory stand-in for the Oracle callSessionRepository, with the same conditional-update and dispatch semantics. */
+/** What Oracle throws for a violated unique index (ux_call_active_*, uq_call_session_call_uuid). */
+export const uniqueViolation = () => Object.assign(new Error("ORA-00001: unique constraint violated"), { errorNum: 1, code: "ORA-00001" });
+
+/**
+ * In-memory stand-in for the Oracle callSessionRepository, with the same semantics: conditional UPDATE of only
+ * the changed columns (status, verification and agent must still match), and the unique indexes of a call id
+ * and of one active call per device, customer and agent.
+ */
 export class FakeCallSessionRepository implements CallSessionRepository {
   rows = new Map<string, { call: CallSession; failed: number }>();
   events: { callId: number; event: CallEvent }[] = [];
   nextId = 1;
   /** Simulates another request modifying a call before save() runs. */
   conflictOnNextSave = false;
+  /** Every save, as "call:<uuid>", in order. Share one array with the staff fake to check the lock order. */
+  journal: string[] = [];
+  /** Runs inside save() after the checks and before the write: lets a test interleave another request. */
+  beforeWrite: ((call: CallSession) => void) | null = null;
+  /** How to take back each write, newest last. The fake transaction runs these on rollback (see transaction.fake.ts). */
+  undo: (() => void)[] = [];
 
   async findByUuid(_tx: Tx, uuid: CallUuid) {
     const row = this.rows.get(uuid.value);
@@ -58,10 +72,12 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     return hits.map(({ call, failed }) => CallSession.restore(call.snapshot(), failed));
   }
 
-  async findQueuedSince(_tx: Tx, cutoff: Date) {
-    const hits = [...this.rows.values()].filter(
-      ({ call }) => call.status === "QUEUED" && call.snapshot().queuedAt.getTime() < cutoff.getTime(),
-    );
+  async findQueuedSince(_tx: Tx, { emergency, standard }: { emergency: Date; standard: Date }) {
+    const hits = [...this.rows.values()].filter(({ call }) => {
+      if (call.status !== "QUEUED") return false;
+      const cutoff = isPriorityReason(call.callReason) ? emergency : standard;
+      return call.snapshot().queuedAt.getTime() < cutoff.getTime();
+    });
     hits.sort((a, b) => {
       const diff = a.call.snapshot().queuedAt.getTime() - b.call.snapshot().queuedAt.getTime();
       return diff !== 0 ? diff : a.call.id! - b.call.id!;
@@ -69,11 +85,18 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     return hits.map(({ call, failed }) => CallSession.restore(call.snapshot(), failed));
   }
 
-  async hasActiveCall(_tx: Tx, { customerId, deviceId }: { customerId: number | null; deviceId: string }) {
-    return [...this.rows.values()].some(
-      ({ call }) =>
-        isActive(call.status) && (call.deviceId === deviceId || (customerId !== null && call.customerId === customerId)),
-    );
+  async findActiveCall(_tx: Tx, { customerId, deviceId }: { customerId: number | null; deviceId: string }): Promise<ActiveCallRef | null> {
+    const active = [...this.rows.values()]
+      .map(({ call }) => call)
+      .filter((call) => isActive(call.status) && (call.deviceId === deviceId || (customerId !== null && call.customerId === customerId)));
+    const exact = active.find((call) => call.deviceId === deviceId && call.customerId === customerId);
+    const hit = exact ?? active[0];
+    return hit ? { uuid: hit.uuid.value, callerType: hit.callerType, customerId: hit.customerId, deviceId: hit.deviceId } : null;
+  }
+
+  async findActiveByAgent(_tx: Tx, agentId: number) {
+    const hit = [...this.rows.values()].find(({ call }) => call.agentId === agentId && (call.status === "RINGING" || call.status === "ONGOING"));
+    return hit ? CallSession.restore(hit.call.snapshot(), hit.failed) : null;
   }
 
   async save(_tx: Tx, call: CallSession) {
@@ -81,18 +104,49 @@ export class FakeCallSessionRepository implements CallSessionRepository {
       this.conflictOnNextSave = false;
       throw conflict("changed");
     }
+    this.journal.push(`call:${call.uuid.value}`);
     const loaded = call.loadedVersion;
     const stored = this.rows.get(call.uuid.value);
-    if (loaded && (stored?.call.status !== loaded.status || stored.call.verificationStatus !== loaded.verificationStatus)) {
-      throw conflict("changed");
+    if (loaded === null && stored) throw uniqueViolation(); // uq_call_session_call_uuid
+    if (loaded) {
+      const now = stored?.call;
+      if (!now || now.status !== loaded.status || now.verificationStatus !== loaded.verificationStatus || now.agentId !== loaded.agentId) {
+        throw conflict("changed");
+      }
     }
+
+    // Only the changed columns reach the stored row; the rest keeps what other requests wrote meanwhile.
+    const next = loaded && stored ? { ...stored.call.snapshot() } : { ...call.snapshot() };
+    if (loaded) {
+      const mine = call.snapshot();
+      for (const column of call.changedColumns()) (next as Record<string, unknown>)[column] = mine[column];
+    }
+    this.assertActiveIndexes(call.uuid.value, next);
+    this.beforeWrite?.(call);
+
     const id = call.id ?? this.nextId++;
-    for (const event of call.pullEvents()) this.events.push({ callId: id, event });
+    const written = call.pullEvents().map((event) => ({ callId: id, event }));
+    this.events.push(...written);
     call.markSaved(id);
-    this.rows.set(call.uuid.value, {
-      call: CallSession.restore(call.snapshot(), call.failedVerificationCount),
-      failed: call.failedVerificationCount,
+    next.id = id;
+    this.undo.push(() => {
+      if (stored) this.rows.set(call.uuid.value, stored);
+      else this.rows.delete(call.uuid.value);
+      this.events = this.events.filter((e) => !written.includes(e));
     });
+    this.rows.set(call.uuid.value, { call: CallSession.restore(next, call.failedVerificationCount), failed: call.failedVerificationCount });
+  }
+
+  /** ux_call_active_customer / _agent / _device: one active call each. */
+  private assertActiveIndexes(uuid: string, next: ReturnType<CallSession["snapshot"]>) {
+    if (!isActive(next.status)) return;
+    for (const { call } of this.rows.values()) {
+      if (call.uuid.value === uuid || !isActive(call.status)) continue;
+      const other = call.snapshot();
+      if (other.deviceId === next.deviceId) throw uniqueViolation();
+      if (next.customerId !== null && other.customerId === next.customerId) throw uniqueViolation();
+      if (next.agentId !== null && other.agentId === next.agentId) throw uniqueViolation();
+    }
   }
 
   async list({ status, page, pageSize }: ListCallSessionsParams) {
@@ -157,6 +211,22 @@ export class FakeCallSessionRepository implements CallSessionRepository {
       if (p < mePrio || (p === mePrio && (q < meQ || (q === meQ && call.id! < callId)))) ahead++;
     }
     return ahead + 1;
+  }
+
+  async listQueuePositions() {
+    const queued = [...this.rows.values()].filter(({ call }) => call.status === "QUEUED");
+    queued.sort((a, b) => {
+      const pa = isPriorityReason(a.call.callReason) ? 0 : 1;
+      const pb = isPriorityReason(b.call.callReason) ? 0 : 1;
+      return pa - pb || a.call.snapshot().queuedAt.getTime() - b.call.snapshot().queuedAt.getTime() || a.call.id! - b.call.id!;
+    });
+    return queued.map(({ call }, i) => ({ uuid: call.uuid.value, position: i + 1 }));
+  }
+
+  async listOngoingWithMedia() {
+    return [...this.rows.values()]
+      .filter(({ call }) => call.status === "ONGOING" && call.candidateType !== null)
+      .map(({ call }) => ({ uuid: call.uuid.value, agentId: call.agentId! }));
   }
 
   /** Simulates dispatch in isolated call tests without recording RINGING in `events`. */

@@ -9,6 +9,23 @@ fail() { echo "start-coturn: $*" >&2; exit 1; }
   || fail "TURN_SECRET harus alfanumerik, minimal 32 karakter (openssl rand -hex 32)"
 (( TURN_MIN_PORT < TURN_MAX_PORT )) || fail "TURN_MIN_PORT harus lebih kecil dari TURN_MAX_PORT"
 
+# Daftar IP (dipisah koma) yang boleh dijangkau relay walau berada di rentang privat di bawah,
+# mis. SFU di alamat privat. Kosong = tidak ada pengecualian. Divalidasi supaya tidak bisa menyisipkan baris konfigurasi.
+allowed_peers=()
+if [[ -n ${TURN_ALLOWED_PEER_IPS:-} ]]; then
+  IFS=',' read -r -a raw_peers <<<"$TURN_ALLOWED_PEER_IPS"
+  for peer in "${raw_peers[@]}"; do
+    peer=${peer//[[:space:]]/}
+    [[ -n $peer ]] || continue
+    if [[ $peer =~ ^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$ ]] \
+      || [[ $peer =~ ^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*$ ]]; then
+      allowed_peers+=("$peer")
+    else
+      fail "TURN_ALLOWED_PEER_IPS berisi '$peer' yang bukan alamat IP"
+    fi
+  done
+fi
+
 external_ip=${TURN_EXTERNAL_IP:-}
 if [[ -z $external_ip ]]; then
   external_ip=$(detect-external-ip) || fail "gagal mendeteksi IP publik; isi TURN_EXTERNAL_IP"
@@ -76,6 +93,9 @@ EOF
     # Di balik NAT 1:1, panggilan relay-ke-relay lewat server ini memakai IP privatnya sendiri.
     echo "allowed-peer-ip=$TURN_PRIVATE_IP"
   fi
+  for peer in "${allowed_peers[@]}"; do
+    echo "allowed-peer-ip=$peer"
+  done
   if [[ $TURN_TLS_ENABLED == true ]]; then
     echo "cert=$cert"
     echo "pkey=$pkey"
@@ -84,5 +104,5 @@ EOF
   fi
 } >"$conf"
 
-echo "start-coturn: realm=$TURN_REALM external-ip=$mapping tls=$TURN_TLS_ENABLED relay=$TURN_MIN_PORT-$TURN_MAX_PORT"
+echo "start-coturn: realm=$TURN_REALM external-ip=$mapping tls=$TURN_TLS_ENABLED relay=$TURN_MIN_PORT-$TURN_MAX_PORT allowed-peers=${allowed_peers[*]:-none}"
 exec turnserver -c "$conf"

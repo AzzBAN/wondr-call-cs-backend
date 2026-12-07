@@ -12,9 +12,20 @@ export type ListStaffParams = PageParams & { role: StaffRole | null };
 export interface StaffRepository {
   // ---- Entity (write side): runs inside the caller's transaction `tx`
   findById(tx: Tx, id: number): Promise<Staff | null>;
-  /** INSERT STAFF_USER (+ AGENT) when id is null (throws DuplicateStaff on an email clash), otherwise UPDATE both. */
+  /** By login email (compared lowercased, like ck_staff_user_email). Includes inactive accounts: the caller decides. */
+  findByEmail(tx: Tx, email: string): Promise<Staff | null>;
   /** Longest-idle active AVAILABLE agent (`ORDER BY a.status_changed_at, u.id`). Not locked (ORA-02014): save() checks availabilityWhenLoaded. */
   findIdlestAvailableAgent(tx: Tx): Promise<Staff | null>;
+  /**
+   * Ids of agents in one of `availabilities`, optionally only those that have been in it since `since` or
+   * longer. For sweeps: they reload each agent in its own transaction before acting.
+   */
+  listAgentIds(tx: Tx, filter: { availabilities: readonly AgentAvailability[]; since?: Date }): Promise<number[]>;
+  /**
+   * INSERT STAFF_USER (+ AGENT) when id is null (throws DuplicateStaff on an email clash), otherwise UPDATE both.
+   * Whenever the agent's availability differs from the loaded one (and for a new agent) it also appends an
+   * AGENT_STATUS_LOG row, in the same transaction. Updating AGENT is conditional on the loaded availability (409).
+   */
   save(tx: Tx, staff: Staff): Promise<void>;
 
   // ---- Read side for screens: own pooled connection, plain summaries, no transaction
@@ -40,7 +51,7 @@ type StaffRow = {
   AGENT_CREATED_AT: Date | null;
 };
 
-type SummaryRow = Pick<StaffRow, "ID" | "FULL_NAME" | "EMAIL" | "ROLE" | "IS_ACTIVE" | "LAST_LOGIN_AT" | "EMPLOYEE_CODE" | "AVAILABILITY"> & {
+type SummaryRow = Pick<StaffRow, "ID" | "FULL_NAME" | "EMAIL" | "ROLE" | "IS_ACTIVE" | "LAST_LOGIN_AT" | "EMPLOYEE_CODE" | "AVAILABILITY" | "STATUS_CHANGED_AT"> & {
   TOTAL?: number;
 };
 
@@ -51,7 +62,7 @@ const SELECT_ALL = `
     LEFT JOIN AGENT a ON a.user_id = u.id`;
 
 // Never selects password_hash: summaries leave the backend.
-const SUMMARY_COLUMNS = `u.id, u.full_name, u.email, u.role, u.is_active, u.last_login_at, a.employee_code, a.availability`;
+const SUMMARY_COLUMNS = `u.id, u.full_name, u.email, u.role, u.is_active, u.last_login_at, a.employee_code, a.availability, a.status_changed_at`;
 
 function toEntity(row: StaffRow): Staff {
   return Staff.restore({
@@ -83,7 +94,10 @@ const toSummary = (r: SummaryRow): StaffSummary => ({
   role: r.ROLE as StaffRole,
   isActive: r.IS_ACTIVE === 1,
   lastLoginAt: r.LAST_LOGIN_AT,
-  agent: r.EMPLOYEE_CODE === null ? null : { employeeCode: r.EMPLOYEE_CODE, availability: r.AVAILABILITY as AgentAvailability },
+  agent:
+    r.EMPLOYEE_CODE === null
+      ? null
+      : { employeeCode: r.EMPLOYEE_CODE, availability: r.AVAILABILITY as AgentAvailability, statusChangedAt: r.STATUS_CHANGED_AT! },
 });
 
 function isUniqueViolation(err: unknown): boolean {
@@ -92,12 +106,39 @@ function isUniqueViolation(err: unknown): boolean {
 }
 
 export function makeStaffRepository({ query }: { query: Query }): StaffRepository {
+  /** AGENT_STATUS_LOG: shift analytics (PRD §5.2.A), written in the same transaction as the change. */
+  async function logStatus(tx: Tx, agentId: number, status: AgentAvailability, changedAt: Date): Promise<void> {
+    await query(`INSERT INTO AGENT_STATUS_LOG (agent_id, status, changed_at) VALUES (:agentId, :status, :changedAt)`, { agentId, status, changedAt }, {}, tx);
+  }
+
   const repository: StaffRepository = {
     async findById(tx, id) {
       const { rows = [] } = await query<StaffRow>(`${SELECT_ALL} WHERE u.id = :id`, { id }, {}, tx);
       return rows[0] ? toEntity(rows[0]) : null;
     },
 
+    async findByEmail(tx, email) {
+      const { rows = [] } = await query<StaffRow>(`${SELECT_ALL} WHERE u.email = :email`, { email: email.trim().toLowerCase() }, {}, tx);
+      return rows[0] ? toEntity(rows[0]) : null;
+    },
+
+    async listAgentIds(tx, { availabilities, since }) {
+      if (availabilities.length === 0) return [];
+      const binds: Record<string, string | Date | null> = { since: since ?? null };
+      const names = availabilities.map((value, i) => {
+        binds[`a${i}`] = value;
+        return `:a${i}`;
+      });
+      const { rows = [] } = await query<{ USER_ID: number }>(
+        `SELECT user_id FROM AGENT
+          WHERE availability IN (${names.join(", ")}) AND (:since IS NULL OR status_changed_at <= :since)
+          ORDER BY status_changed_at, user_id`,
+        binds,
+        {},
+        tx,
+      );
+      return rows.map((r) => r.USER_ID);
+    },
 
     async findIdlestAvailableAgent(tx) {
       const { rows = [] } = await query<StaffRow>(
@@ -148,6 +189,7 @@ export function makeStaffRepository({ query }: { query: Query }): StaffRepositor
             {},
             tx,
           );
+          await logStatus(tx, id, s.agent.availability, s.agent.statusChangedAt);
         }
         staff.markSaved(id);
         return;
@@ -190,6 +232,9 @@ export function makeStaffRepository({ query }: { query: Query }): StaffRepositor
         );
         if (result.rowsAffected === 0) {
           throw conflict("Agent availability was changed by another request; reload and try again");
+        }
+        if (s.agent.availability !== staff.availabilityWhenLoaded) {
+          await logStatus(tx, s.id, s.agent.availability, s.agent.statusChangedAt);
         }
       }
       staff.markSaved(s.id);

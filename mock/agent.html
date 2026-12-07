@@ -1,0 +1,1156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>wondr Care · Full Agents &amp; Staff Workspace</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    /* Workspace-specific refinements complementing /styles.css */
+    .login-shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      gap: 16px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    }
+    .quick-fill-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 520px) {
+      .quick-fill-grid { grid-template-columns: 1fr; }
+    }
+
+    /* Header & Availability Bar */
+    .header-left, .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .header-config {
+      display: flex; align-items: center; gap: 6px;
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 3px 8px;
+    }
+    .header-config input {
+      border: 0; background: transparent; padding: 3px 4px; width: 175px; font-size: 12px;
+    }
+    .header-config select {
+      border: 0; background: transparent; padding: 3px 4px; width: auto; font-size: 12px; color: var(--text);
+    }
+
+    .rec-badge {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      font-size: 11px; font-weight: 800; letter-spacing: 0.05em;
+      background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
+    }
+    .rec-badge.active {
+      background: rgba(239, 68, 68, 0.22); color: #fecaca; border-color: var(--red);
+      box-shadow: 0 0 14px rgba(239, 68, 68, 0.45);
+      animation: pulse 1.1s infinite;
+    }
+    .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .rec-badge.active .rec-dot { background: var(--red); }
+
+    .availability-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 20px; background: #0f172a; border-bottom: 1px solid var(--border);
+    }
+    .avail-btn {
+      padding: 5px 11px; border-radius: 7px; font-size: 12px; font-weight: 700; cursor: pointer;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted); transition: 120ms ease;
+    }
+    .avail-btn:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
+    .avail-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .avail-btn.active-AVAILABLE { background: rgba(34, 197, 94, 0.2); border-color: var(--green); color: #4ade80; }
+    .avail-btn.active-AWAY { background: rgba(245, 158, 11, 0.2); border-color: var(--amber); color: #fbbf24; }
+    .avail-btn.active-OFFLINE { background: rgba(148, 163, 184, 0.18); border-color: #64748b; color: #cbd5e1; }
+
+    /* Softphone & Stats */
+    .call-timer {
+      font-family: var(--mono); font-size: 26px; font-weight: 800; letter-spacing: 0.04em; color: var(--bni-teal);
+    }
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+    }
+    .stat-tile {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    }
+    .stat-tile .label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-tile .val { font-family: var(--mono); font-size: 12.5px; font-weight: 700; margin-top: 2px; }
+
+    .context-card {
+      background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.35);
+      border-radius: 10px; padding: 10px 12px;
+    }
+    .context-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin-top: 6px; }
+    .kv { display: flex; flex-direction: column; gap: 1px; }
+    .kv .k { font-size: 10.5px; color: var(--muted); text-transform: uppercase; }
+    .kv .v { font-size: 12.5px; font-weight: 600; }
+
+    /* Timelines */
+    .timeline { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow: auto; }
+    .timeline-item {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .timeline-item.public { border-left: 3px solid var(--bni-teal); }
+    .timeline-item.internal { border-left: 3px solid var(--amber); }
+
+    /* Wallboard KPIs & Roster */
+    .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 1050px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .kpi-card.breach {
+      background: rgba(239, 68, 68, 0.14); border-color: var(--red);
+      box-shadow: 0 0 18px rgba(239, 68, 68, 0.25);
+    }
+    .kpi-label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-value { font-size: 28px; font-weight: 800; line-height: 1.1; }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); }
+
+    .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 10px; }
+    .roster-card {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+
+    .alert-feed { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow: auto; }
+    .alert-item {
+      background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4);
+      border-radius: 8px; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px;
+    }
+
+    /* Split layout for Tickets / Directory */
+    .split-main-side { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 14px; align-items: start; }
+    @media (max-width: 1024px) { .split-main-side { grid-template-columns: 1fr; } }
+
+    /* Table scroll wrapper */
+    .table-wrap { overflow-x: auto; }
+
+    /* Bottom Collapsible Log */
+    .log-drawer {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+      background: var(--surface); border-top: 1px solid var(--border);
+      box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45);
+    }
+    .log-drawer-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 7px 18px; cursor: pointer; user-select: none;
+    }
+    .log-drawer-body { padding: 0 18px 12px; }
+    .workspace-main { padding-bottom: 84px; }
+
+    /* Incoming Call Modal Highlight */
+    .modal-countdown {
+      font-family: var(--mono); font-size: 20px; font-weight: 800; color: var(--bni-orange);
+    }
+  </style>
+</head>
+<body>
+  <!-- =========================================================
+       LOGIN PANEL (shown until authenticated)
+       ========================================================= -->
+  <section id="loginView" class="login-shell">
+    <div class="login-card stack">
+      <div class="row" style="justify-content:space-between;">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>wondr Care · Staff Workspace</span>
+        </div>
+        <a href="/" class="small muted">← Portal</a>
+      </div>
+
+      <p class="small muted" style="margin:0;">
+        Sign in as an <strong>Agent</strong>, <strong>Supervisor</strong>, or <strong>Admin</strong> against the live backend API, Socket.IO signaling, mediasoup SFU, and Supervisor SSE wallboard.
+      </p>
+
+      <div class="stack" style="gap:6px;">
+        <span class="small muted" style="font-weight:600;text-transform:uppercase;font-size:11px;">Quick-Fill Seeded Staff</span>
+        <div class="quick-fill-grid">
+          <button type="button" class="btn btn-secondary btn-sm" data-quick-login="agent1@dev.local">Agent 1 (agent1@dev.local)</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-quick-login="agent2@dev.local">Agent 2 (agent2@dev.local)</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-quick-login="supervisor@dev.local">Supervisor (supervisor@dev.local)</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-quick-login="admin@dev.local">Admin (admin@dev.local)</button>
+        </div>
+      </div>
+
+      <form id="loginForm" class="stack">
+        <div class="row">
+          <div class="field">
+            <label for="loginBackendUrl">Backend URL</label>
+            <input id="loginBackendUrl" type="url" value="" placeholder="Same origin (auto-proxied)" />
+          </div>
+          <div class="field" style="max-width:200px;">
+            <label for="loginIcePolicy">WebRTC ICE Policy</label>
+            <select id="loginIcePolicy">
+              <option value="all">all (Auto / Direct + TURN)</option>
+              <option value="relay">relay (Force coturn TURN)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="loginEmail">Staff Email</label>
+          <input id="loginEmail" type="email" value="agent1@dev.local" autocomplete="username" required />
+        </div>
+
+        <div class="field">
+          <label for="loginPassword">Password</label>
+          <input id="loginPassword" type="password" value="DevPassword123!" autocomplete="current-password" required />
+        </div>
+
+        <div id="loginError" class="alert-box alert-danger hidden"></div>
+
+        <button id="loginSubmitBtn" type="submit" class="btn" style="width:100%;">Sign In to Workspace</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       MAIN WORKSPACE (shown when logged in)
+       ========================================================= -->
+  <div id="workspaceView" class="hidden">
+    <!-- Sticky Header -->
+    <header class="workspace-header">
+      <div class="header-left">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>wondr Care</span>
+        </div>
+        <span id="hdrStaffName" style="font-weight:700;">—</span>
+        <span id="hdrRoleBadge" class="badge badge-teal">—</span>
+        <span id="hdrEmpCode" class="badge hidden"></span>
+        <span id="hdrAgentSockPill" class="badge hidden">Agent Socket: Disconnected</span>
+        <span id="hdrWebrtcPill" class="badge hidden">WebRTC: Idle</span>
+        <span id="hdrRecBadge" class="rec-badge hidden" title="Recording consent status">
+          <span class="rec-dot"></span>
+          <span id="hdrRecText">REC OFF</span>
+        </span>
+      </div>
+
+      <div class="header-right">
+        <div class="header-config" title="Live backend URL & ICE policy">
+          <span class="small muted">API</span>
+          <input id="hdrBackendUrl" type="url" value="" placeholder="Same origin" aria-label="Backend URL" />
+          <span class="small muted">| ICE</span>
+          <select id="hdrIcePolicy" aria-label="ICE Transport Policy">
+            <option value="all">all (Auto)</option>
+            <option value="relay">relay (coturn)</option>
+          </select>
+        </div>
+        <a href="/" class="btn btn-ghost btn-sm">Portal</a>
+        <button id="logoutBtn" type="button" class="btn btn-danger btn-sm">Logout</button>
+      </div>
+    </header>
+
+    <!-- 5-Status Availability Bar (AGENT only) -->
+    <div id="availabilityBar" class="availability-bar hidden">
+      <div class="row">
+        <span class="small muted" style="font-weight:700;text-transform:uppercase;letter-spacing:0.04em;">Agent Status:</span>
+        <span id="availCurrentBadge" class="badge">OFFLINE</span>
+        <span id="availChangedAt" class="small muted mono"></span>
+        <span id="availSystemHint" class="small muted hidden"></span>
+      </div>
+      <div class="row">
+        <button type="button" class="avail-btn" data-set-avail="AVAILABLE">AVAILABLE</button>
+        <button type="button" class="avail-btn" data-set-avail="AWAY">AWAY</button>
+        <button type="button" class="avail-btn" data-set-avail="OFFLINE">OFFLINE</button>
+        <button id="readyNowBtn" type="button" class="btn btn-sm hidden">⚡ Ready Now (AVAILABLE)</button>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="nav-tabs" aria-label="Workspace tabs">
+      <button type="button" class="nav-tab" data-tab="softphone">🎧 Softphone &amp; Active Call</button>
+      <button type="button" class="nav-tab" data-tab="tickets">🎫 Mini-Tickets Board</button>
+      <button type="button" class="nav-tab" data-tab="wallboard">📊 Supervisor Wallboard (SSE)</button>
+      <button type="button" class="nav-tab" data-tab="directory">📋 Calls &amp; Staff Directory</button>
+    </nav>
+
+    <main class="workspace-main">
+      <!-- =====================================================
+           TAB 1: SOFTPHONE & ACTIVE CALL CONSOLE
+           ===================================================== -->
+      <section id="tab-softphone" class="tab-panel hidden">
+        <div id="softphoneRoleNotice" class="alert-box alert-info hidden" style="margin-bottom:12px;">
+          You are signed in as a non-AGENT staff role. Softphone call controls require an <strong>AGENT</strong> account.
+        </div>
+
+        <div class="grid-2" style="align-items:start;">
+          <!-- LEFT COLUMN: Active Call + VU/WebRTC + Notes + Mini-Ticket Drawer -->
+          <div class="stack">
+            <!-- Active Call Card -->
+            <div class="card stack">
+              <div class="card-title">
+                <span>Active Call Console</span>
+                <div class="row">
+                  <span id="callStatusBadge" class="badge">IDLE</span>
+                  <button id="clearEndedCallBtn" type="button" class="btn btn-ghost btn-sm hidden">Dismiss Wrap-Up</button>
+                </div>
+              </div>
+
+              <div id="noCallPlaceholder" class="alert-box">
+                No active call. Set your availability to <strong>AVAILABLE</strong> to receive incoming calls via Socket.IO screen-pop.
+              </div>
+
+              <div id="activeCallBody" class="stack hidden">
+                <div class="row" style="justify-content:space-between;align-items:flex-start;">
+                  <div class="stack" style="gap:4px;">
+                    <div class="row">
+                      <span class="mono" id="callUuidText" style="font-weight:700;">—</span>
+                      <span id="callReasonBadge" class="badge">—</span>
+                      <span id="callCallerTypeBadge" class="badge">—</span>
+                    </div>
+                    <div class="row small">
+                      <span id="callConsentBadge" class="badge">Consent: Pending</span>
+                      <span id="callPeerBadge" class="badge">Caller Peer: —</span>
+                    </div>
+                  </div>
+                  <div style="text-align:right;">
+                    <div id="callElapsedTimer" class="call-timer">00:00</div>
+                    <div class="small muted">Duration</div>
+                  </div>
+                </div>
+
+                <!-- Voice Controls -->
+                <div class="row">
+                  <button id="muteBtn" type="button" class="btn btn-secondary btn-sm">🎙️ Mute</button>
+                  <button id="restartIceBtn" type="button" class="btn btn-secondary btn-sm">🔄 Restart ICE</button>
+                  <button id="rejoinVoiceBtn" type="button" class="btn btn-blue btn-sm">🔌 Rejoin Voice</button>
+                  <button id="endCallBtn" type="button" class="btn btn-danger btn-sm" style="margin-left:auto;">📵 End Call</button>
+                </div>
+
+                <!-- Audio VU Meters -->
+                <div class="grid-2">
+                  <div class="stack" style="gap:4px;">
+                    <div class="row" style="justify-content:space-between;">
+                      <span class="small muted">Local Mic (Agent)</span>
+                      <span id="localMeterPct" class="small mono muted">0%</span>
+                    </div>
+                    <div class="meter-wrap"><div id="localMeter" class="meter-fill"></div></div>
+                  </div>
+                  <div class="stack" style="gap:4px;">
+                    <div class="row" style="justify-content:space-between;">
+                      <span class="small muted">Remote Audio (Caller)</span>
+                      <span id="remoteMeterPct" class="small mono muted">0%</span>
+                    </div>
+                    <div class="meter-wrap"><div id="remoteMeter" class="meter-fill"></div></div>
+                  </div>
+                </div>
+
+                <!-- Live WebRTC Stats -->
+                <div class="stats-grid">
+                  <div class="stat-tile">
+                    <div class="label">Route / Candidate</div>
+                    <div id="statCandidate" class="val">—</div>
+                  </div>
+                  <div class="stat-tile">
+                    <div class="label">Relay / RTT</div>
+                    <div id="statRelayRtt" class="val">—</div>
+                  </div>
+                  <div class="stat-tile">
+                    <div class="label">ICE Send / Recv</div>
+                    <div id="statStates" class="val">—</div>
+                  </div>
+                  <div class="stat-tile">
+                    <div class="label">Outbound Audio</div>
+                    <div id="statOut" class="val">0 pkt / 0 B</div>
+                  </div>
+                  <div class="stat-tile">
+                    <div class="label">Inbound Audio</div>
+                    <div id="statIn" class="val">0 pkt / 0 B</div>
+                  </div>
+                  <div class="stat-tile">
+                    <div class="label">ICE Policy</div>
+                    <div id="statPolicy" class="val">all</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Agent Notes Card -->
+            <div class="card stack">
+              <div class="card-title">
+                <span>Agent Call Notes</span>
+                <span id="notesSavedHint" class="small muted"></span>
+              </div>
+              <textarea id="agentNotesInput" maxlength="1000" placeholder="Write call summary, actions taken, or wrap-up notes (works during ONGOING and WRAP_UP / ENDED)..."></textarea>
+              <div class="row" style="justify-content:space-between;">
+                <span class="small muted">Saved via <code>PUT /api/calls/:uuid/notes</code></span>
+                <button id="saveNotesBtn" type="button" class="btn btn-sm" disabled>Save Notes</button>
+              </div>
+            </div>
+
+            <!-- Create Mini-Ticket Drawer -->
+            <div class="card stack">
+              <div class="card-title">
+                <span>Create Follow-Up Mini-Ticket</span>
+                <span class="badge badge-teal">ONGOING or WRAP_UP</span>
+              </div>
+              <form id="createTicketForm" class="stack">
+                <div class="row">
+                  <div class="field">
+                    <label for="ticketCallUuid">Call UUID</label>
+                    <input id="ticketCallUuid" type="text" placeholder="Auto-filled from active/wrap-up call" required />
+                  </div>
+                  <div class="field">
+                    <label for="ticketCategory">Category</label>
+                    <select id="ticketCategory">
+                      <option value="GENERAL">GENERAL</option>
+                      <option value="LOGIN_ISSUE">LOGIN_ISSUE</option>
+                      <option value="CARD_REPLACEMENT">CARD_REPLACEMENT</option>
+                      <option value="FRAUD_INVESTIGATION">FRAUD_INVESTIGATION</option>
+                      <option value="TRANSACTION_DISPUTE">TRANSACTION_DISPUTE</option>
+                    </select>
+                  </div>
+                  <div class="field" style="max-width:150px;">
+                    <label for="ticketPriority">Priority</label>
+                    <select id="ticketPriority">
+                      <option value="MEDIUM">MEDIUM</option>
+                      <option value="HIGH">HIGH</option>
+                      <option value="URGENT">URGENT</option>
+                      <option value="LOW">LOW</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="ticketSubject">Subject</label>
+                  <input id="ticketSubject" type="text" maxlength="150" placeholder="e.g., Replace blocked debit card ending 1234" required />
+                </div>
+                <div class="field">
+                  <label for="ticketDescription">Description</label>
+                  <textarea id="ticketDescription" maxlength="1000" placeholder="Detailed internal handoff notes for back-office follow-up..." required></textarea>
+                </div>
+                <div id="createTicketFeedback" class="alert-box hidden"></div>
+                <div class="row" style="justify-content:flex-end;">
+                  <button id="createTicketBtn" type="submit" class="btn btn-sm">Create Mini-Ticket</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- RIGHT COLUMN: Customer 360 + Verification + Core Banking + Audit Timeline -->
+          <div class="stack">
+            <!-- Customer 360 & Verification Card -->
+            <div class="card stack">
+              <div class="card-title">
+                <span>Customer 360 &amp; Core Banking Actions</span>
+                <span id="verifStatusBadge" class="badge">—</span>
+              </div>
+
+              <div id="cust360Empty" class="small muted">
+                Answer a call to view caller identity, transaction context, verification workflow, and Core Banking protective actions.
+              </div>
+
+              <div id="cust360Body" class="stack hidden">
+                <!-- Caller Summary -->
+                <div class="grid-3" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px;">
+                  <div class="kv">
+                    <span class="k">Caller Name</span>
+                    <span id="c360Name" class="v">—</span>
+                  </div>
+                  <div class="kv">
+                    <span class="k">Phone</span>
+                    <span id="c360Phone" class="v mono">—</span>
+                  </div>
+                  <div class="kv">
+                    <span class="k">CIF / Customer ID</span>
+                    <span id="c360Cif" class="v mono">—</span>
+                  </div>
+                </div>
+
+                <!-- Contextual Deep-Link Card -->
+                <div id="c360ContextCard" class="context-card hidden">
+                  <div class="row" style="justify-content:space-between;">
+                    <strong style="font-size:12px;color:#93c5fd;">🔗 Contextual Deep-Link (wondr Transaction Screen)</strong>
+                  </div>
+                  <div class="context-grid">
+                    <div class="kv"><span class="k">Tx Ref</span><span id="c360TxRef" class="v mono">—</span></div>
+                    <div class="kv"><span class="k">Tx Type</span><span id="c360TxType" class="v">—</span></div>
+                    <div class="kv"><span class="k">Tx Status</span><span id="c360TxStatus" class="v">—</span></div>
+                    <div class="kv"><span class="k">Card Last 4</span><span id="c360CardLast4" class="v mono">—</span></div>
+                  </div>
+                </div>
+
+                <!-- UNVERIFIED Guest Verification Panel -->
+                <div id="verifyGuestPanel" class="stack hidden">
+                  <div class="alert-box alert-warn">
+                    <strong>⚠ Unverified Guest Caller</strong> — Perform Zero-Knowledge Core Banking verification before accessing cards or fraud actions.
+                    <span id="verifyAttemptsText" class="mono" style="margin-left:6px;"></span>
+                  </div>
+                  <form id="verifyGuestForm" class="stack">
+                    <div class="row" style="justify-content:space-between;">
+                      <span class="small muted" style="font-weight:700;">3-Field Core Banking Verification</span>
+                      <button id="fillSimCif03Btn" type="button" class="btn btn-ghost btn-sm">Quick-Fill SIM-CIF-03</button>
+                    </div>
+                    <div class="row">
+                      <div class="field">
+                        <label for="verifyPhone">Registered Phone</label>
+                        <input id="verifyPhone" type="text" placeholder="080000000003" required />
+                      </div>
+                      <div class="field">
+                        <label for="verifyBirthDate">Birth Date (YYYY-MM-DD)</label>
+                        <input id="verifyBirthDate" type="text" placeholder="1995-04-12" pattern="\d{4}-\d{2}-\d{2}" required />
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="verifyMotherName">Mother's Maiden Name</label>
+                      <input id="verifyMotherName" type="text" placeholder="Ibu Simulasi 3" required />
+                    </div>
+                    <div id="verifyResultBox" class="alert-box hidden"></div>
+                    <button id="verifySubmitBtn" type="submit" class="btn btn-orange btn-sm">Verify Caller (Core Banking)</button>
+                  </form>
+                </div>
+
+                <!-- FAILED Verification Locked Banner -->
+                <div id="verifyFailedBanner" class="alert-box alert-danger hidden">
+                  <strong>🔒 Verification Locked (FAILED)</strong> — Maximum 3 failed attempts reached. Protective actions are disabled and a security alert was broadcast to the Supervisor Wallboard.
+                </div>
+
+                <!-- VERIFIED / LOGGED_IN Core Banking Protective Actions -->
+                <div id="protectiveActionsPanel" class="stack hidden">
+                  <div class="alert-box alert-success">
+                    <strong>✓ Identity Verified (<span id="verifiedModeLabel">LOGGED_IN</span>)</strong> — Core Banking protective actions unlocked.
+                  </div>
+
+                  <!-- Debit Cards Section -->
+                  <div class="stack" style="gap:8px;">
+                    <div class="row" style="justify-content:space-between;">
+                      <strong style="font-size:13px;">Customer Debit Cards</strong>
+                      <button id="loadCardsBtn" type="button" class="btn btn-secondary btn-sm">💳 Load Customer Cards</button>
+                    </div>
+                    <div id="cardBlockBanner" class="alert-box alert-success hidden"></div>
+                    <div id="cardsTableWrap" class="table-wrap hidden">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Type</th>
+                            <th>Card Number</th>
+                            <th>Account</th>
+                            <th>Status</th>
+                            <th>Block Action</th>
+                          </tr>
+                        </thead>
+                        <tbody id="cardsTbody"></tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <!-- Report Fraud Section -->
+                  <div class="stack" style="gap:6px;border-top:1px solid var(--border);padding-top:10px;">
+                    <strong style="font-size:13px;">Report Fraud (Alerts Supervisor SSE)</strong>
+                    <form id="fraudReportForm" class="row">
+                      <div class="field">
+                        <input id="fraudSummaryInput" type="text" maxlength="500" placeholder="Describe suspected unauthorized transaction or phishing incident..." required />
+                      </div>
+                      <button id="fraudSubmitBtn" type="submit" class="btn btn-danger btn-sm">🚨 Report Fraud</button>
+                    </form>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Call Audit Timeline -->
+            <div class="card stack">
+              <div class="card-title">
+                <span>Live Call Audit Timeline</span>
+                <button id="refreshCallEventsBtn" type="button" class="btn btn-ghost btn-sm" disabled>↻ Refresh</button>
+              </div>
+              <div id="callEventsList" class="timeline">
+                <div class="small muted">No call selected.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =====================================================
+           TAB 2: MINI-TICKETS BOARD
+           ===================================================== -->
+      <section id="tab-tickets" class="tab-panel hidden stack">
+        <div class="card stack">
+          <div class="card-title">
+            <span>Mini-Tickets Triage Board</span>
+            <div class="row">
+              <span id="ticketsReadOnlyBadge" class="badge badge-amber hidden">ADMIN · Read-Only</span>
+              <span id="ticketsCountBadge" class="badge">0 tickets</span>
+              <button id="refreshTicketsBtn" type="button" class="btn btn-sm">↻ Refresh</button>
+            </div>
+          </div>
+
+          <!-- Filter Bar -->
+          <div class="row">
+            <div class="field" style="max-width:170px;">
+              <label for="fltTicketStatus">Status</label>
+              <select id="fltTicketStatus">
+                <option value="">All Statuses</option>
+                <option value="CREATED">CREATED</option>
+                <option value="IN_PROGRESS">IN_PROGRESS</option>
+                <option value="WAITING_CUSTOMER">WAITING_CUSTOMER</option>
+                <option value="COMPLETED">COMPLETED</option>
+                <option value="CANCELLED">CANCELLED</option>
+              </select>
+            </div>
+            <div class="field" style="max-width:190px;">
+              <label for="fltTicketCategory">Category</label>
+              <select id="fltTicketCategory">
+                <option value="">All Categories</option>
+                <option value="LOGIN_ISSUE">LOGIN_ISSUE</option>
+                <option value="CARD_REPLACEMENT">CARD_REPLACEMENT</option>
+                <option value="FRAUD_INVESTIGATION">FRAUD_INVESTIGATION</option>
+                <option value="TRANSACTION_DISPUTE">TRANSACTION_DISPUTE</option>
+                <option value="GENERAL">GENERAL</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="fltTicketQ">Search (Ticket # / Subject)</label>
+              <input id="fltTicketQ" type="text" placeholder="Search q..." />
+            </div>
+            <label class="row small" style="gap:6px;padding-top:16px;cursor:pointer;">
+              <input id="fltTicketOverdue" type="checkbox" style="width:auto;" />
+              <span>Overdue only</span>
+            </label>
+            <label class="row small" style="gap:6px;padding-top:16px;cursor:pointer;">
+              <input id="fltTicketMine" type="checkbox" style="width:auto;" />
+              <span>Assigned to me</span>
+            </label>
+            <button id="applyTicketFiltersBtn" type="button" class="btn btn-secondary btn-sm" style="margin-top:16px;">Apply</button>
+          </div>
+        </div>
+
+        <div class="split-main-side">
+          <!-- Tickets Table -->
+          <div class="card table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ticket #</th>
+                  <th>Subject</th>
+                  <th>Category</th>
+                  <th>Priority</th>
+                  <th>Status</th>
+                  <th>Assignee</th>
+                  <th>SLA Due</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="ticketsTbody">
+                <tr><td colspan="8" class="muted">Click Refresh to load tickets.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Ticket Inspector & Action Panel -->
+          <div class="card stack" id="ticketInspectorCard">
+            <div class="card-title">
+              <span>Ticket Inspector</span>
+              <span id="inspTicketNo" class="mono muted">—</span>
+            </div>
+
+            <div id="ticketInspectorEmpty" class="small muted">
+              Select a ticket from the table to inspect its details, public/internal timeline, and update or add notes.
+            </div>
+
+            <div id="ticketInspectorBody" class="stack hidden">
+              <div class="row">
+                <span id="inspStatusBadge" class="badge">—</span>
+                <span id="inspPriorityBadge" class="badge">—</span>
+                <span id="inspCategoryBadge" class="badge">—</span>
+                <span id="inspOverdueBadge" class="badge badge-red badge-pulse hidden">OVERDUE</span>
+              </div>
+
+              <div>
+                <h3 id="inspSubject" style="margin:0 0 6px;font-size:15px;">—</h3>
+                <div id="inspDescription" class="alert-box" style="white-space:pre-wrap;">—</div>
+              </div>
+
+              <div class="grid-2" style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
+                <div class="kv"><span class="k">Call UUID</span><span id="inspCallUuid" class="v mono">—</span></div>
+                <div class="kv"><span class="k">Customer</span><span id="inspCustomer" class="v">—</span></div>
+                <div class="kv"><span class="k">Contact Phone</span><span id="inspPhone" class="v mono">—</span></div>
+                <div class="kv"><span class="k">Assignee</span><span id="inspAssignee" class="v">—</span></div>
+                <div class="kv"><span class="k">SLA Due</span><span id="inspSlaDue" class="v mono">—</span></div>
+                <div class="kv"><span class="k">Created / Resolved</span><span id="inspDates" class="v small">—</span></div>
+              </div>
+
+              <div id="inspResolutionBox" class="alert-box alert-success hidden">
+                <strong>Resolution Notes:</strong> <span id="inspResolutionText"></span>
+              </div>
+
+              <!-- Update Ticket & Add Note (AGENT / SUPERVISOR only, open tickets) -->
+              <div id="ticketWriteSection" class="stack hidden">
+                <form id="updateTicketForm" class="stack" style="border-top:1px solid var(--border);padding-top:10px;">
+                  <strong style="font-size:13px;">Update Ticket (PATCH)</strong>
+                  <div class="row">
+                    <div class="field">
+                      <label for="updTicketStatus">New Status (optional)</label>
+                      <select id="updTicketStatus">
+                        <option value="">(Keep current)</option>
+                        <option value="IN_PROGRESS">IN_PROGRESS</option>
+                        <option value="WAITING_CUSTOMER">WAITING_CUSTOMER</option>
+                        <option value="COMPLETED">COMPLETED</option>
+                        <option value="CANCELLED">CANCELLED</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="updTicketPriority">Priority</label>
+                      <select id="updTicketPriority">
+                        <option value="">(Keep current)</option>
+                        <option value="LOW">LOW</option>
+                        <option value="MEDIUM">MEDIUM</option>
+                        <option value="HIGH">HIGH</option>
+                        <option value="URGENT">URGENT</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <div class="field">
+                      <label for="updTicketAssign">Assign To (Staff ID)</label>
+                      <input id="updTicketAssign" type="number" min="1" placeholder="Staff ID" />
+                    </div>
+                    <button id="assignToMeBtn" type="button" class="btn btn-ghost btn-sm" style="margin-top:16px;">Assign to Me</button>
+                  </div>
+                  <div class="field">
+                    <label for="updTicketMessage">Public Message (required for WAITING_CUSTOMER / CANCELLED)</label>
+                    <textarea id="updTicketMessage" maxlength="1000" placeholder="Optional public message shown to customer..."></textarea>
+                  </div>
+                  <div class="field">
+                    <label for="updTicketResolution">Resolution Notes (only &amp; required for COMPLETED)</label>
+                    <textarea id="updTicketResolution" maxlength="1000" placeholder="Fill only when moving status to COMPLETED..."></textarea>
+                  </div>
+                  <button type="submit" class="btn btn-sm">Update Ticket</button>
+                </form>
+
+                <form id="addTicketNoteForm" class="stack" style="border-top:1px solid var(--border);padding-top:10px;">
+                  <strong style="font-size:13px;">Add Timeline Note (POST /notes)</strong>
+                  <textarea id="noteMessageInput" maxlength="1000" placeholder="Add internal note or public customer update..." required></textarea>
+                  <div class="row" style="justify-content:space-between;">
+                    <label class="row small" style="gap:6px;cursor:pointer;">
+                      <input id="noteIsPublicCheck" type="checkbox" style="width:auto;" />
+                      <span>Public (visible to customer in wondr)</span>
+                    </label>
+                    <button type="submit" class="btn btn-secondary btn-sm">Add Note</button>
+                  </div>
+                </form>
+              </div>
+
+              <!-- Ticket Event Timeline -->
+              <div class="stack" style="border-top:1px solid var(--border);padding-top:10px;">
+                <strong style="font-size:13px;">Event Timeline</strong>
+                <div id="inspEventsTimeline" class="timeline"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =====================================================
+           TAB 3: SUPERVISOR LIVE WALLBOARD (SSE)
+           ===================================================== -->
+      <section id="tab-wallboard" class="tab-panel hidden stack">
+        <div id="wallboardRoleNotice" class="alert-box alert-warn hidden">
+          Supervisor Wallboard endpoints require <strong>SUPERVISOR</strong> or <strong>ADMIN</strong> role.
+        </div>
+
+        <!-- Stream Control Bar -->
+        <div class="card row" style="justify-content:space-between;">
+          <div class="row">
+            <strong style="font-size:15px;">Supervisor Live Wallboard</strong>
+            <span id="sseStatusPill" class="badge">SSE: Disconnected</span>
+            <span id="wbGeneratedAt" class="small muted mono">Snapshot: —</span>
+          </div>
+          <div class="row">
+            <button id="sseToggleBtn" type="button" class="btn btn-sm">▶ Connect Live SSE Stream</button>
+            <button id="wbFetchOnceBtn" type="button" class="btn btn-secondary btn-sm">↻ Fetch Snapshot Once</button>
+          </div>
+        </div>
+
+        <!-- KPI Cards -->
+        <div class="kpi-grid">
+          <div id="kpiEmergencyCard" class="kpi-card">
+            <div class="row" style="justify-content:space-between;">
+              <span class="kpi-label">Emergency Queue</span>
+              <span id="kpiSlaBreachBadge" class="badge badge-red badge-pulse hidden">SLA BREACH</span>
+            </div>
+            <div id="kpiEmergencyVal" class="kpi-value">0</div>
+            <div id="kpiEmergencySub" class="kpi-sub">BLOCK_CARD / FRAUD_REPORT</div>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Standard Queue</span>
+            <div id="kpiStandardVal" class="kpi-value">0</div>
+            <div id="kpiWaitSub" class="kpi-sub">Avg wait 0s · Max 0s</div>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Active Calls</span>
+            <div id="kpiActiveVal" class="kpi-value" style="color:var(--bni-teal);">0</div>
+            <div id="kpiAgentsOnlineSub" class="kpi-sub">Agents: 0 avail · 0 busy</div>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Today Calls</span>
+            <div id="kpiTodayTotalVal" class="kpi-value">0</div>
+            <div id="kpiTodaySub" class="kpi-sub">Aband 0% · Avg handle —</div>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Mini-Tickets</span>
+            <div id="kpiTicketsOpenVal" class="kpi-value">0</div>
+            <div id="kpiTicketsSub" class="kpi-sub">0 overdue · 0 unassigned</div>
+          </div>
+        </div>
+
+        <!-- Live Queue + Security Alerts -->
+        <div class="split-main-side">
+          <div class="card stack">
+            <div class="card-title">
+              <span>Live Call Queue</span>
+              <span id="wbQueueCount" class="badge">0 queued</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Call UUID</th>
+                    <th>Priority</th>
+                    <th>Reason</th>
+                    <th>Caller</th>
+                    <th>Wait</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="wbQueueTbody">
+                  <tr><td colspan="7" class="muted">Connect SSE or fetch snapshot to inspect queue.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card stack">
+            <div class="card-title">
+              <span>🚨 Real-Time Security &amp; Fraud Alerts</span>
+              <button id="clearAlertsBtn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+            </div>
+            <div id="wbAlertsFeed" class="alert-feed">
+              <div class="small muted">Listening on SSE <code>event: alert</code> for <code>VERIFICATION_FAILED</code> (3rd lock) and <code>FRAUD_REPORTED</code>.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Agent Roster Grid -->
+        <div class="card stack">
+          <div class="card-title">
+            <span>Live Agent Roster</span>
+            <div id="wbAgentCounts" class="row"></div>
+          </div>
+          <div id="wbRosterGrid" class="roster-grid">
+            <div class="small muted">No roster data loaded yet.</div>
+          </div>
+        </div>
+
+        <!-- Missed & Dropped Callbacks Queue -->
+        <div class="card stack">
+          <div class="card-title">
+            <span>Missed &amp; Dropped Callbacks Queue</span>
+            <div class="row">
+              <label class="row small" style="gap:6px;cursor:pointer;">
+                <input id="cbUnhandledOnly" type="checkbox" checked style="width:auto;" />
+                <span>Unhandled only (no ticket)</span>
+              </label>
+              <button id="refreshCallbacksBtn" type="button" class="btn btn-secondary btn-sm">↻ Refresh Callbacks</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Call UUID</th>
+                  <th>Status</th>
+                  <th>Reason</th>
+                  <th>Caller</th>
+                  <th>Phone / CIF</th>
+                  <th>Ended At</th>
+                  <th>Ticket</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="wbCallbacksTbody">
+                <tr><td colspan="8" class="muted">Click Refresh Callbacks to load missed/failed calls.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- =====================================================
+           TAB 4: CALLS & STAFF DIRECTORY
+           ===================================================== -->
+      <section id="tab-directory" class="tab-panel hidden stack">
+        <!-- Call Sessions Directory -->
+        <div class="split-main-side">
+          <div class="card stack">
+            <div class="card-title">
+              <span>Call Sessions Directory</span>
+              <div class="row">
+                <select id="fltCallsStatus" style="width:auto;">
+                  <option value="">All Statuses</option>
+                  <option value="QUEUED">QUEUED</option>
+                  <option value="RINGING">RINGING</option>
+                  <option value="ONGOING">ONGOING</option>
+                  <option value="ENDED">ENDED</option>
+                  <option value="MISSED">MISSED</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                  <option value="FAILED">FAILED</option>
+                </select>
+                <input id="fltCallsQ" type="text" placeholder="Search UUID/name..." style="width:170px;" />
+                <button id="refreshCallsBtn" type="button" class="btn btn-sm">↻ Refresh</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>UUID</th>
+                    <th>Caller</th>
+                    <th>Reason</th>
+                    <th>Status</th>
+                    <th>Verif</th>
+                    <th>Agent</th>
+                    <th>Dur / Route</th>
+                    <th>Queued</th>
+                  </tr>
+                </thead>
+                <tbody id="dirCallsTbody">
+                  <tr><td colspan="8" class="muted">Click Refresh to load call sessions.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Call Audit Inspector -->
+          <div class="card stack">
+            <div class="card-title">
+              <span>Call Audit Inspector</span>
+              <span id="dirCallInspUuid" class="mono muted">—</span>
+            </div>
+            <div id="dirCallInspMeta" class="small muted">Click any call row to inspect metadata &amp; audit events.</div>
+            <div id="dirCallInspEvents" class="timeline"></div>
+          </div>
+        </div>
+
+        <!-- Staff Directory (SUPERVISOR / ADMIN) -->
+        <div id="staffDirectorySection" class="stack hidden">
+          <div class="split-main-side">
+            <div class="card stack">
+              <div class="card-title">
+                <span>Staff Directory</span>
+                <div class="row">
+                  <select id="fltStaffRole" style="width:auto;">
+                    <option value="">All Roles</option>
+                    <option value="AGENT">AGENT</option>
+                    <option value="SUPERVISOR">SUPERVISOR</option>
+                    <option value="ADMIN">ADMIN</option>
+                  </select>
+                  <input id="fltStaffQ" type="text" placeholder="Search name/email..." style="width:170px;" />
+                  <button id="refreshStaffBtn" type="button" class="btn btn-sm">↻ Refresh</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Name / Email</th>
+                      <th>Role</th>
+                      <th>Emp Code</th>
+                      <th>Availability</th>
+                      <th>Active</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dirStaffTbody">
+                    <tr><td colspan="7" class="muted">Click Refresh to load staff.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Admin Create Staff Form -->
+            <div id="adminCreateStaffCard" class="card stack hidden">
+              <div class="card-title">
+                <span>Admin · Create Staff Account</span>
+                <span class="badge badge-blue">POST /api/staff</span>
+              </div>
+              <form id="createStaffForm" class="stack">
+                <div class="field">
+                  <label for="newStaffName">Full Name</label>
+                  <input id="newStaffName" type="text" maxlength="100" placeholder="e.g., Agent Tiga" required />
+                </div>
+                <div class="field">
+                  <label for="newStaffEmail">Email</label>
+                  <input id="newStaffEmail" type="email" maxlength="150" placeholder="agent3@dev.local" required />
+                </div>
+                <div class="row">
+                  <div class="field">
+                    <label for="newStaffPassword">Password (min 8 chars)</label>
+                    <input id="newStaffPassword" type="password" value="DevPassword123!" minlength="8" maxlength="72" required />
+                  </div>
+                  <div class="field">
+                    <label for="newStaffRole">Role</label>
+                    <select id="newStaffRole">
+                      <option value="AGENT">AGENT</option>
+                      <option value="SUPERVISOR">SUPERVISOR</option>
+                      <option value="ADMIN">ADMIN</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="newStaffEmpCodeWrap" class="field">
+                  <label for="newStaffEmpCode">Employee Code (AGENT only)</label>
+                  <input id="newStaffEmpCode" type="text" maxlength="20" placeholder="AGT-003" />
+                </div>
+                <div id="createStaffFeedback" class="alert-box hidden"></div>
+                <button type="submit" class="btn btn-sm">Create Staff Account</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- =====================================================
+         COLLAPSIBLE LIVE REALTIME EVENT LOG (BOTTOM DRAWER)
+         ===================================================== -->
+    <aside class="log-drawer">
+      <div id="logDrawerBar" class="log-drawer-bar">
+        <div class="row">
+          <span id="logDrawerChevron">▸</span>
+          <strong style="font-size:12.5px;">Live Realtime Event Log</strong>
+          <span id="logCountBadge" class="badge">0</span>
+        </div>
+        <div class="row">
+          <button id="clearLogBtn" type="button" class="btn btn-ghost btn-sm">Clear Log</button>
+        </div>
+      </div>
+      <div id="logDrawerBody" class="log-drawer-body hidden">
+        <pre id="eventLogBox" class="log-box"></pre>
+      </div>
+    </aside>
+  </div>
+
+  <!-- =========================================================
+       INCOMING CALL SCREEN-POP MODAL
+       ========================================================= -->
+  <div id="incomingCallModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="incModalTitle">
+    <div class="modal-card stack">
+      <div class="row" style="justify-content:space-between;">
+        <div class="row">
+          <span id="incPriorityBadge" class="badge badge-red badge-pulse hidden">🚨 PRIORITY</span>
+          <h2 id="incModalTitle" style="margin:0;font-size:18px;">Incoming Call</h2>
+        </div>
+        <div style="text-align:right;">
+          <div id="incCountdown" class="modal-countdown">30s</div>
+          <div class="small muted">Ring expires</div>
+        </div>
+      </div>
+
+      <div class="row">
+        <span id="incReasonBadge" class="badge badge-teal">—</span>
+        <span id="incCallerTypeBadge" class="badge">—</span>
+        <span id="incCallUuid" class="mono small muted">—</span>
+      </div>
+
+      <div class="grid-3" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px;">
+        <div class="kv"><span class="k">Caller Name</span><span id="incCallerName" class="v">—</span></div>
+        <div class="kv"><span class="k">Phone</span><span id="incCallerPhone" class="v mono">—</span></div>
+        <div class="kv"><span class="k">CIF</span><span id="incCallerCif" class="v mono">—</span></div>
+      </div>
+
+      <div id="incContextCard" class="context-card hidden">
+        <strong style="font-size:12px;color:#93c5fd;">🔗 Contextual Deep-Link Card</strong>
+        <div class="context-grid">
+          <div class="kv"><span class="k">Tx Ref</span><span id="incTxRef" class="v mono">—</span></div>
+          <div class="kv"><span class="k">Tx Type</span><span id="incTxType" class="v">—</span></div>
+          <div class="kv"><span class="k">Tx Status</span><span id="incTxStatus" class="v">—</span></div>
+          <div class="kv"><span class="k">Card Last 4</span><span id="incCardLast4" class="v mono">—</span></div>
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:flex-end;margin-top:4px;">
+        <button id="incRejectBtn" type="button" class="btn btn-danger">✕ Reject</button>
+        <button id="incAnswerBtn" type="button" class="btn">📞 Answer (Start Voice)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       SUPERVISOR CALLBACK -> QUICK CREATE TICKET MODAL
+       ========================================================= -->
+  <div id="callbackTicketModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card stack" style="border-color:var(--bni-teal);">
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;font-size:17px;">Open Callback Follow-Up Ticket</h2>
+        <button id="cbModalCloseBtn" type="button" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <form id="cbTicketForm" class="stack">
+        <div class="row">
+          <div class="field">
+            <label for="cbTicketCallUuid">Call UUID</label>
+            <input id="cbTicketCallUuid" type="text" readonly />
+          </div>
+          <div class="field">
+            <label for="cbTicketCategory">Category</label>
+            <select id="cbTicketCategory">
+              <option value="GENERAL">GENERAL</option>
+              <option value="LOGIN_ISSUE">LOGIN_ISSUE</option>
+              <option value="CARD_REPLACEMENT">CARD_REPLACEMENT</option>
+              <option value="FRAUD_INVESTIGATION">FRAUD_INVESTIGATION</option>
+              <option value="TRANSACTION_DISPUTE">TRANSACTION_DISPUTE</option>
+            </select>
+          </div>
+          <div class="field" style="max-width:130px;">
+            <label for="cbTicketPriority">Priority</label>
+            <select id="cbTicketPriority">
+              <option value="HIGH">HIGH</option>
+              <option value="URGENT">URGENT</option>
+              <option value="MEDIUM">MEDIUM</option>
+              <option value="LOW">LOW</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="cbTicketSubject">Subject</label>
+          <input id="cbTicketSubject" type="text" maxlength="150" required />
+        </div>
+        <div class="field">
+          <label for="cbTicketDescription">Description</label>
+          <textarea id="cbTicketDescription" maxlength="1000" required></textarea>
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button id="cbModalCancelBtn" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+          <button type="submit" class="btn btn-sm">Create Callback Ticket</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/agent.js"></script>
+</body>
+</html>

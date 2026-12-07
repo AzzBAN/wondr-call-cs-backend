@@ -1,14 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Router } from "express";
 import type { Server } from "node:http";
-import { createApp } from "../../src/app";
+import { makeCallController } from "../../src/controllers/call.controller";
 import { makeStaffController } from "../../src/controllers/staff.controller";
 import type { StaffSummary } from "../../src/entities/staff/staff.entity";
-import { devStaffAuth } from "../../src/policies/dev-auth";
 import { makeStaffRoutes } from "../../src/routes/staff.routes";
 import { notFound } from "../../src/shared/app-error";
 import { setupLogger } from "../../src/shared/logger";
+import type { CallUseCases } from "../../src/use-cases/call.use-cases";
 import type { StaffUseCases } from "../../src/use-cases/staff.use-cases";
+import { makeAuthKit } from "../policies/auth-fakes";
+import { FAKE_SESSION } from "./fake-realtime";
+import { listen, send } from "./test-server";
 
 const RINA: StaffSummary = {
   id: 7,
@@ -17,12 +20,12 @@ const RINA: StaffSummary = {
   role: "AGENT",
   isActive: true,
   lastLoginAt: null,
-  agent: { employeeCode: "EMP-01", availability: "OFFLINE" },
+  agent: { employeeCode: "EMP-01", availability: "OFFLINE", statusChangedAt: new Date("2026-12-02T08:00:00Z") },
 };
 
 /** Records what the controller passed to each use case. */
 const seen: unknown[][] = [];
-const fakeUseCases: StaffUseCases = {
+const fakeUseCases: Pick<StaffUseCases, "createStaff" | "listStaff" | "getStaff" | "updateStaff" | "deactivateStaff" | "setMyAvailability"> = {
   async createStaff(input) {
     seen.push(["createStaff", input]);
     return RINA;
@@ -47,31 +50,54 @@ const fakeUseCases: StaffUseCases = {
   },
   async setMyAvailability(input) {
     seen.push(["setMyAvailability", input]);
-    return { ...RINA, id: input.staffId, agent: { employeeCode: "EMP-01", availability: input.availability } };
+    return { ...RINA, id: input.staffId, agent: { employeeCode: "EMP-01", availability: input.availability, statusChangedAt: new Date("2026-12-02T09:00:00Z") } };
   },
 };
 
+/** The one call use case under /api/staff. */
+const fakeCallUseCases: Pick<CallUseCases, "forceAgentOffline"> = {
+  async forceAgentOffline(input) {
+    seen.push(["forceAgentOffline", input]);
+    if (input.agentId !== RINA.id) throw notFound("Staff not found");
+    return { ...RINA, agent: { ...RINA.agent!, availability: "OFFLINE" } };
+  },
+};
+
+const kit = makeAuthKit();
 let server: Server;
 let base = "";
+let tokens = { admin: "", agent: "", supervisor: "" };
+let agentId = 0;
+let adminId = 0;
+let supervisorId = 0;
 type ErrorDetail = { in: string; path: string; message: string };
 type Body = { data?: Record<string, unknown>; error?: { code: string; details?: ErrorDetail[] } };
 
-async function call(method: string, path: string, opts: { staff?: boolean; body?: unknown } = {}) {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (opts.staff !== false) headers["x-dev-staff-id"] = "1";
-  const res = await fetch(base + path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
-  return { status: res.status, body: (await res.json()) as Body };
+// `staff: false` = no credentials; `as` picks the role (default ADMIN, who may do everything under /api/staff except the agent-only availability).
+async function call(method: string, path: string, opts: { staff?: boolean; as?: "admin" | "agent" | "supervisor"; body?: unknown } = {}) {
+  const token = opts.staff === false ? undefined : tokens[opts.as ?? "admin"];
+  const res = await send(base, method, path, { token, body: opts.body });
+  return { status: res.status, body: res.body as Body };
 }
 
 beforeAll(async () => {
   setupLogger("silent");
-  const routes = Router().use("/api/staff", makeStaffRoutes({ controller: makeStaffController(fakeUseCases), guard: devStaffAuth }));
-  const app = createApp({ corsOrigins: [], nodeEnv: "test", routes });
-  const listening = Promise.withResolvers<void>();
-  server = app.listen(0, () => listening.resolve());
-  await listening.promise;
-  const addr = server.address();
-  base = `http://localhost:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const admin = await kit.addStaff("ADMIN");
+  const agent = await kit.addStaff("AGENT");
+  const supervisor = await kit.addStaff("SUPERVISOR");
+  tokens = { admin: admin.token, agent: agent.token, supervisor: supervisor.token };
+  ({ id: adminId } = admin);
+  ({ id: agentId } = agent);
+  ({ id: supervisorId } = supervisor);
+  const routes = Router().use(
+    "/api/staff",
+    makeStaffRoutes({
+      controller: makeStaffController(fakeUseCases),
+      callController: makeCallController({ ...({} as CallUseCases), ...fakeCallUseCases }, { issueSession: async () => FAKE_SESSION }),
+      policies: kit.policies,
+    }),
+  );
+  ({ base, server } = await listen(routes));
 });
 afterAll(() => server?.close());
 
@@ -82,7 +108,7 @@ describe("POST /api/staff", () => {
     });
     expect(status).toBe(201);
     expect(seen.at(-1)).toEqual(["createStaff", { fullName: "Rina", email: "rina@bni.co.id", password: "s3cret-pass", role: "AGENT", employeeCode: "EMP-01" }]);
-    expect(body.data).toEqual({ ...RINA });
+    expect(body.data).toEqual(JSON.parse(JSON.stringify(RINA)));
     expect(JSON.stringify(body)).not.toContain("s3cret-pass");
   });
 
@@ -136,13 +162,55 @@ describe("PATCH / DELETE /api/staff/:id and PUT /api/staff/me/availability", () 
 
   test("PUT /api/staff/me/availability routes ahead of /:id and rejects BUSY", async () => {
     const { status, body } = await call("PUT", "/api/staff/me/availability", {
+      as: "agent",
       body: { availability: "AVAILABLE" },
     });
     expect(status).toBe(200);
-    expect(seen.at(-1)).toEqual(["setMyAvailability", { staffId: 1, availability: "AVAILABLE" }]);
-    expect(body.data).toMatchObject({ id: 1, agent: { availability: "AVAILABLE" } });
+    expect(seen.at(-1)).toEqual(["setMyAvailability", { staffId: agentId, availability: "AVAILABLE" }]);
+    expect(body.data).toMatchObject({ id: agentId, agent: { availability: "AVAILABLE" } });
 
-    expect((await call("PUT", "/api/staff/me/availability", { body: { availability: "BUSY" } })).status).toBe(400);
+    expect((await call("PUT", "/api/staff/me/availability", { as: "agent", body: { availability: "BUSY" } })).status).toBe(400);
     expect((await call("PUT", "/api/staff/me/availability", { staff: false, body: { availability: "OFFLINE" } })).status).toBe(401);
+  });
+});
+
+describe("POST /api/staff/:id/force-offline", () => {
+  test("passes the actor from the token (id and role), the agent id from the path and the flag from the body", async () => {
+    const supervisor = await call("POST", "/api/staff/7/force-offline", { as: "supervisor", body: { endActiveCall: true } });
+    expect(supervisor.status).toBe(200);
+    expect(seen.at(-1)).toEqual(["forceAgentOffline", { actor: { staffId: supervisorId, role: "SUPERVISOR" }, agentId: 7, endActiveCall: true }]);
+    expect(supervisor.body.data).toMatchObject({ id: 7, agent: { availability: "OFFLINE" } });
+
+    await call("POST", "/api/staff/7/force-offline", { as: "admin" }); // no body at all
+    expect(seen.at(-1)).toEqual(["forceAgentOffline", { actor: { staffId: adminId, role: "ADMIN" }, agentId: 7, endActiveCall: false }]);
+  });
+
+  test("an actor in the body is ignored, a bad flag or id is 400, an unknown agent 404", async () => {
+    await call("POST", "/api/staff/7/force-offline", { as: "supervisor", body: { actor: { staffId: 1, role: "ADMIN" }, endActiveCall: false } });
+    expect(seen.at(-1)).toEqual(["forceAgentOffline", { actor: { staffId: supervisorId, role: "SUPERVISOR" }, agentId: 7, endActiveCall: false }]);
+    expect((await call("POST", "/api/staff/7/force-offline", { body: { endActiveCall: "yes" } })).status).toBe(400);
+    expect((await call("POST", "/api/staff/abc/force-offline", {})).status).toBe(400);
+    expect((await call("POST", "/api/staff/99/force-offline", {})).status).toBe(404);
+  });
+
+  test("an agent cannot force anyone offline", async () => {
+    const before = seen.length;
+    expect((await call("POST", "/api/staff/7/force-offline", { as: "agent" })).status).toBe(403);
+    expect(seen.length).toBe(before);
+  });
+});
+
+describe("staff response", () => {
+  test("agents carry statusChangedAt and nothing secret", async () => {
+    const { body } = await call("GET", "/api/staff/7");
+    expect(body.data).toEqual({
+      id: 7,
+      fullName: "Rina",
+      email: "rina@bni.co.id",
+      role: "AGENT",
+      isActive: true,
+      lastLoginAt: null,
+      agent: { employeeCode: "EMP-01", availability: "OFFLINE", statusChangedAt: "2026-12-02T08:00:00.000Z" },
+    });
   });
 });

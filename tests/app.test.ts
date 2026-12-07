@@ -163,6 +163,19 @@ describe("foundation", () => {
   });
 });
 
+describe("createApp options", () => {
+  test("production is allowed now that every route sits behind real policies", () => {
+    expect(() => createApp({ corsOrigins: [], nodeEnv: "production", routes: Router() })).not.toThrow();
+  });
+
+  test("proxy headers are not trusted unless hops are configured", () => {
+    const trust = (hops?: number) => createApp({ corsOrigins: [], nodeEnv: "test", routes: Router(), trustProxyHops: hops }).get("trust proxy");
+    expect(trust()).toBe(false);
+    expect(trust(0)).toBe(false);
+    expect(trust(2)).toBe(2);
+  });
+});
+
 describe.each(["development", "staging"] as const)("server_message in %s", (env) => {
   test("unexpected errors keep the generic error but expose the internal message", async () => {
     const res = await fetch(`${devBases[env]}/t/boom`);

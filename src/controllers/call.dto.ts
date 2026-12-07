@@ -9,7 +9,9 @@ import {
 } from "../entities/call/call-session.entity";
 import type { CallEventView } from "../entities/call/call-session.events";
 import { CARD_BLOCK_REASONS, type CardSummary } from "../gateways/core-banking/core-banking.client";
-import type { CardBlocked, QueuePosition, VerificationOutcome } from "../use-cases/call.use-cases";
+import type { IceCredentials } from "../shared/ice-servers";
+import type { CardBlocked, IncomingCall, QueuePosition, VerificationOutcome } from "../use-cases/call.use-cases";
+import type { AgentIncomingCall, RealtimeSession } from "../use-cases/realtime.use-cases";
 
 // HTTP shapes only: request schemas (zod) and response mappers. Use-case inputs live in use-cases/call.use-cases.ts.
 // Limits match the entity/DB limits, so a request that passes here never trips a length/format DomainError.
@@ -34,8 +36,18 @@ export const ListCallSessionsQuery = z.object({
 });
 export type ListCallSessionsQuery = z.infer<typeof ListCallSessionsQuery>;
 
+/** Non-sensitive hint from the transaction screen (PRD §7.2). The entity rejects anything that looks like a card number. */
+export const CallContextBody = z.object({
+  txRef: z.string().trim().min(1).max(40).optional(),
+  txType: z.string().trim().min(1).max(40).optional(),
+  txStatus: z.string().trim().min(1).max(40).optional(),
+  cardLast4: z.string().trim().regex(/^\d{4}$/, "must be exactly 4 digits").optional(),
+});
+
 export const StartCallBody = z.object({
   callReason: z.enum(CALL_REASONS),
+  /** Logged-in customers only; a guest sending it is a 400. */
+  context: CallContextBody.optional(),
 });
 export type StartCallBody = z.infer<typeof StartCallBody>;
 
@@ -151,4 +163,46 @@ export type CardBlockedResponse = { cardId: number; blockRef: string; blockedAt:
 
 export function toCardBlockedResponse(b: CardBlocked): CardBlockedResponse {
   return { cardId: b.cardId, blockRef: b.blockRef, blockedAt: b.blockedAt };
+}
+
+// ---- Realtime (docs/realtime-api.md)
+
+/** Everything a client needs to join one call's realtime side. `callToken` and the TURN credential are secrets: responses carrying them are `no-store`. */
+export type SessionResponse = {
+  callToken: string;
+  expiresAt: Date;
+  signalingPath: string;
+  iceServers: { urls: string[]; username: string; credential: string }[];
+  iceExpiresAt: Date;
+  reconnect: { graceSec: number; retryDelaysMs: number[] };
+};
+
+export function toSessionResponse(s: RealtimeSession): SessionResponse {
+  return {
+    callToken: s.callToken,
+    expiresAt: s.expiresAt,
+    signalingPath: s.signalingPath,
+    iceServers: s.iceServers.map(({ urls, username, credential }) => ({ urls, username, credential })),
+    iceExpiresAt: s.iceExpiresAt,
+    reconnect: { graceSec: s.reconnect.graceSec, retryDelaysMs: [...s.reconnect.retryDelaysMs] },
+  };
+}
+
+export type TurnCredentialsResponse = Pick<SessionResponse, "iceServers" | "iceExpiresAt">;
+
+export function toTurnCredentialsResponse(c: IceCredentials): TurnCredentialsResponse {
+  return { iceServers: c.iceServers.map(({ urls, username, credential }) => ({ urls, username, credential })), iceExpiresAt: c.iceExpiresAt };
+}
+
+/** The `incoming_call` event: the screen-pop of a ringing call (staff view, so `toCallResponse`). */
+export type IncomingCallResponse = {
+  call: CallResponse;
+  context: IncomingCall["context"];
+  priority: boolean;
+  customer: IncomingCall["customer"];
+  ringExpiresAt: Date;
+};
+
+export function toIncomingCallResponse(i: AgentIncomingCall): IncomingCallResponse {
+  return { call: toCallResponse(i.call), context: i.context, priority: i.priority, customer: i.customer, ringExpiresAt: i.ringExpiresAt };
 }

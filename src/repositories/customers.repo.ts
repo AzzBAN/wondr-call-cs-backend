@@ -18,6 +18,7 @@ export interface CustomerRepository {
   // ---- Read side for screens: own pooled connection, plain summaries, no transaction
   list(params: PageParams): Promise<Page<CustomerSummary>>;
   findSummaryByCif(cif: string): Promise<CustomerSummary | null>;
+  findSummaryById(id: number): Promise<CustomerSummary | null>;
 }
 
 // Table CUSTOMER (db/01-ddl.sql). Oracle returns column names in UPPERCASE.
@@ -166,6 +167,14 @@ export function makeCustomerRepository({ query }: { query: Query }): CustomerRep
       const { rows = [] } = await query<SummaryRow>(
         `SELECT id, cif_number, wondr_user_id, full_name, phone FROM CUSTOMER WHERE cif_number = :cif`,
         { cif },
+      );
+      return rows[0] ? toSummary(rows[0]) : null;
+    },
+
+    async findSummaryById(id) {
+      const { rows = [] } = await query<SummaryRow>(
+        `SELECT id, cif_number, wondr_user_id, full_name, phone FROM CUSTOMER WHERE id = :id`,
+        { id },
       );
       return rows[0] ? toSummary(rows[0]) : null;
     },

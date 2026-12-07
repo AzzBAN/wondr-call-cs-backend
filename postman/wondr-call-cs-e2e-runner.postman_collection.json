@@ -1,0 +1,4042 @@
+{
+  "info": {
+    "name": "wondr Care · E2E Postman Runner (Phase 1.5)",
+    "description": "Fully automated, repeatable end-to-end **Postman Collection Runner** suite covering every Phase 1 + Phase 1.5 HTTP flow across Backend (`:3000`), Wondr Core Simulator (`:4000`), and mediasoup SFU (`:4100`).\n\n### Prerequisites\n1. `bun run db:migrate`\n2. `DEV_STAFF_PASSWORD='DevPassword123!' bun run db:seed-dev-staff`\n3. `bun run turn:up` and `bun run dev:all`\n4. Import `postman/wondr-local.postman_environment.json` and set `sfuApiKey` to match `SFU_API_KEY` in `.env` (plus `coreApiKey` if `CORE_BANKING_API_KEY` is set).\n\n### Running from CLI\n```bash\npostman collection run postman/wondr-call-cs-e2e-runner.postman_collection.json -e postman/wondr-local.postman_environment.json\n```\n\n> **Note:** `GET /api/dashboard/stream` (SSE) and Socket.IO `/ws/signaling` are long-lived streams and cannot run sequentially inside a REST Collection Runner; use the Reference Collection (`wondr-call-cs.postman_collection.json`) or `docs/realtime-api.md` for those.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "coreBaseUrl",
+      "value": "http://localhost:4000"
+    },
+    {
+      "key": "sfuBaseUrl",
+      "value": "http://localhost:4100"
+    },
+    {
+      "key": "devStaffPassword",
+      "value": "DevPassword123!"
+    },
+    {
+      "key": "sfuApiKey",
+      "value": ""
+    },
+    {
+      "key": "coreApiKey",
+      "value": ""
+    },
+    {
+      "key": "customerCif",
+      "value": "SIM-CIF-03"
+    },
+    {
+      "key": "customerPhone",
+      "value": "080000000003"
+    },
+    {
+      "key": "customerBirthDate",
+      "value": "1995-04-12"
+    },
+    {
+      "key": "customerMotherName",
+      "value": "Ibu Simulasi 3"
+    },
+    {
+      "key": "customerPassword",
+      "value": "password123"
+    },
+    {
+      "key": "runId",
+      "value": ""
+    },
+    {
+      "key": "runIdShort",
+      "value": ""
+    },
+    {
+      "key": "agentToken",
+      "value": ""
+    },
+    {
+      "key": "agentId",
+      "value": ""
+    },
+    {
+      "key": "supervisorToken",
+      "value": ""
+    },
+    {
+      "key": "supervisorId",
+      "value": ""
+    },
+    {
+      "key": "adminToken",
+      "value": ""
+    },
+    {
+      "key": "tempAgentId",
+      "value": ""
+    },
+    {
+      "key": "tempAgentEmail",
+      "value": ""
+    },
+    {
+      "key": "tempCif",
+      "value": ""
+    },
+    {
+      "key": "guestToken",
+      "value": ""
+    },
+    {
+      "key": "guestCallUuid",
+      "value": ""
+    },
+    {
+      "key": "guestCallToken",
+      "value": ""
+    },
+    {
+      "key": "cardId",
+      "value": ""
+    },
+    {
+      "key": "cardWasActive",
+      "value": ""
+    },
+    {
+      "key": "ticketNumber",
+      "value": ""
+    },
+    {
+      "key": "wondrAccessToken",
+      "value": ""
+    },
+    {
+      "key": "wondrRefreshToken",
+      "value": ""
+    },
+    {
+      "key": "authCallUuid",
+      "value": ""
+    },
+    {
+      "key": "queuedCallUuid1",
+      "value": ""
+    },
+    {
+      "key": "queuedCallUuid2",
+      "value": ""
+    },
+    {
+      "key": "queuedCallUuid3",
+      "value": ""
+    },
+    {
+      "key": "callbackTicketNo",
+      "value": ""
+    },
+    {
+      "key": "drainCallUuid",
+      "value": ""
+    },
+    {
+      "key": "drainAgentId",
+      "value": ""
+    },
+    {
+      "key": "sfuTransportId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "01 · Health, Staff Login & RBAC",
+      "item": [
+        {
+          "name": "01.1 Backend Health",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const id = String(Date.now());",
+                  "pm.collectionVariables.set('runId', id);",
+                  "pm.collectionVariables.set('runIdShort', id.slice(-6));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('status ok', () => pm.expect(json.data.status).to.eql('ok'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.2 Backend DB Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('dbTime present', () => pm.expect(json.data.dbTime).to.be.a('string'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health/db",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health",
+                "db"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.3 Core-Sim Health & JWKS",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('RS256 key published', () => {",
+                  "  pm.expect(j.keys).to.be.an('array').that.is.not.empty;",
+                  "  pm.expect(j.keys[0].alg).to.eql('RS256');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{coreBaseUrl}}/wondr/.well-known/jwks.json",
+              "host": [
+                "{{coreBaseUrl}}"
+              ],
+              "path": [
+                "wondr",
+                ".well-known",
+                "jwks.json"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.4 SFU Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('mediasoup worker up', () => pm.expect(pm.response.json().workers.alive).to.be.at.least(1));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/health",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.5 Staff Login · Agent 1",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('is active AGENT', () => {",
+                  "  pm.expect(json.data.token).to.be.a('string');",
+                  "  pm.expect(json.data.staff.role).to.eql('AGENT');",
+                  "  pm.expect(json.data.staff.agent.employeeCode).to.be.a('string');",
+                  "});",
+                  "pm.collectionVariables.set('agentToken', json.data.token);",
+                  "pm.collectionVariables.set('agentId', String(json.data.staff.id));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"agent1@dev.local\",\n  \"password\": \"{{devStaffPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.6 Staff Login · Supervisor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('is SUPERVISOR without agent profile', () => {",
+                  "  pm.expect(json.data.staff.role).to.eql('SUPERVISOR');",
+                  "  pm.expect(json.data.staff.agent).to.be.null;",
+                  "});",
+                  "pm.collectionVariables.set('supervisorToken', json.data.token);",
+                  "pm.collectionVariables.set('supervisorId', String(json.data.staff.id));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"supervisor@dev.local\",\n  \"password\": \"{{devStaffPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.7 Staff Login · Admin",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('is ADMIN', () => pm.expect(json.data.staff.role).to.eql('ADMIN'));",
+                  "pm.collectionVariables.set('adminToken', json.data.token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@dev.local\",\n  \"password\": \"{{devStaffPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.8 Staff Me (Agent)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('matches agent1', () => pm.expect(String(json.data.id)).to.eql(pm.collectionVariables.get('agentId')));",
+                  "pm.test('no passwordHash leaked', () => pm.expect(pm.response.text()).to.not.include('passwordHash'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "me"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.9 RBAC · Anonymous Denied (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard error envelope', () => {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.error).to.be.an('object');",
+                  "  pm.expect(json.error.code).to.eql('UNAUTHORIZED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.10 RBAC · Agent Denied Dashboard (403)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard error envelope', () => {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.error).to.be.an('object');",
+                  "  pm.expect(json.error.code).to.eql('FORBIDDEN');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/dashboard/snapshot",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dashboard",
+                "snapshot"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "01.11 RBAC · Admin Denied Ticket Write (403)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 403', () => pm.response.to.have.status(403));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard error envelope', () => {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.error).to.be.an('object');",
+                  "  pm.expect(json.error.code).to.eql('FORBIDDEN');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callUuid\": \"ANY-CALL\",\n  \"subject\": \"Test\",\n  \"description\": \"Admin read-only\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "02 · Admin Staff & Customer CRUD",
+      "item": [
+        {
+          "name": "02.1 Admin Create Temp Agent",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const id = pm.collectionVariables.get('runId');",
+                  "pm.collectionVariables.set('tempAgentEmail', `pm-agent-${id}@dev.local`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('agent starts OFFLINE', () => pm.expect(json.data.agent.availability).to.eql('OFFLINE'));",
+                  "pm.collectionVariables.set('tempAgentId', String(json.data.id));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Postman Temp Agent\",\n  \"email\": \"{{tempAgentEmail}}\",\n  \"password\": \"TempPassword123!\",\n  \"role\": \"AGENT\",\n  \"employeeCode\": \"PM-{{runId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "02.2 Admin Get & Update Temp Agent",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('updated name', () => pm.expect(json.data.fullName).to.eql('Postman Temp Agent Updated'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{tempAgentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{tempAgentId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Postman Temp Agent Updated\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "02.3 Admin Deactivate Temp Agent",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('soft deactivated', () => pm.expect(json.data.isActive).to.eql(false));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{tempAgentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{tempAgentId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "02.4 Deactivated Staff Cannot Login (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard error envelope', () => {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.error).to.be.an('object');",
+                  "  pm.expect(json.error.code).to.eql('UNAUTHORIZED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{tempAgentEmail}}\",\n  \"password\": \"TempPassword123!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "02.5 Admin Create Temp Customer",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const id = pm.collectionVariables.get('runId').slice(-8);",
+                  "pm.collectionVariables.set('tempCif', `PM-CIF-${id}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('cif matches', () => pm.expect(json.data.cif).to.eql(pm.collectionVariables.get('tempCif')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cif\": \"{{tempCif}}\",\n  \"fullName\": \"Postman Nasabah\",\n  \"phone\": \"081200009999\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "02.6 Admin Update Temp Customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('name updated', () => pm.expect(json.data.fullName).to.eql('Postman Nasabah Updated'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers/{{tempCif}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers",
+                "{{tempCif}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Postman Nasabah Updated\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "02.7 Admin Delete Temp Customer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('deleted true', () => pm.expect(json.data.deleted).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers/{{tempCif}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers",
+                "{{tempCif}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03 · Prepare Clean Queue & Agent 1",
+      "description": "Drains any pre-existing QUEUED/RINGING calls and forces other AVAILABLE agents offline so Agent 1 deterministically receives the E2E calls below.",
+      "item": [
+        {
+          "name": "03.1 Reset Agent 1 Offline (if busy)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('agent1 OFFLINE', () => pm.expect(json.data.agent.availability).to.eql('OFFLINE'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{agentId}}/force-offline",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{agentId}}",
+                "force-offline"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"endActiveCall\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "03.2 Check Waiting/Ringing Queue (Loop)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "if (json.data.items.length > 0) {",
+                  "  pm.collectionVariables.set('drainCallUuid', json.data.items[0].uuid);",
+                  "  pm.execution.setNextRequest('03.3 Cancel Pre-Existing Call');",
+                  "} else {",
+                  "  pm.execution.setNextRequest('03.4 Check Queued Calls (Loop)');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls?status=RINGING&pageSize=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "RINGING"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "1"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "03.3 Cancel Pre-Existing Call",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.execution.setNextRequest('03.2 Check Waiting/Ringing Queue (Loop)');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{drainCallUuid}}/cancel-queued",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{drainCallUuid}}",
+                "cancel-queued"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "03.4 Check Queued Calls (Loop)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "if (json.data.items.length > 0) {",
+                  "  pm.collectionVariables.set('drainCallUuid', json.data.items[0].uuid);",
+                  "  pm.execution.setNextRequest('03.3 Cancel Pre-Existing Call');",
+                  "} else {",
+                  "  pm.execution.setNextRequest('03.5 Check Other Available Agents (Loop)');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls?status=QUEUED&pageSize=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "QUEUED"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "1"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "03.5 Check Other Available Agents (Loop)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "const myId = Number(pm.collectionVariables.get('agentId'));",
+                  "const other = json.data.agents.roster.find((a) => a.id !== myId && a.availability === 'AVAILABLE');",
+                  "if (other) {",
+                  "  pm.collectionVariables.set('drainAgentId', String(other.id));",
+                  "  pm.execution.setNextRequest('03.6 Force Other Agent Offline');",
+                  "} else {",
+                  "  pm.execution.setNextRequest('03.7 Set Agent 1 AVAILABLE');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/dashboard/snapshot",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dashboard",
+                "snapshot"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "03.6 Force Other Agent Offline",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.execution.setNextRequest('03.5 Check Other Available Agents (Loop)');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{drainAgentId}}/force-offline",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{drainAgentId}}",
+                "force-offline"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "03.7 Set Agent 1 AVAILABLE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('agent1 AVAILABLE', () => pm.expect(json.data.agent.availability).to.eql('AVAILABLE'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/me/availability",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "me",
+                "availability"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"availability\": \"AVAILABLE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "04 · Guest Emergency Call, Core Banking & Ticket Creation",
+      "item": [
+        {
+          "name": "04.1 Start Guest Session",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('returns guest token & callUuid', () => {",
+                  "  pm.expect(json.data.token).to.be.a('string');",
+                  "  pm.expect(json.data.callUuid).to.be.a('string');",
+                  "});",
+                  "pm.collectionVariables.set('guestToken', json.data.token);",
+                  "pm.collectionVariables.set('guestCallUuid', json.data.callUuid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/guest/session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "guest",
+                "session"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"deviceId\": \"pm-guest-dev-{{runId}}\",\n  \"guestName\": \"Maya Guest E2E\",\n  \"guestPhone\": \"{{customerPhone}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.2 Get TURN Credentials (Guest)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('returns HMAC ICE credentials', () => {",
+                  "  pm.expect(json.data.iceServers).to.be.an('array').that.is.not.empty;",
+                  "  pm.expect(json.data.iceServers[0].username).to.include(':');",
+                  "  pm.expect(json.data.iceServers[0].credential).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/turn-credentials",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "turn-credentials"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{guestToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.3 Start Guest Emergency Call (BLOCK_CARD)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('returns caller-safe call + realtime session', () => {",
+                  "  pm.expect(json.data.uuid).to.eql(pm.collectionVariables.get('guestCallUuid'));",
+                  "  pm.expect(json.data.verificationStatus).to.eql('UNVERIFIED');",
+                  "  pm.expect(json.data.session.callToken).to.be.a('string');",
+                  "  pm.expect(json.data.session.signalingPath).to.eql('/ws/signaling');",
+                  "  pm.expect(json.data.agentNotes).to.be.undefined;",
+                  "});",
+                  "pm.collectionVariables.set('guestCallToken', json.data.session.callToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{guestToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callReason\": \"BLOCK_CARD\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.4 Renew Call Session (Call Token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('issues fresh session', () => {",
+                  "  pm.expect(json.data.call.uuid).to.eql(pm.collectionVariables.get('guestCallUuid'));",
+                  "  pm.expect(json.data.session.callToken).to.be.a('string');",
+                  "});",
+                  "pm.collectionVariables.set('guestCallToken', json.data.session.callToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "session"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{guestCallToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.5 Agent Answers Guest Call",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('status ONGOING + agent session', () => {",
+                  "  pm.expect(json.data.status).to.eql('ONGOING');",
+                  "  pm.expect(json.data.session.callToken).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/answer",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "answer"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.6 Verify Guest · Wrong Answers (1/3)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('mismatch with 2 attempts left', () => {",
+                  "  pm.expect(json.data.match).to.eql(false);",
+                  "  pm.expect(json.data.attemptsLeft).to.eql(2);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "verify"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{customerPhone}}\",\n  \"birthDate\": \"1900-01-01\",\n  \"motherMaidenName\": \"Salah\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.7 Verify Guest · Correct Answers (VERIFIED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('match true & VERIFIED', () => {",
+                  "  pm.expect(json.data.match).to.eql(true);",
+                  "  pm.expect(json.data.verificationStatus).to.eql('VERIFIED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "verify"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{customerPhone}}\",\n  \"birthDate\": \"{{customerBirthDate}}\",\n  \"motherMaidenName\": \"{{customerMotherName}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.8 List Verified Caller Cards",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('returns customer cards', () => pm.expect(json.data).to.be.an('array').that.is.not.empty);",
+                  "const active = json.data.find((c) => c.status === 'ACTIVE');",
+                  "const chosen = active || json.data[0];",
+                  "pm.collectionVariables.set('cardId', String(chosen.id));",
+                  "pm.collectionVariables.set('cardWasActive', active ? 'true' : 'false');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/cards",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "cards"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.9 Block Caller Card (200 or 409 if already blocked)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const wasActive = pm.collectionVariables.get('cardWasActive') === 'true';",
+                  "if (wasActive) {",
+                  "  pm.test('HTTP 200 card blocked', () => pm.response.to.have.status(200));",
+                  "  const json = pm.response.json();",
+                  "  pm.test('returns blockRef', () => pm.expect(json.data.blockRef).to.match(/^BLK-/));",
+                  "} else {",
+                  "  pm.test('HTTP 409 already blocked on repeat run', () => pm.response.to.have.status(409));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/cards/{{cardId}}/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "cards",
+                "{{cardId}}",
+                "block"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"LOST\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.10 Report Fraud During Call",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/fraud-report",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "fraud-report"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"summary\": \"Postman E2E fraud report — suspicious transaction\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.11 Update Agent Notes",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('notes persisted', () => pm.expect(json.data.agentNotes).to.include('Verifikasi'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/notes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "notes"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"notes\": \"Verifikasi berhasil, kartu diproses, tiket penggantian dibuat\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.12 Create Mini-Ticket from Ongoing Call",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('default category CARD_REPLACEMENT + HIGH priority', () => {",
+                  "  pm.expect(json.data.ticketNumber).to.match(/^TKT-/);",
+                  "  pm.expect(json.data.category).to.eql('CARD_REPLACEMENT');",
+                  "  pm.expect(json.data.priority).to.eql('HIGH');",
+                  "  pm.expect(json.data.status).to.eql('CREATED');",
+                  "});",
+                  "pm.collectionVariables.set('ticketNumber', json.data.ticketNumber);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callUuid\": \"{{guestCallUuid}}\",\n  \"subject\": \"Penggantian kartu hilang (E2E)\",\n  \"description\": \"Nasabah meminta pengiriman kartu pengganti setelah pemblokiran.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.13 Inspect Call Audit Events",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "const types = json.data.map((e) => e.type);",
+                  "pm.test('audit trail complete', () => {",
+                  "  for (const t of ['CREATED', 'RINGING', 'ANSWERED', 'VERIFICATION_FAILED', 'VERIFIED', 'FRAUD_REPORTED', 'TICKET_CREATED']) {",
+                  "    pm.expect(types).to.include(t);",
+                  "  }",
+                  "});",
+                  "pm.test('no verification answers stored in events', () => {",
+                  "  pm.expect(pm.response.text()).to.not.include(pm.environment.get('customerMotherName') || 'Ibu Simulasi 3');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/events",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "events"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.14 Agent Ends Call -> WRAP_UP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('status ENDED', () => pm.expect(json.data.status).to.eql('ENDED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/end",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "end"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"notes\": \"Panggilan selesai, tiket dibuat.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.15 Confirm Agent Entered WRAP_UP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('agent in WRAP_UP', () => pm.expect(json.data.agent.availability).to.eql('WRAP_UP'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "me"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.16 Agent Ready Now (WRAP_UP -> AVAILABLE)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('back to AVAILABLE', () => pm.expect(json.data.agent.availability).to.eql('AVAILABLE'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/me/availability",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "me",
+                "availability"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"availability\": \"AVAILABLE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "05 · Authenticated Wondr Customer Call & History",
+      "item": [
+        {
+          "name": "05.1 Wondr Login (core-sim RS256)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('returns RS256 access & refresh tokens', () => {",
+                  "  pm.expect(j.access_token).to.be.a('string');",
+                  "  pm.expect(j.refresh_token).to.be.a('string');",
+                  "});",
+                  "pm.collectionVariables.set('wondrAccessToken', j.access_token);",
+                  "pm.collectionVariables.set('wondrRefreshToken', j.refresh_token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{coreBaseUrl}}/wondr/auth/login",
+              "host": [
+                "{{coreBaseUrl}}"
+              ],
+              "path": [
+                "wondr",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{customerPhone}}\",\n  \"password\": \"{{customerPassword}}\",\n  \"device_id\": \"pm-wondr-dev-{{runId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "05.2 Wondr Refresh Token Rotation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('rotated refresh token', () => pm.expect(j.refresh_token).to.not.eql(pm.collectionVariables.get('wondrRefreshToken')));",
+                  "pm.collectionVariables.set('wondrAccessToken', j.access_token);",
+                  "pm.collectionVariables.set('wondrRefreshToken', j.refresh_token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{coreBaseUrl}}/wondr/auth/refresh",
+              "host": [
+                "{{coreBaseUrl}}"
+              ],
+              "path": [
+                "wondr",
+                "auth",
+                "refresh"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{wondrRefreshToken}}\",\n  \"device_id\": \"pm-wondr-dev-{{runId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "05.3 Start Authenticated Call with Transaction Context",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('pre-verified LOGGED_IN', () => {",
+                  "  pm.expect(json.data.verificationStatus).to.eql('LOGGED_IN');",
+                  "  pm.expect(json.data.session.callToken).to.be.a('string');",
+                  "});",
+                  "pm.collectionVariables.set('authCallUuid', json.data.uuid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callReason\": \"GENERAL\",\n  \"context\": {\n    \"txRef\": \"TRX-PM-{{runIdShort}}\",\n    \"txType\": \"QRIS\",\n    \"txStatus\": \"PENDING\",\n    \"cardLast4\": \"0003\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "05.4 Agent Answers Authenticated Call",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('ONGOING', () => pm.expect(json.data.status).to.eql('ONGOING'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{authCallUuid}}/answer",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{authCallUuid}}",
+                "answer"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "05.5 Caller Hangs Up",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('ENDED', () => pm.expect(json.data.status).to.eql('ENDED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{authCallUuid}}/hang-up",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{authCallUuid}}",
+                "hang-up"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "05.6 Customer Call History (/api/me/calls)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('caller-safe fields only', () => {",
+                  "  pm.expect(json.data.total).to.be.at.least(1);",
+                  "  pm.expect(pm.response.text()).to.not.include('agentNotes');",
+                  "  pm.expect(pm.response.text()).to.not.include('agentId');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/calls?page=1&pageSize=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "calls"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "10"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "06 · Queue Position, Cancel & Callback Ticket",
+      "item": [
+        {
+          "name": "06.1 Set Agent 1 OFFLINE (calls stay QUEUED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('OFFLINE', () => pm.expect(json.data.agent.availability).to.eql('OFFLINE'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/me/availability",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "me",
+                "availability"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"availability\": \"OFFLINE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06.2 Start Queued Call A",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('QUEUED', () => pm.expect(json.data.status).to.eql('QUEUED'));",
+                  "pm.collectionVariables.set('queuedCallUuid1', json.data.uuid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callReason\": \"GENERAL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06.3 Check Queue Position",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('position >= 1', () => pm.expect(json.data.position).to.be.at.least(1));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{queuedCallUuid1}}/queue-position",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{queuedCallUuid1}}",
+                "queue-position"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06.4 Caller Cancels Queued Call A",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('CANCELLED', () => pm.expect(json.data.status).to.eql('CANCELLED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{queuedCallUuid1}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{queuedCallUuid1}}",
+                "cancel"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06.5 Start Queued Call B",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.collectionVariables.set('queuedCallUuid2', json.data.uuid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callReason\": \"LOGIN_ISSUE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06.6 Supervisor Cancels Queued Call B",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('CANCELLED by supervisor', () => pm.expect(json.data.status).to.eql('CANCELLED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{queuedCallUuid2}}/cancel-queued",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{queuedCallUuid2}}",
+                "cancel-queued"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06.7 Start Queued Call C (for Callback)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.collectionVariables.set('queuedCallUuid3', json.data.uuid);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callReason\": \"GENERAL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06.8 Caller Requests Callback (Cancels Queue + Opens Ticket)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('callback ticket created', () => {",
+                  "  pm.expect(json.data.ticketNumber).to.match(/^TKT-/);",
+                  "  pm.expect(json.data.subject).to.eql('Permintaan dihubungi kembali');",
+                  "  pm.expect(json.data.stage).to.eql(1);",
+                  "});",
+                  "pm.collectionVariables.set('callbackTicketNo', json.data.ticketNumber);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{queuedCallUuid3}}/callback",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{queuedCallUuid3}}",
+                "callback"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06.9 Duplicate Callback Refused (409)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard error envelope', () => {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.error).to.be.an('object');",
+                  "  pm.expect(json.error.code).to.eql('CONFLICT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{queuedCallUuid3}}/callback",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{queuedCallUuid3}}",
+                "callback"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "07 · Mini-Ticket Lifecycle, Customer Tracker & Guest Lookup",
+      "item": [
+        {
+          "name": "07.1 Staff Lists Tickets (Filtered)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('includes created ticket', () => {",
+                  "  const found = json.data.items.some((t) => t.ticketNumber === pm.collectionVariables.get('ticketNumber'));",
+                  "  pm.expect(found).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets?status=CREATED&status=IN_PROGRESS&category=CARD_REPLACEMENT",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "CREATED"
+                },
+                {
+                  "key": "status",
+                  "value": "IN_PROGRESS"
+                },
+                {
+                  "key": "category",
+                  "value": "CARD_REPLACEMENT"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07.2 Supervisor Picks Up & Assigns Ticket (IN_PROGRESS)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.request.body.raw = JSON.stringify({ status: 'IN_PROGRESS', assignedTo: Number(pm.collectionVariables.get('supervisorId')) });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('IN_PROGRESS', () => pm.expect(json.data.status).to.eql('IN_PROGRESS'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticketNumber}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticketNumber}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"IN_PROGRESS\",\n  \"assignedTo\": \"{{supervisorId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07.3 Supervisor Adds Internal Note (Hidden from Customer)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticketNumber}}/notes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticketNumber}}",
+                "notes"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"RAHASIA-INTERNAL-AUDIT-NOTE\",\n  \"isPublic\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07.4 Supervisor Requests Info (WAITING_CUSTOMER)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('WAITING_CUSTOMER', () => pm.expect(json.data.status).to.eql('WAITING_CUSTOMER'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticketNumber}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticketNumber}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"WAITING_CUSTOMER\",\n  \"message\": \"Mohon konfirmasi alamat pengiriman kartu.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07.5 Customer Checks Own Ticket (Stage 2 + Privacy Check)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('stage 2 needsAction & SLA paused', () => {",
+                  "  pm.expect(json.data.stage).to.eql(2);",
+                  "  pm.expect(json.data.stageLabel).to.eql('Diproses');",
+                  "  pm.expect(json.data.needsAction).to.eql(true);",
+                  "  pm.expect(json.data.slaDueAt).to.be.null;",
+                  "});",
+                  "pm.test('internal notes & staff fields never leak', () => {",
+                  "  const raw = pm.response.text();",
+                  "  pm.expect(raw).to.not.include('RAHASIA-INTERNAL-AUDIT-NOTE');",
+                  "  pm.expect(raw).to.not.include('description');",
+                  "  pm.expect(raw).to.not.include('assignedTo');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/tickets/{{ticketNumber}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "tickets",
+                "{{ticketNumber}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07.6 Customer Replies (Resumes IN_PROGRESS)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('back to IN_PROGRESS & SLA resumed', () => {",
+                  "  pm.expect(json.data.status).to.eql('IN_PROGRESS');",
+                  "  pm.expect(json.data.needsAction).to.eql(false);",
+                  "  pm.expect(json.data.slaDueAt).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/tickets/{{ticketNumber}}/reply",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "tickets",
+                "{{ticketNumber}}",
+                "reply"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Alamat sesuai KTP sudah benar, silakan kirim.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07.7 Supervisor Completes Ticket (COMPLETED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('COMPLETED with resolvedAt', () => {",
+                  "  pm.expect(json.data.status).to.eql('COMPLETED');",
+                  "  pm.expect(json.data.resolvedAt).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticketNumber}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticketNumber}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"COMPLETED\",\n  \"resolutionNotes\": \"Kartu pengganti telah dikirim via kurir resmi BNI.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07.8 Guest Ticket Lookup (Normalized +62 Phone, No Replies)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const p = pm.environment.get('customerPhone') || pm.collectionVariables.get('customerPhone');",
+                  "const alt = p.startsWith('0') ? '+62 ' + p.slice(1, 4) + '-' + p.slice(4) : p;",
+                  "pm.request.body.raw = JSON.stringify({ ticketNumber: pm.collectionVariables.get('ticketNumber'), phone: alt });"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('stage 3 Selesai, hides customer replies & internal notes', () => {",
+                  "  pm.expect(json.data.stage).to.eql(3);",
+                  "  pm.expect(json.data.stageLabel).to.eql('Selesai');",
+                  "  pm.expect(pm.response.text()).to.not.include('Alamat sesuai KTP');",
+                  "  pm.expect(pm.response.text()).to.not.include('RAHASIA-INTERNAL');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/guest/tickets/lookup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "guest",
+                "tickets",
+                "lookup"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ticketNumber\": \"{{ticketNumber}}\",\n  \"phone\": \"+6280000000003\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07.9 Guest Ticket Lookup · Wrong Phone (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard error envelope', () => {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.error).to.be.an('object');",
+                  "  pm.expect(json.error.code).to.eql('NOT_FOUND');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/guest/tickets/lookup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "guest",
+                "tickets",
+                "lookup"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ticketNumber\": \"{{ticketNumber}}\",\n  \"phone\": \"089999999999\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "08 · Supervisor Dashboard, SFU Control & Teardown",
+      "item": [
+        {
+          "name": "08.1 Supervisor Dashboard Snapshot",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('snapshot sections complete', () => {",
+                  "  pm.expect(json.data.queue).to.be.an('object');",
+                  "  pm.expect(json.data.today).to.be.an('object');",
+                  "  pm.expect(json.data.agents.counts).to.be.an('object');",
+                  "  pm.expect(json.data.tickets).to.be.an('object');",
+                  "  pm.expect(json.data.generatedAt).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/dashboard/snapshot",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dashboard",
+                "snapshot"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "08.2 Supervisor Callbacks Queue",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('paginated callbacks list', () => pm.expect(json.data.items).to.be.an('array'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/dashboard/callbacks?page=1&pageSize=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dashboard",
+                "callbacks"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "08.3 SFU Open Room",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200 or 201', () => pm.expect([200, 201]).to.include(pm.response.code));",
+                  "pm.test('rtpCapabilities returned', () => pm.expect(pm.response.json().rtpCapabilities.codecs).to.be.an('array'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/PM-SFU-{{runIdShort}}",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "PM-SFU-{{runIdShort}}"
+              ]
+            },
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-API-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{sfuApiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "08.4 SFU Create Send Transport",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+                  "const d = pm.response.json();",
+                  "pm.test('ICE & DTLS params present', () => {",
+                  "  pm.expect(d.id).to.be.a('string');",
+                  "  pm.expect(d.iceCandidates).to.be.an('array').that.is.not.empty;",
+                  "});",
+                  "pm.collectionVariables.set('sfuTransportId', d.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/PM-SFU-{{runIdShort}}/peers/CALLER/transports",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "PM-SFU-{{runIdShort}}",
+                "peers",
+                "CALLER",
+                "transports"
+              ]
+            },
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-API-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{sfuApiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direction\": \"send\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "08.5 SFU Restart ICE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('new iceParameters', () => pm.expect(pm.response.json().iceParameters).to.be.an('object'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/PM-SFU-{{runIdShort}}/peers/CALLER/transports/{{sfuTransportId}}/restart-ice",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "PM-SFU-{{runIdShort}}",
+                "peers",
+                "CALLER",
+                "transports",
+                "{{sfuTransportId}}",
+                "restart-ice"
+              ]
+            },
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-API-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{sfuApiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "08.6 SFU Close Room",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/PM-SFU-{{runIdShort}}",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "PM-SFU-{{runIdShort}}"
+              ]
+            },
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-API-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{sfuApiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "08.7 Wondr Logout (Revoke Refresh Token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{coreBaseUrl}}/wondr/auth/logout",
+              "host": [
+                "{{coreBaseUrl}}"
+              ],
+              "path": [
+                "wondr",
+                "auth",
+                "logout"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{wondrRefreshToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

@@ -5,6 +5,7 @@ Server relay audio WebRTC untuk panggilan yang tidak bisa P2P (CGNAT seluler, Wi
 | File | Isi |
 | --- | --- |
 | `docker-compose.yml` | Service `coturn` (host network, read-only, log dibatasi) |
+| `docker-compose.local.yml`, `local-up.sh` | coturn untuk laptop (bridge network, tanpa TLS): lihat "Uji lokal" |
 | `.env.example` | Semua variabel beserta penjelasannya |
 | `start-coturn.sh` | Membuat `turnserver.conf` dari `.env` saat start, lalu menjalankan coturn |
 | `certbot-deploy-hook.sh` | Menyalin sertifikat Let's Encrypt dan memuat ulang coturn tanpa memutus panggilan |
@@ -86,4 +87,30 @@ TURN_CREDENTIAL_TTL=3600
 | Kandidat `relay` ada tapi tidak ada suara | `TURN_PRIVATE_IP` kosong di cloud NAT 1:1, atau rentang 49152-65535/udp tertutup |
 | UDP jalan, `turns:` gagal | Sertifikat kedaluwarsa/tidak terbaca, atau routing SNI Nginx salah |
 
-Docker Desktop (macOS/Windows) tidak cocok untuk host network ini; untuk uji lokal cukup Docker Linux atau VPS.
+## Peer privat yang diizinkan (`TURN_ALLOWED_PEER_IPS`)
+
+coturn menolak relay ke jaringan privat (10/8, 172.16/12, 192.168/16, dst.) supaya tidak jadi pintu SSRF. SFU mediasoup adalah peer dari relay, jadi bila SFU memakai alamat privat (satu VPC, atau laptop saat uji lokal), IP-nya harus dikecualikan:
+
+```env
+TURN_ALLOWED_PEER_IPS=10.0.0.5          # beberapa IP: dipisah koma; IPv4 atau IPv6
+```
+
+Kosong (bawaan) = tidak ada pengecualian, cocok bila SFU berada di IP publik. Isi yang bukan alamat IP membuat container berhenti dengan pesan jelas. Jangan isi dengan rentang jaringan, hanya IP SFU.
+
+## Uji lokal (Docker Desktop)
+
+Untuk pengembangan di macOS, Windows, atau Linux tanpa VPS. Beda dengan produksi: jaringan bridge (port 3478 udp+tcp dipublikasikan), TLS mati, kuota kecil. Port relay tidak dipublikasikan karena SFU tidak pernah memulai trafik; klien yang membuat alokasi relay.
+
+```sh
+# 1. .env backend: TURN_SECRET berisi `openssl rand -hex 32` (harus sama dengan yang dipakai Express)
+bun run turn:up      # = sh coturn/local-up.sh
+bun run turn:down
+```
+
+`local-up.sh` membaca `TURN_SECRET` dari `../.env` (berhenti dengan pesan jelas bila kosong) dan mengisi `TURN_ALLOWED_PEER_IPS` dengan `SFU_ANNOUNCED_IP`, atau IPv4 LAN pertama yang bukan interface internal, aturan yang sama dengan SFU. Backend memakai `TURN_URLS=turn:localhost:3478?transport=udp,turn:localhost:3478?transport=tcp` (nilai bawaan `.env.example`).
+
+Catatan:
+
+- `external-ip` lokal sengaja `127.0.0.1`. coturn menerjemahkan alamat peer yang sama dengan `external-ip` ke IP privat container-nya sendiri lalu menolaknya, jadi SFU di IP LAN yang sama dengan `external-ip` tidak akan terjangkau.
+- Pada runtime container berbasis VM dengan NAT (diuji dengan Kiri), balasan UDP dari socket yang terikat ke `0.0.0.0` bisa keluar dari IP host yang lain dari yang dituju container, lalu dibuang NAT. Gejalanya: alokasi relay dan permission berhasil, tetapi tidak ada paket balasan dari SFU. Socket yang terikat ke IP yang diumumkan (mis. `10.241.142.22`) bekerja. Docker Desktop memproksi UDP sehingga tidak terpengaruh.
+- Ganti IP LAN (pindah WiFi)? Jalankan `bun run turn:up` lagi, container dibuat ulang dengan IP baru.

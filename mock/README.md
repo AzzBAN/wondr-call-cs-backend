@@ -1,0 +1,31 @@
+# wondr Care · Interactive Mockup (`mock/`)
+
+Two complete interactive views wired directly to the real Phase 1 + Phase 1.5 backend (`:3000`), `core-sim` (`:4000`), `mediasoup` SFU (`:4100`), and `coturn` (`:3478`):
+
+1. **Full Agents Workspace** (`http://localhost:5173/agent`) — Staff login (Agent, Supervisor, Admin), 5-state availability (`WRAP_UP` + Ready Now), Socket.IO incoming call screen-pop, real 2-way WebRTC voice + VU meters, zero-knowledge guest verification, debit card blocking, fraud reporting, call audit timeline, Mini-Ticket creation & triage board, live Supervisor SSE wallboard + real-time alerts, callbacks queue, and Admin staff management.
+2. **Full Client View** (`http://localhost:5173/client`) — wondr Mobile frame with Guest & Authenticated Wondr RS256 modes, contextual transaction deep-linking, priority waiting room + callback ticket, real 2-way WebRTC voice (Direct or forced `coturn` relay), Button-1 recording consent, live action cards (`card_blocked`, `ticket_created`), 3-step Mini-Ticket progress tracker + reply, Guest ticket lookup, and Call History.
+
+## Running
+
+1. Start local `coturn` and all backend services:
+   ```bash
+   bun run turn:up
+   bun run dev:all
+   ```
+   *(Ensure `http://localhost:5173` is listed in `CORS_ORIGINS` in `.env`.)*
+2. Start the mockup server:
+   ```bash
+   bun run dev:mock
+   ```
+3. Open `http://localhost:5173/` (or open `/agent` and `/client` side-by-side in two Chrome tabs — use headphones on a single laptop to prevent audio feedback).
+
+## Opening on Your Phone (Same Wi-Fi + Real Microphone)
+
+Mobile browsers require **HTTPS** for microphone access (`getUserMedia`). `mock/server.ts` automatically reverse-proxies `/api/**`, `/wondr/**`, and `/ws/signaling` (HTTP + WebSocket) on the same origin, so one Cloudflare quick tunnel gives your phone trusted HTTPS with zero extra config:
+
+```bash
+# Terminal 3 (while `bun run dev:all` and `bun run dev:mock` are running):
+cloudflared tunnel --url http://localhost:5173
+```
+
+Open the printed `https://<random>.trycloudflare.com/client` URL on your phone (connected to the same Wi-Fi as your Mac so WebRTC audio reaches the SFU directly on your LAN IP) and keep `http://localhost:5173/agent` open on your Mac!

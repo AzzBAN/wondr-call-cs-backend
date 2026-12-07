@@ -1,14 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Router } from "express";
 import type { Server } from "node:http";
-import { createApp } from "../../src/app";
 import { makeCallController, type CallController } from "../../src/controllers/call.controller";
 import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
-import { devCallerAuth, devStaffAuth } from "../../src/policies/dev-auth";
 import { makeCallRoutes } from "../../src/routes/call.routes";
 import { notFound } from "../../src/shared/app-error";
 import type { CallUseCases } from "../../src/use-cases/call.use-cases";
 import { setupLogger } from "../../src/shared/logger";
+import { makeAuthKit } from "../policies/auth-fakes";
+import { FAKE_SESSION, fakeRealtime } from "./fake-realtime";
+import { listen, send } from "./test-server";
 
 const T0 = new Date("2026-12-02T08:00:00Z");
 const CALL: CallSessionSummary = {
@@ -32,6 +33,7 @@ const CALL: CallSessionSummary = {
   durationSec: null,
   endedBy: null,
   agentNotes: "secret note",
+  candidateType: "RELAY",
 };
 
 /** Records what the controller passed to each use case. */
@@ -62,43 +64,58 @@ const fakeUseCases: Pick<CallUseCases, keyof CallController> = {
   listCallerCards: record("listCallerCards", []),
   blockCard: record("blockCard", { cardId: 501, blockRef: "BLK-1", blockedAt: T0 }),
   reportFraud: record("reportFraud", CALL),
+  cancelCallAsSupervisor: record("cancelCallAsSupervisor", { ...CALL, status: "CANCELLED" as const }),
+  forceAgentOffline: record("forceAgentOffline", {
+    id: 7,
+    fullName: "Rina",
+    email: "rina@bni.co.id",
+    role: "AGENT" as const,
+    isActive: true,
+    lastLoginAt: null,
+    agent: { employeeCode: "E7", availability: "OFFLINE" as const, statusChangedAt: T0 },
+  }),
 };
 
-const GUEST_HEADER = JSON.stringify({ type: "GUEST", deviceId: "dev-2", guestName: "Budi" });
+const kit = makeAuthKit();
+type Actor = "none" | "agent" | "supervisor" | "admin" | "guest" | "caller-call-token" | "agent-call-token" | "customer";
+const actors: Partial<Record<Actor, string>> = {};
+let agentId = 0;
+let guestCallUuid = "";
 
 /** Standard response envelope, loosely typed for assertions. */
 type ApiBody = { data: Record<string, unknown>; error: { code: string } };
 
 let server: Server;
 let base = "";
-async function call(method: string, path: string, opts: { staff?: number; caller?: string; body?: unknown } = {}) {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (opts.staff !== undefined) headers["x-dev-staff-id"] = String(opts.staff);
-  if (opts.caller !== undefined) headers["x-dev-caller"] = opts.caller;
-  const res = await fetch(base + path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
-  return { status: res.status, body: (await res.json()) as ApiBody };
+async function call(method: string, path: string, opts: { as?: Actor; body?: unknown } = {}) {
+  const res = await send(base, method, path, { token: actors[opts.as ?? "none"], body: opts.body });
+  return { status: res.status, body: res.body as unknown as ApiBody, headers: res.headers };
 }
 
 beforeAll(async () => {
   setupLogger("silent");
-  const routes = Router().use(
-    "/api/calls",
-    makeCallRoutes({ controller: makeCallController(fakeUseCases), requireCaller: devCallerAuth, requireStaff: devStaffAuth }),
-  );
-  const app = createApp({ corsOrigins: [], nodeEnv: "test", routes });
-  const listening = Promise.withResolvers<void>();
-  server = app.listen(0, () => listening.resolve());
-  await listening.promise;
-  const addr = server.address();
-  base = `http://localhost:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const agent = await kit.addStaff("AGENT");
+  agentId = agent.id;
+  actors.agent = agent.token;
+  actors.supervisor = (await kit.addStaff("SUPERVISOR")).token;
+  actors.admin = (await kit.addStaff("ADMIN")).token;
+  const guest = await kit.authUseCases.startGuestSession({ deviceId: "dev-2", guestName: "Budi", guestPhone: null });
+  actors.guest = guest.token;
+  guestCallUuid = guest.callUuid;
+  actors["caller-call-token"] = (await kit.tokens.issueCallToken({ callUuid: "SIM-CALL-03", role: "CALLER", deviceId: "dev-2", staffId: null })).token;
+  actors["agent-call-token"] = (await kit.tokens.issueCallToken({ callUuid: "SIM-CALL-03", role: "AGENT", deviceId: `staff-${agentId}`, staffId: agentId })).token;
+  actors.customer = kit.wondr.tokenFor({ type: "AUTHENTICATED", cif: "SIM-CIF-01", wondrUserId: "u-1", fullName: "Nadia", phone: "0812", deviceId: "dev-1" });
+  const routes = Router().use("/api/calls", makeCallRoutes({ controller: makeCallController(fakeUseCases, fakeRealtime), realtimeController: { createCallSession: async () => ({ statusCode: 200, body: {} }) }, policies: kit.policies }));
+  ({ base, server } = await listen(routes));
 });
 afterAll(() => server?.close());
 
 describe("caller routes", () => {
-  test("POST / creates a call for the caller and hides agent data", async () => {
-    const { status, body } = await call("POST", "/api/calls", { caller: GUEST_HEADER, body: { callReason: "GENERAL" } });
+  test("POST / creates a call for a guest (identity from the token) and hides agent data", async () => {
+    const { status, body, headers } = await call("POST", "/api/calls", { as: "guest", body: { callReason: "GENERAL" } });
     expect(status).toBe(201);
-    expect(body.data).toEqual({
+    const { session, ...callBody } = body.data as { session: Record<string, unknown> } & Record<string, unknown>;
+    expect(callBody).toEqual({
       uuid: "SIM-CALL-03",
       status: "ONGOING",
       callReason: "GENERAL",
@@ -107,30 +124,66 @@ describe("caller routes", () => {
       answeredAt: T0.toISOString(),
       endedAt: null,
     });
+    // The session is how the app joins signaling; it is never cached.
+    expect(session).toMatchObject({ callToken: "call-token", signalingPath: "/ws/signaling", reconnect: { graceSec: 45 } });
+    expect(headers.get("cache-control")).toBe("no-store");
     expect(seen.at(-1)).toEqual([
       "startCall",
-      { caller: { type: "GUEST", deviceId: "dev-2", guestName: "Budi", guestPhone: null }, callReason: "GENERAL" },
+      { caller: { type: "GUEST", callUuid: guestCallUuid, deviceId: "dev-2", guestName: "Budi", guestPhone: null }, callReason: "GENERAL", context: undefined },
     ]);
   });
 
-  test("missing or malformed caller identity is 401, checked before body validation", async () => {
+  test("a customer can start a call with context; the controller passes the validated context", async () => {
+    const { status } = await call("POST", "/api/calls", {
+      as: "customer",
+      body: { callReason: "BLOCK_CARD", context: { txRef: " TX-1 ", cardLast4: "1234", extra: "dropped" } },
+    });
+    expect(status).toBe(201);
+    expect(seen.at(-1)).toEqual([
+      "startCall",
+      {
+        caller: { type: "AUTHENTICATED", cif: "SIM-CIF-01", wondrUserId: "u-1", fullName: "Nadia", phone: "0812", deviceId: "dev-1" },
+        callReason: "BLOCK_CARD",
+        context: { txRef: "TX-1", cardLast4: "1234" },
+      },
+    ]);
+    const bad = await call("POST", "/api/calls", { as: "customer", body: { callReason: "GENERAL", context: { cardLast4: "12345678" } } });
+    expect(bad.status).toBe(400);
+  });
+
+  test("a guest sending context is a 400 and the use case is not called", async () => {
+    const before = seen.length;
+    const { status, body } = await call("POST", "/api/calls", { as: "guest", body: { callReason: "GENERAL", context: { txRef: "TX-1" } } });
+    expect(status).toBe(400);
+    expect(body.error.code).toBe("BAD_REQUEST");
+    expect(seen.length).toBe(before);
+  });
+
+  test("a call token cannot start a call (403), but acts on its own call", async () => {
+    const before = seen.length;
+    expect((await call("POST", "/api/calls", { as: "caller-call-token", body: { callReason: "GENERAL" } })).status).toBe(403);
+    expect(seen.length).toBe(before);
+
+    expect((await call("POST", "/api/calls/SIM-CALL-03/hang-up", { as: "caller-call-token" })).status).toBe(200);
+    expect(seen.at(-1)).toEqual(["hangUpCall", { caller: { type: "CALL_TOKEN", callUuid: "SIM-CALL-03", deviceId: "dev-2" }, uuid: "SIM-CALL-03" }]);
+  });
+
+  test("identity is checked before body validation, and only caller credentials count", async () => {
     expect((await call("POST", "/api/calls", { body: { callReason: "NOPE" } })).status).toBe(401);
-    expect((await call("POST", "/api/calls", { caller: "{not json", body: { callReason: "GENERAL" } })).status).toBe(401);
-    expect((await call("POST", "/api/calls", { caller: JSON.stringify({ type: "GUEST" }), body: {} })).status).toBe(401);
+    for (const as of ["agent", "supervisor", "admin", "agent-call-token"] as const) {
+      expect((await call("POST", "/api/calls", { as, body: { callReason: "GENERAL" } })).status).toBe(401);
+      expect((await call("POST", "/api/calls/SIM-CALL-03/cancel", { as })).status).toBe(401);
+    }
   });
 
   test("invalid call reason is 400", async () => {
-    const { status, body } = await call("POST", "/api/calls", { caller: GUEST_HEADER, body: { callReason: "NOPE" } });
+    const { status, body } = await call("POST", "/api/calls", { as: "guest", body: { callReason: "NOPE" } });
     expect(status).toBe(400);
     expect(body.error.code).toBe("VALIDATION_ERROR");
   });
 
-  test("staff identity cannot use caller routes", async () => {
-    expect((await call("POST", "/api/calls/SIM-CALL-03/cancel", { staff: 7 })).status).toBe(401);
-  });
-
   test("queue position", async () => {
-    const { status, body } = await call("GET", "/api/calls/SIM-CALL-03/queue-position", { caller: GUEST_HEADER });
+    const { status, body } = await call("GET", "/api/calls/SIM-CALL-03/queue-position", { as: "guest" });
     expect(status).toBe(200);
     expect(body.data).toEqual({ status: "QUEUED", position: 2 });
   });
@@ -139,37 +192,39 @@ describe("caller routes", () => {
 describe("staff routes", () => {
   test("detail requires staff and omits the internal id", async () => {
     expect((await call("GET", "/api/calls/SIM-CALL-03")).status).toBe(401);
-    expect((await call("GET", "/api/calls/SIM-CALL-03", { staff: 0 })).status).toBe(401);
-    const { status, body } = await call("GET", "/api/calls/SIM-CALL-03", { staff: 7 });
+    const { status, body } = await call("GET", "/api/calls/SIM-CALL-03", { as: "agent" });
     expect(status).toBe(200);
     expect(body.data.uuid).toBe("SIM-CALL-03");
     expect(body.data.id).toBeUndefined();
+    expect(body.data.candidateType).toBe("RELAY");
   });
 
   test("unknown call is 404", async () => {
-    expect((await call("GET", "/api/calls/NOPE", { staff: 7 })).status).toBe(404);
+    expect((await call("GET", "/api/calls/NOPE", { as: "agent" })).status).toBe(404);
   });
 
   test("list passes filters; bad status is 400", async () => {
-    await call("GET", "/api/calls?status=QUEUED&q=budi&page=2", { staff: 7 });
+    await call("GET", "/api/calls?status=QUEUED&q=budi&page=2", { as: "supervisor" });
     expect(seen.at(-1)).toEqual(["listCalls", { q: "budi", status: "QUEUED", page: 2, pageSize: 20 }]);
-    expect((await call("GET", "/api/calls?status=NOPE", { staff: 7 })).status).toBe(400);
+    expect((await call("GET", "/api/calls?status=NOPE", { as: "agent" })).status).toBe(400);
   });
 
-  test("answer uses the staff id from the policy, not the body", async () => {
-    await call("POST", "/api/calls/SIM-CALL-03/answer", { staff: 7, body: { agentId: 99 } });
-    expect(seen.at(-1)).toEqual(["answerCall", { agentId: 7, uuid: "SIM-CALL-03" }]);
+  test("answer uses the staff id from the token, not the body, and returns the agent's session", async () => {
+    const { body, headers } = await call("POST", "/api/calls/SIM-CALL-03/answer", { as: "agent", body: { agentId: 99 } });
+    expect(seen.at(-1)).toEqual(["answerCall", { agentId, uuid: "SIM-CALL-03" }]);
+    expect((body.data as { session: { callToken: string } }).session.callToken).toBe("call-token");
+    expect(headers.get("cache-control")).toBe("no-store");
   });
 
   test("verify validates answers and never echoes them", async () => {
     const bad = await call("POST", "/api/calls/SIM-CALL-03/verify", {
-      staff: 7,
+      as: "agent",
       body: { phone: "0812", birthDate: "01-01-1990", motherMaidenName: "Siti" },
     });
     expect(bad.status).toBe(400);
 
     const { status, body } = await call("POST", "/api/calls/SIM-CALL-03/verify", {
-      staff: 7,
+      as: "agent",
       body: { phone: "0812", birthDate: "1990-01-01", motherMaidenName: "Siti" },
     });
     expect(status).toBe(200);
@@ -177,15 +232,33 @@ describe("staff routes", () => {
   });
 
   test("block card coerces cardId and checks the reason", async () => {
-    expect((await call("POST", "/api/calls/SIM-CALL-03/cards/501/block", { staff: 7, body: { reason: "BORED" } })).status).toBe(400);
-    expect((await call("POST", "/api/calls/SIM-CALL-03/cards/abc/block", { staff: 7, body: { reason: "LOST" } })).status).toBe(400);
-    const { status } = await call("POST", "/api/calls/SIM-CALL-03/cards/501/block", { staff: 7, body: { reason: "LOST" } });
+    expect((await call("POST", "/api/calls/SIM-CALL-03/cards/501/block", { as: "agent", body: { reason: "BORED" } })).status).toBe(400);
+    expect((await call("POST", "/api/calls/SIM-CALL-03/cards/abc/block", { as: "agent", body: { reason: "LOST" } })).status).toBe(400);
+    const { status } = await call("POST", "/api/calls/SIM-CALL-03/cards/501/block", { as: "agent", body: { reason: "LOST" } });
     expect(status).toBe(200);
-    expect(seen.at(-1)).toEqual(["blockCard", { agentId: 7, uuid: "SIM-CALL-03", cardId: 501, reason: "LOST" }]);
+    expect(seen.at(-1)).toEqual(["blockCard", { agentId, uuid: "SIM-CALL-03", cardId: 501, reason: "LOST" }]);
   });
 
   test("end passes optional notes", async () => {
-    await call("POST", "/api/calls/SIM-CALL-03/end", { staff: 7, body: {} });
-    expect(seen.at(-1)).toEqual(["endCall", { agentId: 7, uuid: "SIM-CALL-03", notes: undefined }]);
+    await call("POST", "/api/calls/SIM-CALL-03/end", { as: "agent", body: {} });
+    expect(seen.at(-1)).toEqual(["endCall", { agentId, uuid: "SIM-CALL-03", notes: undefined }]);
+  });
+});
+
+describe("POST /api/calls/:uuid/cancel-queued", () => {
+  test("a supervisor cancels; the actor id comes from the token", async () => {
+    const { status, body } = await call("POST", "/api/calls/SIM-CALL-03/cancel-queued", { as: "supervisor" });
+    expect(status).toBe(200);
+    expect(body.data.status).toBe("CANCELLED");
+    expect(seen.at(-1)).toEqual(["cancelCallAsSupervisor", { staffId: expect.any(Number), uuid: "SIM-CALL-03" }]);
+  });
+
+  test("agents, admins and callers cannot", async () => {
+    const before = seen.length;
+    expect((await call("POST", "/api/calls/SIM-CALL-03/cancel-queued", { as: "agent" })).status).toBe(403);
+    expect((await call("POST", "/api/calls/SIM-CALL-03/cancel-queued", { as: "admin" })).status).toBe(403);
+    expect((await call("POST", "/api/calls/SIM-CALL-03/cancel-queued", { as: "guest" })).status).toBe(401);
+    expect((await call("POST", "/api/calls/SIM-CALL-03/cancel-queued")).status).toBe(401);
+    expect(seen.length).toBe(before);
   });
 });

@@ -1,0 +1,43 @@
+# coturn untuk pengembangan lokal (Docker Desktop di macOS/Windows, atau Docker Linux). Jalankan lewat:
+#   bun run turn:up      (coturn/local-up.sh mengisi variabel dari .env backend)
+#   bun run turn:down
+# Bedanya dengan docker-compose.yml: jaringan bridge dengan publish 3478, TLS mati, tanpa sertifikat.
+# Port relay tidak dipublikasikan: SFU di host tidak pernah memulai trafik, klien yang mengalokasikan relay.
+name: cs-turn-local
+
+services:
+  coturn:
+    image: coturn/coturn:${COTURN_VERSION:-4.19.2-r0}
+    entrypoint: ["/usr/local/bin/start-coturn.sh"]
+    environment:
+      TURN_REALM: ${TURN_REALM:-turn.local}
+      # Dikosongkan di sini supaya `bun run turn:down` jalan tanpa variabel; local-up.sh menolak secret kosong.
+      TURN_SECRET: ${TURN_SECRET:-}
+      # Alamat relay yang diumumkan (tanpa deteksi lewat internet). Jangan samakan dengan IP SFU: lihat local-up.sh.
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+      # IP yang boleh dijangkau relay walau privat: IP yang diumumkan SFU di host.
+      TURN_ALLOWED_PEER_IPS: ${TURN_ALLOWED_PEER_IPS:-}
+      TURN_PORT: ${TURN_PORT:-3478}
+      TURN_TLS_PORT: "5349"
+      TURN_TLS_ENABLED: "false"
+      TURN_MIN_PORT: ${TURN_MIN_PORT:-49152}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-49400}
+      TURN_TOTAL_QUOTA: "100"
+      TURN_MAX_BPS: ${TURN_MAX_BPS:-32000}
+    ports:
+      - "${TURN_PORT:-3478}:${TURN_PORT:-3478}/udp"
+      - "${TURN_PORT:-3478}:${TURN_PORT:-3478}/tcp"
+    volumes:
+      - ./start-coturn.sh:/usr/local/bin/start-coturn.sh:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=1m
+      - /var/lib/coturn:mode=1777,size=16m
+    cap_drop: [ALL]
+    # Sama dengan produksi: binary turnserver butuh file capability NET_BIND_SERVICE.
+    cap_add: [NET_BIND_SERVICE]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

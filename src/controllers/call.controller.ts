@@ -1,4 +1,7 @@
+import { badRequest, forbidden } from "../shared/app-error";
 import type { CallUseCases } from "../use-cases/call.use-cases";
+import type { RealtimeUseCases } from "../use-cases/realtime.use-cases";
+import { ForceOfflineBody, StaffIdParams, toStaffResponse } from "./staff.dto";
 import {
   BlockCardBody,
   CallCardParams,
@@ -13,25 +16,50 @@ import {
   toCardBlockedResponse,
   toCardResponse,
   toQueuePositionResponse,
+  toSessionResponse,
   toVerificationResponse,
   UpdateNotesBody,
   VerifyCallerBody,
 } from "./call.dto";
-import { callerOf, created, ok, staffIdOf, validateRequest, type Controller } from "./http";
+import { callerOf, created, ok, staffIdOf, staffRoleOf, validateRequest, type Controller } from "./http";
 
-type InternalCallUseCase = "dispatchNextCall" | "timeOutRingingCalls" | "markMissedCalls";
+/** The call use cases that have an HTTP route. The rest (dispatch, sweeps, media events) are for the app's own wiring. */
+type HttpCallUseCase =
+  | "startCall"
+  | "getQueuePosition"
+  | "cancelCall"
+  | "hangUpCall"
+  | "listCalls"
+  | "getCall"
+  | "listCallEvents"
+  | "answerCall"
+  | "rejectCall"
+  | "endCall"
+  | "updateCallNotes"
+  | "verifyCaller"
+  | "listCallerCards"
+  | "blockCard"
+  | "reportFraud"
+  | "cancelCallAsSupervisor"
+  | "forceAgentOffline";
 
-/** One handler per HTTP use case, same name. Identity comes from the policy (req.caller / req.staffId), never the body. */
-export type CallController = Readonly<Record<Exclude<keyof CallUseCases, InternalCallUseCase>, Controller>>;
+/** One handler per HTTP use case, same name. Identity comes from the policy (req.caller / req.staffId / req.staffRole), never the body. */
+export type CallController = Readonly<Record<HttpCallUseCase, Controller>>;
 
-export function makeCallController(useCases: Pick<CallUseCases, keyof CallController>): CallController {
+export function makeCallController(useCases: Pick<CallUseCases, HttpCallUseCase>, realtime: Pick<RealtimeUseCases, "issueSession">): CallController {
   const controller: CallController = {
     // ---- caller (wondr app): responses hide agent ids, notes and verification internals
 
     async startCall(req) {
       const caller = callerOf(req);
+      // A call token only continues the call it was issued for.
+      if (caller.type === "CALL_TOKEN") throw forbidden("A call token cannot start a new call");
       const { body } = validateRequest(req, { body: StartCallBody });
-      return created(toCallerCallResponse(await useCases.startCall({ caller, callReason: body.callReason })));
+      if (caller.type === "GUEST" && body.context !== undefined) throw badRequest("Only a logged-in customer can send call context");
+      const call = await useCases.startCall({ caller, callReason: body.callReason, context: body.context });
+      // The session (call token + TURN credentials) is how the app connects to signaling right away.
+      const session = await realtime.issueSession({ actor: { type: "CALLER", caller }, call });
+      return created({ ...toCallerCallResponse(call), session: toSessionResponse(session) });
     },
 
     async getQueuePosition(req) {
@@ -71,10 +99,32 @@ export function makeCallController(useCases: Pick<CallUseCases, keyof CallContro
       return ok((await useCases.listCallEvents({ uuid: params.uuid })).map(toCallEventResponse));
     },
 
+    // ---- supervisor / admin
+
+    async cancelCallAsSupervisor(req) {
+      const staffId = staffIdOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toCallResponse(await useCases.cancelCallAsSupervisor({ staffId, uuid: params.uuid })));
+    },
+
+    async forceAgentOffline(req) {
+      const staffId = staffIdOf(req);
+      const role = staffRoleOf(req);
+      // The route allows SUPERVISOR and ADMIN; the use case's actor type says so too.
+      if (role !== "SUPERVISOR" && role !== "ADMIN") throw forbidden("Your role is not allowed to do this");
+      const { params, body } = validateRequest(req, { params: StaffIdParams, body: ForceOfflineBody });
+      const agent = await useCases.forceAgentOffline({ actor: { staffId, role }, agentId: params.id, endActiveCall: body.endActiveCall });
+      return ok(toStaffResponse(agent));
+    },
+
+    // ---- agent
+
     async answerCall(req) {
       const agentId = staffIdOf(req);
       const { params } = validateRequest(req, { params: CallUuidParams });
-      return ok(toCallResponse(await useCases.answerCall({ agentId, uuid: params.uuid })));
+      const call = await useCases.answerCall({ agentId, uuid: params.uuid });
+      const session = await realtime.issueSession({ actor: { type: "AGENT", agentId }, call });
+      return ok({ ...toCallResponse(call), session: toSessionResponse(session) });
     },
 
     async rejectCall(req) {

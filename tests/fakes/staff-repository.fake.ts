@@ -1,4 +1,4 @@
-import { Staff, toStaffSummary } from "../../src/entities/staff/staff.entity";
+import { Staff, toStaffSummary, type AgentAvailability } from "../../src/entities/staff/staff.entity";
 import { DuplicateStaff } from "../../src/entities/staff/staff.errors";
 import type { ListStaffParams, StaffRepository } from "../../src/repositories/staff.repo";
 import type { Tx } from "../../src/repositories/types";
@@ -10,10 +10,33 @@ export class FakeStaffRepository implements StaffRepository {
   nextId = 1;
   /** Simulates another request changing agent availability before save() runs. */
   conflictOnNextSave = false;
+  /** AGENT_STATUS_LOG rows, written when save() changes the availability (and for a new agent). */
+  statusLog: { agentId: number; status: AgentAvailability; at: Date }[] = [];
+  /** Every save, as "staff:<id>", in order. Share one array with the call fake to check the lock order. */
+  journal: string[] = [];
+  /** How to take back each write, newest last. The fake transaction runs these on rollback (see transaction.fake.ts). */
+  undo: (() => void)[] = [];
 
   async findById(_tx: Tx, id: number): Promise<Staff | null> {
     const s = this.rows.get(id);
     return s ? Staff.restore(s.snapshot()) : null;
+  }
+
+  async findByEmail(_tx: Tx, email: string): Promise<Staff | null> {
+    const wanted = email.trim().toLowerCase();
+    const hit = [...this.rows.values()].find((s) => s.email === wanted);
+    return hit ? Staff.restore(hit.snapshot()) : null;
+  }
+
+  async listAgentIds(_tx: Tx, { availabilities, since }: { availabilities: readonly AgentAvailability[]; since?: Date }): Promise<number[]> {
+    return [...this.rows.values()]
+      .filter((s) => {
+        const agent = s.snapshot().agent;
+        if (!agent || !availabilities.includes(agent.availability)) return false;
+        return since === undefined || agent.statusChangedAt.getTime() <= since.getTime();
+      })
+      .sort((a, b) => a.snapshot().agent!.statusChangedAt.getTime() - b.snapshot().agent!.statusChangedAt.getTime() || a.id! - b.id!)
+      .map((s) => s.id!);
   }
 
   async findIdlestAvailableAgent(_tx: Tx): Promise<Staff | null> {
@@ -35,6 +58,14 @@ export class FakeStaffRepository implements StaffRepository {
 
     if (snap.id === null) {
       staff.markSaved(this.nextId++);
+      this.journal.push(`staff:${staff.id}`);
+      const logged = snap.agent ? { agentId: staff.id!, status: snap.agent.availability, at: snap.agent.statusChangedAt } : null;
+      if (logged) this.statusLog.push(logged);
+      const id = staff.id!;
+      this.undo.push(() => {
+        this.rows.delete(id);
+        this.statusLog = this.statusLog.filter((l) => l !== logged);
+      });
       this.rows.set(staff.id!, Staff.restore(staff.snapshot()));
       return;
     }
@@ -49,6 +80,13 @@ export class FakeStaffRepository implements StaffRepository {
       throw conflict("Agent availability was changed by another request; reload and try again");
     }
 
+    this.journal.push(`staff:${snap.id}`);
+    const logged = snap.agent && snap.agent.availability !== staff.availabilityWhenLoaded ? { agentId: snap.id, status: snap.agent.availability, at: snap.agent.statusChangedAt } : null;
+    if (logged) this.statusLog.push(logged);
+    this.undo.push(() => {
+      if (current) this.rows.set(snap.id!, current);
+      this.statusLog = this.statusLog.filter((l) => l !== logged);
+    });
     staff.markSaved(snap.id);
     this.rows.set(snap.id, Staff.restore(staff.snapshot()));
   }

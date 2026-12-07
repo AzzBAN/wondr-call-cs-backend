@@ -1,24 +1,25 @@
-import { Router, type RequestHandler } from "express";
+import { Router } from "express";
 import type { CustomerController } from "../controllers/customer.controller";
+import type { Policies } from "../policies/policies";
 import { makeCallback } from "./make-callback";
 
 type Deps = {
   controller: CustomerController;
-  /** Must allow only logged-in staff (AGENT/ADMIN): customer data is personal data. */
-  guard: RequestHandler;
+  policies: Pick<Policies, "requireStaff">;
 };
 
-/** Customer CRUD and call-history endpoints for staff. Mounted at /api/customers. */
-export function makeCustomerRoutes({ controller, guard }: Deps): Router {
+/** Customer CRUD and call-history endpoints for staff (personal data). Mounted at /api/customers. */
+export function makeCustomerRoutes({ controller, policies }: Deps): Router {
   const router = Router();
-  router.use(guard);
+  const readers = policies.requireStaff("AGENT", "SUPERVISOR", "ADMIN");
+  const admin = policies.requireStaff("ADMIN");
 
-  router.post("/", makeCallback(controller.createCustomer));
-  router.get("/", makeCallback(controller.listCustomers)); // ?q=nadia&page=1&pageSize=20
-  router.get("/:cif/calls", makeCallback(controller.listCustomerCalls)); // ?from=&to=&page=1&pageSize=20
-  router.get("/:cif", makeCallback(controller.getCustomer));
-  router.patch("/:cif", makeCallback(controller.updateCustomer));
-  router.delete("/:cif", makeCallback(controller.deleteCustomer));
+  router.post("/", admin, makeCallback(controller.createCustomer));
+  router.get("/", readers, makeCallback(controller.listCustomers)); // ?q=nadia&page=1&pageSize=20
+  router.get("/:cif/calls", readers, makeCallback(controller.listCustomerCalls)); // ?from=&to=&page=1&pageSize=20
+  router.get("/:cif", readers, makeCallback(controller.getCustomer));
+  router.patch("/:cif", admin, makeCallback(controller.updateCustomer));
+  router.delete("/:cif", admin, makeCallback(controller.deleteCustomer));
 
   return router;
 }

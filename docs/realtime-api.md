@@ -1,0 +1,525 @@
+# Realtime Signaling & VoIP API (`wondr Care`)
+
+Developer guide for **Mobile (React Native + `mediasoup-client` + `socket.io-client`)** and **Web (Browser + `mediasoup-client` + `socket.io-client`)** clients connecting to the `wondr Care` VoIP signaling server.
+
+> **Architecture note:** Audio flows through a dedicated **mediasoup SFU** (never peer-to-peer). Because mediasoup does not exchange raw SDP offers/answers, clients use **`mediasoup-client`** over **Socket.IO** (`path: "/ws/signaling"`) to negotiate transports, producers, and consumers.
+
+---
+
+## 1. REST Session Bootstrap
+
+Before opening a Socket.IO **call socket**, clients obtain a short-lived `session` object (containing a call-scoped `callToken`, time-limited `coturn` ICE credentials, and reconnect parameters) via REST. All responses containing credentials carry `Cache-Control: no-store`.
+
+### Endpoints
+
+| Endpoint | Who | Purpose |
+| --- | --- | --- |
+| `POST /api/calls` | Caller (Wondr RS256 or Guest JWT) | Creates a `QUEUED` call (`201 Created`). Response includes caller-safe call fields + `session` (`role = "CALLER"`). |
+| `POST /api/calls/:uuid/answer` | Assigned `AGENT` (Staff JWT) | Transitions `RINGING → ONGOING` (`200 OK`). Response includes full call fields + `session` (`role = "AGENT"`). |
+| `POST /api/calls/:uuid/session` | Caller or Assigned `AGENT` | Issues a fresh `session` for an active call (`QUEUED`, `RINGING`, or `ONGOING`). Use this to **rejoin** after app restart/409 conflict or to **renew** an expiring `callToken` / TURN credential. Returns `{ call, session }`; returns `409 CONFLICT` once the call is finished. |
+| `GET /api/turn-credentials` | Caller or `AGENT` | Issues standalone time-limited ICE/TURN credentials (`{ iceServers, iceExpiresAt }`) outside a call (e.g., pre-call network readiness check or agent softphone warm-up). |
+
+### `session` Object Shape
+
+```json
+{
+  "callToken": "eyJhbGciOiJIUzI1NiIs...",
+  "expiresAt": "2026-12-07T06:00:00.000Z",
+  "signalingPath": "/ws/signaling",
+  "iceServers": [
+    {
+      "urls": [
+        "turn:localhost:3478?transport=udp",
+        "turn:localhost:3478?transport=tcp"
+      ],
+      "username": "1796623200:call-01J...-caller",
+      "credential": "base64-hmac-sha1-credential="
+    }
+  ],
+  "iceExpiresAt": "2026-12-07T06:00:00.000Z",
+  "reconnect": {
+    "graceSec": 45,
+    "retryDelaysMs": [2000, 5000, 10000]
+  }
+}
+```
+
+- `callToken` is strictly bound to `(callUuid, role, deviceId)`. For a `CALLER`, it also authorizes caller REST routes for that single call (`cancel`, `hang-up`, `queue-position`, `session`, `callback`), because calls can outlive the 15-minute guest JWT.
+- `expiresAt` applies only to **new handshakes** — an already-connected socket is not disconnected when its token expires. Before reconnecting after `expiresAt`, call `POST /api/calls/:uuid/session`.
+
+---
+
+## 2. Socket.IO Handshake & Authentication
+
+Connect to the backend HTTP(S) origin with `path: "/ws/signaling"` and pass the token in `auth.token` (browsers & mobile SDKs) or via the `Authorization: Bearer <token>` handshake header (non-browser clients such as Postman Socket.IO). Tokens passed in URL query parameters (`?token=...`) are **always rejected**.
+
+```ts
+import { io } from "socket.io-client";
+
+const socket = io(API_BASE_URL, {
+  path: "/ws/signaling",
+  auth: { token },
+  transports: ["websocket"], // recommended for mobile & sticky-session LBs
+});
+```
+
+The server accepts **two kinds of sockets** on `/ws/signaling`:
+
+### A. Call Socket (`auth.token` = `callToken`)
+- Used by the **Caller** (mobile) from `POST /api/calls` onward, and by the **Agent** (web) from `POST /api/calls/:uuid/answer` onward.
+- The server verifies the call exists, belongs to this participant (`deviceId` for `CALLER`, `agentId` for `AGENT`), and has not been finished for longer than the wrap-up linger window (`60 s`).
+- Joins the call room immediately and pushes initial state:
+  - `call_state` (caller-safe fields for `CALLER`; full staff fields for `AGENT`).
+  - `peer_connection` for the other participant if their connection state is already known.
+  - If `CALLER` and `status === "QUEUED"`: `queue_position`.
+  - If `CALLER` and `status === "ONGOING"`: `consent_prompt` (if undecided) or `consent_recorded` (if already answered).
+- Once a call reaches a final status (`ENDED`, `FAILED`, `CANCELLED`, `MISSED`), sockets remain connected for **60 seconds** (so the agent can finish wrap-up notes or create a follow-up ticket and the caller receives `ticket_created`), then the server closes them cleanly.
+
+### B. Agent Socket (`auth.token` = Staff JWT of an active `AGENT`)
+- Opened once when an `AGENT` logs into the Web Workspace (separate from any per-call socket).
+- Non-`AGENT` staff tokens (`SUPERVISOR`, `ADMIN`) are rejected with `FORBIDDEN`. Deactivated or invalid tokens are rejected with `UNAUTHORIZED`.
+- Feeds in-memory **Agent Presence** (multi-tab safe: an agent is considered connected as long as at least one tab has an open agent socket).
+- Immediately pushes:
+  - `agent_state` (`{ availability, statusChangedAt }`).
+  - `incoming_call` immediately if a call is already `RINGING` for this agent (handles mid-ring page refresh).
+- When the agent's **last** socket disconnects, the server waits `AGENT_OFFLINE_GRACE_SEC` (default `15 s`). If they do not reconnect in time and their status is `AVAILABLE`, the backend transitions them to `OFFLINE` so calls are not routed to a dead browser.
+
+### Handshake Rejection (`connect_error`)
+
+When the handshake fails, Socket.IO fires `connect_error` with `err.message` and `err.data`:
+
+```ts
+socket.on("connect_error", (err: Error & { data?: { code?: string; retryAfterSec?: number } }) => {
+  // err.data.code: "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "RATE_LIMITED" | "INTERNAL_ERROR"
+});
+```
+
+---
+
+## 3. Client → Server Events (Call Socket)
+
+Every Client → Server event is valid **only on a Call Socket**, validates its payload with zod, applies the per-socket rate limit, and replies through Socket.IO's **acknowledgement callback**:
+
+```ts
+type SignalingAck<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: { code: string; message: string } };
+```
+
+Helper wrapper:
+
+```ts
+function emitAck<T>(socket: Socket, event: string, payload: unknown = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    socket.emit(event, payload, (res: SignalingAck<T>) => {
+      if (res.ok) resolve(res.data);
+      else reject(Object.assign(new Error(res.error.message), { code: res.error.code }));
+    });
+  });
+}
+```
+
+> **Precondition for all media events:** The call must be `ONGOING` and (for `AGENT`) still assigned to that agent. Otherwise the server replies `{ ok: false, error: { code: "CONFLICT" | "NOT_FOUND", ... } }`.
+
+### Event Reference
+
+| Event | Who | Request Payload | Ack `data` on Success | Notes |
+| --- | --- | --- | --- | --- |
+| `get_rtp_capabilities` | Caller, Agent | `{}` (or omitted) | `{ rtpCapabilities: RtpCapabilities }` | Opens the SFU router room if missing. Start here on initial join and after any SFU `NOT_FOUND` recovery. |
+| `create_transport` | Caller, Agent | `{ direction: "send" \| "recv" }` | `{ id: string, iceParameters: IceParameters, iceCandidates: IceCandidate[], dtlsParameters: DtlsParameters }` | Creates a WebRTC transport on the SFU. Calling again for the same direction replaces (closes) the previous transport for that peer. |
+| `connect_transport` | Caller, Agent | `{ transportId: string, dtlsParameters: DtlsParameters }` | `{}` | Completes the DTLS handshake on the SFU transport. |
+| `restart_ice` | Caller, Agent | `{ transportId: string }` | `{ iceParameters: IceParameters }` | Generates fresh ICE credentials on an existing SFU transport; pass `iceParameters` to `transport.restartIce({ iceParameters })`. |
+| `produce` | Caller, Agent | `{ transportId: string, rtpParameters: RtpParameters }` | `{ producerId: string }` | Publishes the peer's audio track (Opus) on its `send` transport. On success, the server emits `producer_ready { role }` to the **other** participant. |
+| `consume` | Caller, Agent | `{ transportId: string, rtpCapabilities: RtpCapabilities }` | `{ consumer: ConsumerParams \| null }` | Subscribes to the **other** participant's audio producer on the `recv` transport. Returns `{ consumer: null }` if the peer is not producing yet. Consumers start **paused** — call `resume_consumer` right after creating the local consumer. |
+| `resume_consumer` | Caller, Agent | `{ consumerId: string }` | `{}` | Unpauses the SFU consumer so audio RTP starts flowing. |
+| `media_connected` | Caller, Agent | `{ candidateType: "DIRECT" \| "RELAY" }` | `{}` | Reports active ICE candidate type detected from `getStats()`. Cancels any media grace timer, records `MEDIA_CONNECTED` / `MEDIA_RECONNECTED`, and broadcasts `peer_connection`. |
+| `media_disconnected` | Caller, Agent | `{}` (or omitted) | `{}` | Reports ICE/DTLS drop while signaling stays alive. Starts the 45 s media grace timer, records `MEDIA_DISCONNECTED`, and broadcasts `peer_connection`. |
+| `consent` | **Caller only** | `{ callUuid: string, decision: "GIVEN" \| "DECLINED", textVersion: string, nonce: string, deviceInfo?: string \| null }` | `{ decision: "GIVEN" \| "DECLINED" }` | Submits "Tombol 1" recording consent. `callUuid` must match the token's call. On commit, the server broadcasts `consent_recorded` to the call room. `AGENT` gets `FORBIDDEN`. |
+
+`ConsumerParams` shape when non-null:
+
+```ts
+type ConsumerParams = {
+  id: string;
+  producerId: string;
+  kind: "audio";
+  rtpParameters: RtpParameters;
+};
+```
+
+---
+
+## 4. Server → Client Events
+
+### A. Call Socket Events
+
+#### `call_state`
+Emitted on join and on every persisted call state change (`CALL_CHANGED`). **Payloads are strictly filtered by role:**
+
+- **For `CALLER` (caller-safe only — never exposes `agentId`, `agentNotes`, `verifiedBy`, `deviceId`, or internal counts):**
+  ```json
+  {
+    "uuid": "01JEXAMPLECALLUUID00000001",
+    "status": "ONGOING",
+    "callReason": "BLOCK_CARD",
+    "verificationStatus": "LOGGED_IN",
+    "queuedAt": "2026-12-07T05:00:00.000Z",
+    "answeredAt": "2026-12-07T05:00:12.000Z",
+    "endedAt": null
+  }
+  ```
+- **For `AGENT` (full staff call view, same shape as `GET /api/calls/:uuid`):**
+  ```json
+  {
+    "uuid": "01JEXAMPLECALLUUID00000001",
+    "callerType": "AUTHENTICATED",
+    "customerId": 42,
+    "deviceId": "ios-device-abc",
+    "guestName": null,
+    "guestPhone": null,
+    "callReason": "BLOCK_CARD",
+    "verificationStatus": "LOGGED_IN",
+    "failedVerifications": 0,
+    "verifiedBy": null,
+    "verifiedAt": null,
+    "agentId": 10,
+    "status": "ONGOING",
+    "queuedAt": "2026-12-07T05:00:00.000Z",
+    "answeredAt": "2026-12-07T05:00:12.000Z",
+    "endedAt": null,
+    "durationSec": null,
+    "endedBy": null,
+    "agentNotes": null,
+    "candidateType": "DIRECT"
+  }
+  ```
+
+#### `queue_position` *(CALLER only)*
+Emitted on join while `QUEUED` and whenever the caller's 1-based queue position changes:
+```json
+{ "position": 2 }
+```
+
+#### `consent_prompt` *(CALLER only)*
+Emitted when the call is `ANSWERED` (and on rejoin while `ONGOING` and undecided):
+```json
+{
+  "textVersion": "v1.0",
+  "textBody": "Tekan 1 / Setuju untuk mengizinkan perekaman panggilan demi keamanan & kualitas layanan BNI",
+  "textHash": "3f9a...64-hex-sha256...",
+  "nonce": "a1B2c3D4e5F6g7H8.mac-signature-here"
+}
+```
+
+#### `consent_recorded` *(CALLER & AGENT)*
+Emitted to the call room once recording consent is committed (and to a rejoining `CALLER` if already decided):
+```json
+{ "decision": "GIVEN" }
+```
+(`"GIVEN"` or `"DECLINED"`.)
+
+#### `producer_ready` *(Other side only)*
+Emitted to the peer when the opposite side succeeds on `produce`:
+```json
+{ "role": "CALLER" }
+```
+When received, call `consume` on your `recv` transport (replacing any stale consumer if the peer reconnected and re-produced).
+
+#### `peer_connection` *(CALLER & AGENT)*
+Emitted whenever a side's signaling or media state changes (and on join for the other side if tracked):
+```json
+{
+  "role": "CALLER",
+  "signaling": "CONNECTED",
+  "media": "CONNECTED"
+}
+```
+- `signaling`: `"CONNECTED" | "DISCONNECTED"`
+- `media`: `"UNKNOWN" | "CONNECTED" | "DISCONNECTED"`
+
+#### `card_blocked` *(CALLER & AGENT)*
+Live in-call action card pushed after Core Banking confirms a debit card block:
+```json
+{
+  "maskedNumber": "5264 **** **** 1234",
+  "blockRef": "BLK-20261207-0001",
+  "blockedAt": "2026-12-07T05:02:15.000Z"
+}
+```
+
+#### `ticket_created` *(CALLER & AGENT)*
+Live in-call / wrap-up receipt pushed when a follow-up Mini-Ticket is created for this call:
+```json
+{
+  "ticketNumber": "TKT-20261207-0042",
+  "subject": "Penggantian Kartu Debit"
+}
+```
+
+#### `server_shutdown` *(All sockets)*
+Emitted right before a planned backend restart so clients can display *"Menyambung ulang..."* and immediately enter reconnect backoff:
+```json
+{ "reason": "shutdown" }
+```
+
+---
+
+### B. Agent Socket Events
+
+#### `agent_state`
+Emitted on connect and on every availability transition (`OFFLINE`, `AVAILABLE`, `BUSY`, `WRAP_UP`, `AWAY`):
+```json
+{
+  "availability": "AVAILABLE",
+  "statusChangedAt": "2026-12-07T05:00:00.000Z"
+}
+```
+
+#### `incoming_call`
+Emitted when a call starts `RINGING` for this agent (and immediately on connect if a call is already ringing for them):
+```json
+{
+  "call": { "...": "full staff CallResponse" },
+  "context": {
+    "txRef": "TRX-99812",
+    "txType": "QRIS",
+    "txStatus": "PENDING",
+    "cardLast4": "1234"
+  },
+  "priority": true,
+  "customer": {
+    "cif": "1002003001",
+    "fullName": "Budi Santoso",
+    "phone": "08123456789"
+  },
+  "ringExpiresAt": "2026-12-07T05:00:30.000Z"
+}
+```
+- `customer` is `null` for an unverified `GUEST` call (show `call.guestName` / `call.guestPhone` with the unverified warning banner).
+- `priority` is `true` for `BLOCK_CARD` and `FRAUD_REPORT`.
+
+#### `call_state`
+Emitted to the agent socket for every state change of their ringing/assigned call — including `CANCELLED`, `REJECTED`, and `RING_TIMEOUT` (even after `agentId` is cleared to `null`) so the incoming-call ring modal closes immediately.
+
+#### `server_shutdown`
+Same `{ "reason": "shutdown" }` payload as call sockets.
+
+---
+
+## 5. Step-by-Step `mediasoup-client` Call Flow
+
+Both sides follow the exact same mediasoup negotiation once `status === "ONGOING"`:
+
+- **Caller (Mobile / React Native):**
+  1. Call `POST /api/calls` → receive `{ uuid, status: "QUEUED", session }`.
+  2. Connect Call Socket with `session.callToken` and render waiting room using `queue_position`.
+  3. Wait for `call_state` with `status === "ONGOING"`, then run `startMedia(...)` below.
+- **Agent (Web Browser):**
+  1. Keep an Agent Socket open with the staff JWT; wait for `incoming_call`.
+  2. Agent clicks **Answer** → `POST /api/calls/:uuid/answer` → receive `{ ...call, status: "ONGOING", session }`.
+  3. Connect a Call Socket with `session.callToken` and immediately run `startMedia(...)` below.
+
+### Complete `startMedia` Flow (Browser & React Native)
+
+```ts
+import { Device, type types as msTypes } from "mediasoup-client";
+import type { Socket } from "socket.io-client";
+
+async function startMedia(
+  socket: Socket,
+  iceServers: RTCIceServer[],
+  localAudioTrack: MediaStreamTrack,
+  onRemoteStream: (stream: MediaStream) => void,
+  forceRelay = false,
+) {
+  // 1. Load mediasoup Device with the SFU router's RTP capabilities
+  const { rtpCapabilities } = await emitAck<{ rtpCapabilities: msTypes.RtpCapabilities }>(
+    socket,
+    "get_rtp_capabilities",
+  );
+  const device = new Device();
+  await device.load({ routerRtpCapabilities: rtpCapabilities });
+
+  const iceTransportPolicy: RTCIceTransportPolicy = forceRelay ? "relay" : "all";
+
+  // 2. Create SEND transport
+  const sendParams = await emitAck<msTypes.TransportOptions>(socket, "create_transport", {
+    direction: "send",
+  });
+  const sendTransport = device.createSendTransport({
+    ...sendParams,
+    iceServers,
+    iceTransportPolicy,
+  });
+
+  sendTransport.on("connect", ({ dtlsParameters }, callback, errback) => {
+    emitAck(socket, "connect_transport", { transportId: sendTransport.id, dtlsParameters })
+      .then(() => callback())
+      .catch(errback);
+  });
+
+  sendTransport.on("produce", ({ rtpParameters }, callback, errback) => {
+    emitAck<{ producerId: string }>(socket, "produce", {
+      transportId: sendTransport.id,
+      rtpParameters,
+    })
+      .then(({ producerId }) => callback({ id: producerId }))
+      .catch(errback);
+  });
+
+  // 3. Create RECV transport
+  const recvParams = await emitAck<msTypes.TransportOptions>(socket, "create_transport", {
+    direction: "recv",
+  });
+  const recvTransport = device.createRecvTransport({
+    ...recvParams,
+    iceServers,
+    iceTransportPolicy,
+  });
+
+  recvTransport.on("connect", ({ dtlsParameters }, callback, errback) => {
+    emitAck(socket, "connect_transport", { transportId: recvTransport.id, dtlsParameters })
+      .then(() => callback())
+      .catch(errback);
+  });
+
+  // 4. Consume helper (called immediately AND whenever peer emits `producer_ready`)
+  let activeConsumer: msTypes.Consumer | null = null;
+
+  async function tryConsume() {
+    const { consumer: params } = await emitAck<{
+      consumer: {
+        id: string;
+        producerId: string;
+        kind: "audio";
+        rtpParameters: msTypes.RtpParameters;
+      } | null;
+    }>(socket, "consume", {
+      transportId: recvTransport.id,
+      rtpCapabilities: device.rtpCapabilities,
+    });
+    if (!params) return; // Other side is not producing yet; wait for `producer_ready`
+
+    activeConsumer?.close();
+    activeConsumer = await recvTransport.consume(params);
+    onRemoteStream(new MediaStream([activeConsumer.track]));
+
+    // Consumers start paused on the SFU: resume now that the local track is attached
+    await emitAck(socket, "resume_consumer", { consumerId: activeConsumer.id });
+  }
+
+  socket.on("producer_ready", () => {
+    void tryConsume();
+  });
+
+  // 5. Monitor connection state & report DIRECT vs RELAY to backend
+  sendTransport.on("connectionstatechange", async (state) => {
+    if (state === "connected") {
+      const candidateType = await detectCandidateType(sendTransport);
+      await emitAck(socket, "media_connected", { candidateType });
+    } else if (state === "disconnected" || state === "failed") {
+      await emitAck(socket, "media_disconnected");
+    }
+  });
+
+  // 6. Publish local microphone audio (Opus with FEC) & check if peer is already producing
+  const producer = await sendTransport.produce({
+    track: localAudioTrack,
+    codecOptions: { opusDtx: true },
+  });
+  await tryConsume();
+
+  return { device, sendTransport, recvTransport, producer, getConsumer: () => activeConsumer };
+}
+
+/** Inspects WebRTC stats to classify the active route as DIRECT (host/srflx/prflx) or RELAY (coturn). */
+async function detectCandidateType(transport: msTypes.Transport): Promise<"DIRECT" | "RELAY"> {
+  const stats = await transport.getStats();
+  const candidates = new Map<string, { candidateType?: string }>();
+  let nominatedPair: { localCandidateId?: string; remoteCandidateId?: string } | null = null;
+
+  stats.forEach((report) => {
+    if (report.type === "local-candidate" || report.type === "remote-candidate") {
+      candidates.set(report.id, report);
+    } else if (report.type === "candidate-pair" && report.state === "succeeded" && report.nominated) {
+      nominatedPair = report;
+    }
+  });
+
+  if (!nominatedPair) return "DIRECT";
+  const local = nominatedPair.localCandidateId ? candidates.get(nominatedPair.localCandidateId) : undefined;
+  const remote = nominatedPair.remoteCandidateId ? candidates.get(nominatedPair.remoteCandidateId) : undefined;
+  // Behind symmetric NAT a TURN-relayed candidate may appear as `prflx` while keeping `relayProtocol` set.
+  const isRelay = local?.candidateType === "relay" || Boolean(local?.relayProtocol) || remote?.candidateType === "relay";
+  return isRelay ? "RELAY" : "DIRECT";
+}
+```
+
+> **React Native note:** Call `registerGlobals()` from `react-native-webrtc` before constructing `new Device()`, and use an iOS CallKit / Android foreground audio service so OS backgrounding does not suspend WebRTC RTP.
+
+---
+
+## 6. Reconnect Matrix & Recovery (PRD §4.4.C)
+
+Signaling (Socket.IO) and Media (WebRTC RTP to SFU) are tracked independently. The server enforces a **45-second grace period** (`session.reconnect.graceSec`) once a side has joined a call socket. Recommended client retry delays are **`[2000, 5000, 10000]` ms** (`session.reconnect.retryDelaysMs`).
+
+| Case | Scenario | Client Action | Server Action |
+| --- | --- | --- | --- |
+| **1** | **Socket drops, audio stays up** | Keep WebRTC transports untouched so voice continues uninterrupted. Reconnect Socket.IO with backoff (`2s`, `5s`, `10s`). If `callToken` is near/past `expiresAt`, call `POST /api/calls/:uuid/session` first. | Logs `SIGNALING_DISCONNECTED`, arms 45 s timer, notifies peer via `peer_connection`. If socket returns in time, logs `SIGNALING_RECONNECTED` and resyncs `call_state` + consent. If timer expires while the SFU still sees audio flowing, grants another 45 s grace period. |
+| **2** | **Audio drops, socket stays up** | Show *"Menyambung ulang audio..."*. Emit `media_disconnected`. Attempt `restart_ice` on affected transport(s): `const { iceParameters } = await emitAck(socket, "restart_ice", { transportId }); await transport.restartIce({ iceParameters });`. If direct ICE fails again (e.g., restrictive Wi-Fi/CGNAT), recreate transports with `iceTransportPolicy: "relay"` (forcing `coturn`). Once connected, emit `media_connected { candidateType }`. | Logs `MEDIA_DISCONNECTED`, arms 45 s timer, notifies peer via `peer_connection`. On `media_connected`, logs `MEDIA_RECONNECTED` with updated `DIRECT`/`RELAY` candidate type and cancels timer. |
+| **3** | **Both socket & audio drop** (e.g., Wi-Fi ↔ 4G handover) | **Step 1:** Reconnect Socket.IO first (refreshing session via `POST /api/calls/:uuid/session` if needed). **Step 2:** Re-run `restart_ice` (or recreate `send`/`recv` transports if the transport cannot recover; recreating automatically replaces the old SFU transport and triggers `producer_ready` for the peer). | Holds the call open for 45 s. If grace expires while media is down (or SFU reports peer disconnected), transitions call to `FAILED` (`ended_by = "SYSTEM"`), closes the SFU room, and releases the agent. |
+| **4** | **Dropped while `QUEUED`/`RINGING`** | Reconnect Socket.IO (or rejoin via `POST /api/calls/:uuid/session` when `POST /api/calls` returns `409` with `details.activeCallUuid`). | No disconnect is recorded while waiting. If the call transitions to `ONGOING` while that side is still disconnected, the 45 s grace timer starts immediately upon `ANSWERED`. |
+
+### Handling SFU Restart (`NOT_FOUND` on Media Event)
+If a media event (`create_transport`, `connect_transport`, `restart_ice`, `produce`, `consume`, `resume_consumer`) returns `error.code === "NOT_FOUND"` while `call_state.status === "ONGOING"`, the SFU room was restarted. Close local transports and re-run `startMedia(...)` starting from `get_rtp_capabilities` (which opens a fresh SFU room).
+
+### Token & TURN Credential Renewal
+- If a call approaches `session.expiresAt` or `session.iceExpiresAt` (default 1 hour), call `POST /api/calls/:uuid/session` to get fresh `callToken` and `iceServers` before reconnecting or restarting ICE.
+
+---
+
+## 7. Recording Consent Flow ("Tombol 1" — PRD §4.4.B)
+
+1. When an agent answers (`ANSWERED`), the server emits `consent_prompt` to the **`CALLER`** socket only:
+   `{ textVersion, textBody, textHash, nonce }`.
+2. Mobile UI displays `textBody` with **"Setuju (Tombol 1)"** and **"Tolak"** buttons.
+3. Customer taps a choice; app emits:
+   ```ts
+   await emitAck<{ decision: "GIVEN" | "DECLINED" }>(socket, "consent", {
+     callUuid,
+     decision: "GIVEN", // or "DECLINED"
+     textVersion: prompt.textVersion,
+     nonce: prompt.nonce,
+     deviceInfo: "wondr-ios/3.4.0", // optional, max 200 chars
+   });
+   ```
+4. The server validates the stateless HMAC `nonce`, persists `RECORDING_CONSENT` + `CALL_EVENT` (`RECORDING_CONSENT_GIVEN` or `RECORDING_CONSENT_DECLINED`) in one transaction, replies `{ ok: true, data: { decision } }`, and broadcasts `consent_recorded { decision }` to **both** Caller and Agent.
+5. **Important guarantees:**
+   - Submitting a second decision returns `409 CONFLICT`.
+   - **`DECLINED` never ends the call** — the voice conversation continues normally unrecorded.
+   - If the caller reconnects mid-call before answering, the server pushes a fresh `consent_prompt`; if already answered, it pushes `consent_recorded`.
+
+---
+
+## 8. Error Codes & Rate Limits
+
+### Rate Limits
+
+| Scope | Default Limit | Behaviour When Exceeded |
+| --- | --- | --- |
+| **Handshake (per client IP)** | `300` connections / `15 min` (`RATE_LIMIT_SIGNALING_HANDSHAKE_PER_IP`, respects `TRUST_PROXY_HOPS`) | Rejected in `io.use` with `connect_error.data = { code: "RATE_LIMITED", retryAfterSec }` |
+| **Events (per connected call socket)** | `120` events / `60 s` | Ack receives `{ ok: false, error: { code: "RATE_LIMITED", message: "Too many events, slow down" } }` |
+
+### Error Code Reference
+
+| Code | Where | Meaning |
+| --- | --- | --- |
+| `UNAUTHORIZED` | Handshake | Missing, malformed, expired, or wrong-kind token (e.g., guest token, token in query string, or deactivated staff). |
+| `FORBIDDEN` | Handshake / `consent` | Non-`AGENT` staff token on agent socket; `AGENT` attempting `consent`; mismatched `callUuid` in `consent`. |
+| `NOT_FOUND` | Handshake / Media events | Unknown call, call not owned by this caller/agent, or unknown SFU room/transport/consumer (restart from `get_rtp_capabilities` if `ONGOING`). |
+| `CONFLICT` | Handshake / Media / `consent` | Call is not `ONGOING`, call finished past the 60 s linger window, duplicate consent submission, or incompatible `rtpCapabilities`. |
+| `VALIDATION_ERROR` | Any call event | Payload failed zod schema validation (missing required field, wrong enum value, etc.). |
+| `BAD_REQUEST` | Media / `consent` | Invalid consent nonce or unknown `textVersion`, or malformed WebRTC parameters rejected by the SFU. |
+| `RATE_LIMITED` | Handshake / Any call event | Connection or per-socket event quota exceeded; back off before retrying. |
+| `SERVICE_UNAVAILABLE` | Media events | SFU control API is unreachable or timed out. |
+| `INTERNAL_ERROR` | Handshake / Any call event | Unexpected server error (details are logged server-side and never exposed to clients). |

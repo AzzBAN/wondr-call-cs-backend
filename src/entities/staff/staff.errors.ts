@@ -18,6 +18,6 @@ export class InvalidStaffState extends DomainError {
 export class NotAnAgent extends DomainError {
   readonly code = "NOT_AN_AGENT";
   constructor() {
-    super(`Only AGENT has availability`);
+    super("Only an AGENT has availability");
   }
 }

@@ -1,9 +1,19 @@
 // Plugs the real use cases into the controllers. Routes import from here.
-import { callUseCases, customerUseCases, staffUseCases } from "../use-cases";
+import { authUseCases, callUseCases, customerUseCases, dashboardUseCases, realtimeUseCases, staffUseCases, ticketUseCases } from "../use-cases";
+import { makeAuthController } from "./auth.controller";
 import { makeCallController } from "./call.controller";
 import { makeCustomerController } from "./customer.controller";
+import { makeDashboardController } from "./dashboard.controller";
+import { makeMeController } from "./me.controller";
+import { makeRealtimeController } from "./realtime.controller";
 import { makeStaffController } from "./staff.controller";
+import { makeTicketController } from "./ticket.controller";
 
-export const callController = makeCallController(callUseCases);
+export const authController = makeAuthController({ authUseCases, staffUseCases });
+export const callController = makeCallController(callUseCases, realtimeUseCases);
+export const realtimeController = makeRealtimeController(realtimeUseCases);
 export const customerController = makeCustomerController(customerUseCases);
+export const meController = makeMeController(customerUseCases);
 export const staffController = makeStaffController(staffUseCases);
+export const ticketController = makeTicketController(ticketUseCases);
+export const dashboardController = makeDashboardController(dashboardUseCases);

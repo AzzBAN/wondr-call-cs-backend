@@ -1,40 +1,59 @@
-import { Router, type RequestHandler } from "express";
+import { Router } from "express";
 import type { CallController } from "../controllers/call.controller";
+import type { RealtimeController } from "../controllers/realtime.controller";
+import type { TicketController } from "../controllers/ticket.controller";
+import type { Policies } from "../policies/policies";
 import { makeCallback } from "./make-callback";
+import { noStore } from "./realtime.routes";
 
 type Deps = {
   controller: CallController;
-  /** Sets req.caller (wondr or guest token) or answers 401. */
-  requireCaller: RequestHandler;
-  /** Sets req.staffId (staff login) or answers 401. */
-  requireStaff: RequestHandler;
+  /** The call's realtime session (token for signaling + TURN credentials). */
+  realtimeController: Pick<RealtimeController, "createCallSession">;
+  /** PRD §4.3: caller "Minta Dihubungi Kembali". */
+  ticketController?: Pick<TicketController, "requestCallback">;
+  policies: Pick<Policies, "requireCaller" | "requireStaff" | "requireCallParticipant">;
 };
 
 /**
- * Call endpoints. Mounted at /api/calls.
- * Caller routes (wondr app) and staff routes (dashboard) share the prefix; each route names its policy.
+ * Call endpoints. Mounted at /api/calls (PRD §3.2).
+ * Caller routes (wondr app), agent routes and supervisor routes share the prefix; each route names its policy.
  */
-export function makeCallRoutes({ controller, requireCaller, requireStaff }: Deps): Router {
+export function makeCallRoutes({ controller, realtimeController, ticketController, policies }: Deps): Router {
+  const { requireCaller, requireStaff, requireCallParticipant } = policies;
   const router = Router();
 
-  // ---- caller (wondr app)
-  router.post("/", requireCaller, makeCallback(controller.startCall)); // { callReason }
+  // ---- caller (wondr, guest or call token). Ownership of the call is checked by the use case.
+  router.post("/", noStore, requireCaller, makeCallback(controller.startCall)); // { callReason, context? } → call + session
   router.get("/:uuid/queue-position", requireCaller, makeCallback(controller.getQueuePosition));
   router.post("/:uuid/cancel", requireCaller, makeCallback(controller.cancelCall));
   router.post("/:uuid/hang-up", requireCaller, makeCallback(controller.hangUpCall));
+  if (ticketController) {
+    router.post("/:uuid/callback", requireCaller, makeCallback(ticketController.requestCallback)); // { phone? }
+  }
 
-  // ---- staff (dashboard)
-  router.get("/", requireStaff, makeCallback(controller.listCalls)); // ?q=&status=QUEUED&page=1&pageSize=20
-  router.get("/:uuid", requireStaff, makeCallback(controller.getCall));
-  router.get("/:uuid/events", requireStaff, makeCallback(controller.listCallEvents));
-  router.post("/:uuid/answer", requireStaff, makeCallback(controller.answerCall));
-  router.post("/:uuid/reject", requireStaff, makeCallback(controller.rejectCall));
-  router.post("/:uuid/end", requireStaff, makeCallback(controller.endCall)); // { notes? }
-  router.put("/:uuid/notes", requireStaff, makeCallback(controller.updateCallNotes)); // { notes }
-  router.post("/:uuid/verify", requireStaff, makeCallback(controller.verifyCaller)); // { phone, birthDate, motherMaidenName }
-  router.get("/:uuid/cards", requireStaff, makeCallback(controller.listCallerCards));
-  router.post("/:uuid/cards/:cardId/block", requireStaff, makeCallback(controller.blockCard)); // { reason }
-  router.post("/:uuid/fraud-report", requireStaff, makeCallback(controller.reportFraud)); // { summary }
+  // ---- caller or the call's agent: a fresh session to rejoin or renew the token
+  router.post("/:uuid/session", noStore, requireCallParticipant, makeCallback(realtimeController.createCallSession));
+
+  // ---- staff reads
+  const readers = requireStaff("AGENT", "SUPERVISOR", "ADMIN");
+  router.get("/", readers, makeCallback(controller.listCalls)); // ?q=&status=QUEUED&page=1&pageSize=20
+  router.get("/:uuid", readers, makeCallback(controller.getCall));
+  router.get("/:uuid/events", readers, makeCallback(controller.listCallEvents));
+
+  // ---- agent
+  const agent = requireStaff("AGENT");
+  router.post("/:uuid/answer", noStore, agent, makeCallback(controller.answerCall)); // → call + session
+  router.post("/:uuid/reject", agent, makeCallback(controller.rejectCall));
+  router.post("/:uuid/end", agent, makeCallback(controller.endCall)); // { notes? }
+  router.put("/:uuid/notes", agent, makeCallback(controller.updateCallNotes)); // { notes }
+  router.post("/:uuid/verify", agent, makeCallback(controller.verifyCaller)); // { phone, birthDate, motherMaidenName }
+  router.get("/:uuid/cards", agent, makeCallback(controller.listCallerCards));
+  router.post("/:uuid/cards/:cardId/block", agent, makeCallback(controller.blockCard)); // { reason }
+  router.post("/:uuid/fraud-report", agent, makeCallback(controller.reportFraud)); // { summary }
+
+  // ---- supervisor
+  router.post("/:uuid/cancel-queued", requireStaff("SUPERVISOR"), makeCallback(controller.cancelCallAsSupervisor));
 
   return router;
 }

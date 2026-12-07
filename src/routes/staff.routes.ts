@@ -1,27 +1,32 @@
-import { Router, type RequestHandler } from "express";
+import { Router } from "express";
+import type { CallController } from "../controllers/call.controller";
 import type { StaffController } from "../controllers/staff.controller";
+import type { Policies } from "../policies/policies";
 import { makeCallback } from "./make-callback";
 
 type Deps = {
   controller: StaffController;
-  /** Must allow only logged-in staff allowed to manage staff accounts (ADMIN once staff auth exists). */
-  guard: RequestHandler;
-  /** Must allow any logged-in staff member (defaults to `guard` while devStaffAuth is in place). */
-  requireStaff?: RequestHandler;
+  /** `forceAgentOffline` is a call use case (it can end the agent's call), but its route lives under /api/staff. */
+  callController: Pick<CallController, "forceAgentOffline">;
+  policies: Pick<Policies, "requireStaff">;
 };
 
 /** Staff account endpoints. Mounted at /api/staff. */
-export function makeStaffRoutes({ controller, guard, requireStaff = guard }: Deps): Router {
+export function makeStaffRoutes({ controller, callController, policies }: Deps): Router {
   const router = Router();
+  const { requireStaff } = policies;
+  const admin = requireStaff("ADMIN");
 
   // Registered before /:id so "me" is never coerced as a numeric staff id.
-  router.put("/me/availability", requireStaff, makeCallback(controller.setMyAvailability));
+  router.put("/me/availability", requireStaff("AGENT"), makeCallback(controller.setMyAvailability));
 
-  router.post("/", guard, makeCallback(controller.createStaff)); // { fullName, email, password, role, employeeCode? }
-  router.get("/", guard, makeCallback(controller.listStaff)); // ?q=&role=AGENT&page=1&pageSize=20
-  router.get("/:id", guard, makeCallback(controller.getStaff));
-  router.patch("/:id", guard, makeCallback(controller.updateStaff));
-  router.delete("/:id", guard, makeCallback(controller.deactivateStaff));
+  router.post("/:id/force-offline", requireStaff("SUPERVISOR", "ADMIN"), makeCallback(callController.forceAgentOffline)); // { endActiveCall? }
+
+  router.get("/", requireStaff("SUPERVISOR", "ADMIN"), makeCallback(controller.listStaff)); // ?q=&role=AGENT&page=1&pageSize=20
+  router.get("/:id", requireStaff("SUPERVISOR", "ADMIN"), makeCallback(controller.getStaff));
+  router.post("/", admin, makeCallback(controller.createStaff)); // { fullName, email, password, role, employeeCode? }
+  router.patch("/:id", admin, makeCallback(controller.updateStaff));
+  router.delete("/:id", admin, makeCallback(controller.deactivateStaff));
 
   return router;
 }

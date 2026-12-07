@@ -1,0 +1,994 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>wondr Care · Mobile Client Mockup</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .config-bar {
+      width: 100%;
+      max-width: 720px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .config-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .config-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1.1fr;
+      gap: 8px;
+    }
+    @media (max-width: 680px) {
+      .config-grid { grid-template-columns: 1fr; }
+    }
+    .config-bar input,
+    .config-bar select {
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+
+    /* Mobile status bar & phone enhancements */
+    .phone-frame {
+      display: flex;
+      flex-direction: column;
+      min-height: 700px;
+    }
+    .phone-statusbar {
+      background: #005751;
+      color: rgba(255, 255, 255, 0.88);
+      padding: 6px 18px 2px;
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      letter-spacing: 0.02em;
+    }
+    .phone-header {
+      padding: 12px 16px 14px;
+      gap: 10px;
+    }
+    .phone-brand-title {
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .phone-brand-sub {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.82);
+    }
+    .identity-pill {
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #fff;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      max-width: 195px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: right;
+    }
+    .identity-pill small {
+      display: block;
+      font-size: 10px;
+      font-weight: 500;
+      opacity: 0.85;
+    }
+
+    /* Segmented Auth Switcher */
+    .auth-switcher {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 10px 14px;
+      background: #0d1424;
+      border-bottom: 1px solid var(--border);
+    }
+    .auth-switch-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 9px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: 120ms ease;
+    }
+    .auth-switch-btn:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .auth-switch-btn.active {
+      background: rgba(0, 168, 150, 0.16);
+      color: #5eead4;
+      border-color: var(--bni-teal);
+    }
+
+    /* Active call return bar */
+    .active-call-banner {
+      background: linear-gradient(90deg, rgba(34, 197, 94, 0.22), rgba(0, 168, 150, 0.22));
+      border-bottom: 1px solid rgba(34, 197, 94, 0.45);
+      color: #bbf7d0;
+      padding: 8px 14px;
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+    .active-call-banner:hover {
+      background: linear-gradient(90deg, rgba(34, 197, 94, 0.3), rgba(0, 168, 150, 0.3));
+    }
+
+    .phone-body {
+      flex: 1;
+      overflow-y: auto;
+      max-height: 680px;
+    }
+
+    /* Mobile cards & chips */
+    .security-card {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(249, 115, 22, 0.08));
+      border: 1px solid rgba(245, 158, 11, 0.38);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      font-size: 12px;
+      color: #fde68a;
+    }
+    .security-card strong { color: #fef3c7; display: block; margin-bottom: 2px; }
+
+    .mobile-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .mobile-card-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .preset-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip-btn {
+      background: var(--bg);
+      color: #cbd5e1;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 120ms ease;
+    }
+    .chip-btn:hover {
+      border-color: var(--bni-teal);
+      color: #5eead4;
+    }
+    .chip-btn.active {
+      background: rgba(0, 168, 150, 0.18);
+      border-color: var(--bni-teal);
+      color: #5eead4;
+    }
+
+    /* Waiting room & active call heroes */
+    .call-hero {
+      background: radial-gradient(circle at top, rgba(0, 168, 150, 0.18), var(--surface-2) 70%);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px 14px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .pulse-ring {
+      width: 62px;
+      height: 62px;
+      border-radius: 50%;
+      background: rgba(0, 168, 150, 0.2);
+      border: 2px solid var(--bni-teal);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+      animation: ringPulse 1.8s infinite;
+    }
+    @keyframes ringPulse {
+      0% { box-shadow: 0 0 0 0 rgba(0, 168, 150, 0.55); }
+      70% { box-shadow: 0 0 0 16px rgba(0, 168, 150, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(0, 168, 150, 0); }
+    }
+    .queue-box {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .queue-number {
+      font-size: 22px;
+      font-weight: 800;
+      color: #5eead4;
+      margin: 2px 0;
+    }
+
+    .call-timer {
+      font-family: var(--mono);
+      font-size: 34px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #fff;
+      line-height: 1.1;
+    }
+
+    .rec-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--surface-3);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .rec-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .rec-pill.recording {
+      background: rgba(239, 68, 68, 0.2);
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.55);
+    }
+    .rec-pill.recording .rec-dot {
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+      animation: pulse 1.1s infinite;
+    }
+
+    .consent-card {
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.16), rgba(0, 168, 150, 0.12));
+      border: 1px solid rgba(59, 130, 246, 0.5);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .consent-body {
+      background: rgba(11, 17, 32, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      color: #e2e8f0;
+      line-height: 1.5;
+    }
+
+    .action-card-block {
+      background: linear-gradient(135deg, rgba(34, 197, 94, 0.14), rgba(249, 115, 22, 0.14));
+      border: 1px solid rgba(249, 115, 22, 0.5);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .action-card-ticket {
+      background: linear-gradient(135deg, rgba(0, 168, 150, 0.18), rgba(59, 130, 246, 0.1));
+      border: 1px solid rgba(0, 168, 150, 0.5);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .call-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .call-controls .btn-hangup-full {
+      grid-column: 1 / -1;
+      padding: 11px 14px;
+      font-size: 13.5px;
+    }
+
+    .stat-mini-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      width: 100%;
+    }
+    .stat-mini {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      text-align: left;
+    }
+    .stat-mini .label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; }
+    .stat-mini .val { font-size: 13px; font-weight: 700; margin-top: 2px; }
+
+    /* Ticket & History lists */
+    .list-item-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      cursor: pointer;
+      transition: 120ms ease;
+    }
+    .list-item-card:hover {
+      border-color: var(--bni-teal);
+      background: #233147;
+    }
+    .list-item-static {
+      cursor: default;
+    }
+    .list-item-static:hover {
+      border-color: var(--border);
+      background: var(--surface-2);
+    }
+
+    .timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .tl-item {
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 12.5px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .tl-item.from-bank {
+      border-left: 3px solid var(--bni-teal);
+    }
+    .tl-item.from-customer {
+      border-left: 3px solid var(--bni-orange);
+      background: rgba(249, 115, 22, 0.08);
+    }
+    .tl-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .nav-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: var(--bni-orange);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 800;
+      margin-left: 4px;
+      vertical-align: middle;
+    }
+
+    /* Collapsible telemetry drawer */
+    .telemetry-drawer {
+      width: 100%;
+      max-width: 720px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .telemetry-drawer summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 11px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 700;
+      background: var(--surface);
+      user-select: none;
+    }
+    .telemetry-drawer summary::-webkit-details-marker { display: none; }
+    .telemetry-inner {
+      padding: 0 14px 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .ctx-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .ctx-grid input {
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .toggle-row input[type="checkbox"] {
+      width: auto;
+      accent-color: var(--bni-teal);
+    }
+
+    details.guest-lookup-collapse summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--muted);
+      padding: 4px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="client-shell">
+    <!-- Connection Settings Bar -->
+    <section class="config-bar" aria-label="Connection Settings">
+      <div class="config-top">
+        <div class="row" style="gap:8px;">
+          <a href="/" class="btn btn-ghost btn-sm">← Portal</a>
+          <span class="badge badge-teal">wondr Mobile Client · Phase 1 &amp; 1.5</span>
+          <span class="small muted">Device: <code id="deviceIdLabel" class="mono">—</code></span>
+          <button id="btnResetDevice" class="btn btn-ghost btn-sm" type="button" title="Generate a new Device ID">↻ New Device</button>
+        </div>
+        <a href="/agent" target="_blank" class="btn btn-secondary btn-sm">🎧 Open Agent View ↗</a>
+      </div>
+      <div class="config-grid">
+        <div class="field">
+          <label for="backendUrl">Backend URL</label>
+          <input id="backendUrl" type="url" value="" placeholder="Same origin (auto-proxied)" />
+        </div>
+        <div class="field">
+          <label for="coreUrl">Core-Sim URL</label>
+          <input id="coreUrl" type="url" value="" placeholder="Same origin (auto-proxied)" />
+        </div>
+        <div class="field">
+          <label for="icePolicy">ICE Policy (WebRTC)</label>
+          <select id="icePolicy">
+            <option value="all">Auto (Direct + TURN)</option>
+            <option value="relay">Relay Only (Force coturn)</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- Phone Frame -->
+    <main class="phone-frame" aria-label="wondr by BNI Mobile App">
+      <div class="phone-statusbar">
+        <span>9:41</span>
+        <span>wondr by BNI · 5G</span>
+      </div>
+
+      <!-- Phone App Header -->
+      <header class="phone-header">
+        <div>
+          <div class="phone-brand-title">
+            <span class="brand-dot"></span>
+            <span>wondr Care</span>
+          </div>
+          <div class="phone-brand-sub">BNI Call Center In-App VoIP</div>
+        </div>
+        <div id="identityPill" class="identity-pill">
+          Guest Mode
+          <small>Pre-Login</small>
+        </div>
+      </header>
+
+      <!-- Quick Auth Mode Switcher -->
+      <div class="auth-switcher" role="tablist" aria-label="Authentication Mode">
+        <button id="btnModeGuest" class="auth-switch-btn active" type="button">👤 Guest (Pre-Login)</button>
+        <button id="btnModeAuth" class="auth-switch-btn" type="button">🔐 Logged-In (Wondr)</button>
+      </div>
+
+      <!-- Floating Active Call Return Banner (shown on other tabs while call is live) -->
+      <div id="activeCallBanner" class="active-call-banner hidden">
+        <span id="activeCallBannerText">📞 Panggilan sedang berlangsung</span>
+        <span>Kembali →</span>
+      </div>
+
+      <!-- Phone Body -->
+      <div class="phone-body">
+        <!-- ==================== TAB 1: HUBUNGI CS ==================== -->
+        <section id="panelCall" class="stack">
+          <!-- 1A. PRE-CALL VIEW -->
+          <div id="viewPrecall" class="stack">
+            <!-- Anti-Fraud Reminder -->
+            <div class="security-card">
+              <div style="font-size:18px;line-height:1;">🛡️</div>
+              <div>
+                <strong>Pengingat Keamanan BNI</strong>
+                Petugas BNI tidak pernah meminta PIN, Password, CVV, atau kode OTP Anda.
+              </div>
+            </div>
+
+            <!-- Single-Active-Call 409 Recovery -->
+            <div id="conflictCard" class="alert-box alert-warn hidden">
+              <div style="font-weight:700;margin-bottom:4px;">⚠️ Panggilan Aktif Terdeteksi (409)</div>
+              <div class="small" style="margin-bottom:8px;">
+                Perangkat atau akun ini masih memiliki panggilan aktif: <code id="conflictCallUuid" class="mono">—</code>
+              </div>
+              <div class="row" style="gap:6px;">
+                <button id="btnRejoinActive" class="btn btn-orange btn-sm" type="button">🔄 Sambung Ulang Panggilan Aktif</button>
+                <button id="btnDismissConflict" class="btn btn-ghost btn-sm" type="button">Tutup</button>
+              </div>
+            </div>
+
+            <!-- Guest Pre-Login Dialer -->
+            <div id="guestCallSection" class="mobile-card">
+              <div class="mobile-card-title">
+                <span>Hubungi CS Tanpa Login</span>
+                <span class="badge badge-amber">Unverified</span>
+              </div>
+              <div class="small muted">
+                Cocok untuk kendala login atau kondisi darurat sebelum masuk ke aplikasi wondr.
+              </div>
+              <div class="field">
+                <label for="guestName">Nama Lengkap</label>
+                <input id="guestName" type="text" value="Budi Santoso" placeholder="Nama Anda" />
+              </div>
+              <div class="field">
+                <label for="guestPhone">Nomor HP</label>
+                <input id="guestPhone" type="tel" value="080000000003" placeholder="08xxxxxxxxxx" />
+              </div>
+              <div class="field">
+                <label for="guestReason">Alasan Panggilan</label>
+                <select id="guestReason">
+                  <option value="BLOCK_CARD">Blokir Kartu (Darurat · Prioritas)</option>
+                  <option value="FRAUD_REPORT">Lapor Penipuan (Darurat · Prioritas)</option>
+                  <option value="LOGIN_ISSUE">Kendala Login wondr</option>
+                  <option value="GENERAL">Pertanyaan Umum</option>
+                </select>
+              </div>
+              <div id="guestPriorityHint" class="alert-box alert-danger small">
+                ⚡ <strong>Jalur Prioritas Darurat:</strong> Panggilan Anda akan diprioritaskan ke antrean terdepan.
+              </div>
+              <button id="btnStartGuestCall" class="btn btn-orange" type="button" style="width:100%;padding:11px;">
+                📞 Hubungi CS (Guest)
+              </button>
+            </div>
+
+            <!-- Logged-In (Wondr Auth) Section -->
+            <div id="authCallSection" class="stack hidden">
+              <!-- Wondr Login Card -->
+              <div id="wondrLoginCard" class="mobile-card">
+                <div class="mobile-card-title">
+                  <span>Masuk Akun wondr by BNI</span>
+                  <span class="badge badge-teal">RS256 JWT</span>
+                </div>
+                <div class="small muted">
+                  Login via Core-Sim agar panggilan otomatis <strong>Pre-Verified</strong> dan bisa melampirkan konteks transaksi.
+                </div>
+                <div class="field">
+                  <label for="loginPhone">Nomor HP Terdaftar</label>
+                  <input id="loginPhone" type="tel" value="080000000003" placeholder="080000000003" />
+                </div>
+                <div class="field">
+                  <label for="loginPassword">Password</label>
+                  <input id="loginPassword" type="password" value="password123" placeholder="password123" />
+                </div>
+                <button id="btnWondrLogin" class="btn" type="button" style="width:100%;padding:10px;">
+                  🔐 Masuk ke wondr
+                </button>
+              </div>
+
+              <!-- Logged-In Dialer (visible once signed in) -->
+              <div id="wondrDialerSection" class="stack hidden">
+                <!-- Account Status Strip -->
+                <div class="mobile-card" style="gap:8px;padding:12px;">
+                  <div class="row" style="justify-content:space-between;align-items:flex-start;">
+                    <div>
+                      <div style="font-weight:700;font-size:13.5px;" id="authCustomerName">—</div>
+                      <div class="small muted">
+                        CIF: <code id="authCustomerCif" class="mono">—</code> · <span id="authCustomerPhone">—</span>
+                      </div>
+                      <div class="small muted" style="font-size:11px;">
+                        Token exp: <span id="authTokenExp" class="mono">—</span>
+                      </div>
+                    </div>
+                    <span class="badge badge-teal">Pre-Verified</span>
+                  </div>
+                  <div class="row" style="gap:6px;">
+                    <button id="btnRefreshToken" class="btn btn-secondary btn-sm" type="button">↻ Refresh Token</button>
+                    <button id="btnWondrLogout" class="btn btn-ghost btn-sm" type="button">Keluar</button>
+                  </div>
+                </div>
+
+                <!-- Call Reason + Contextual Deep-Link -->
+                <div class="mobile-card">
+                  <div class="mobile-card-title">
+                    <span>Mulai Panggilan wondr Care</span>
+                    <span class="badge badge-green">LOGGED_IN</span>
+                  </div>
+                  <div class="field">
+                    <label for="authReason">Alasan Panggilan</label>
+                    <select id="authReason">
+                      <option value="BLOCK_CARD">Blokir Kartu (Darurat · Prioritas)</option>
+                      <option value="FRAUD_REPORT">Lapor Penipuan (Darurat · Prioritas)</option>
+                      <option value="LOGIN_ISSUE">Kendala Login wondr</option>
+                      <option value="GENERAL" selected>Pertanyaan Umum / Transaksi</option>
+                    </select>
+                  </div>
+                  <div id="authPriorityHint" class="alert-box alert-danger small hidden">
+                    ⚡ <strong>Jalur Prioritas Darurat:</strong> Panggilan Anda akan diprioritaskan ke antrean terdepan.
+                  </div>
+
+                  <!-- Contextual Transaction Deep-Link -->
+                  <div style="border-top:1px solid var(--border);padding-top:10px;" class="stack">
+                    <label class="toggle-row">
+                      <input id="ctxEnabled" type="checkbox" checked />
+                      <span>Lampirkan Konteks Transaksi (Deep-Link)</span>
+                    </label>
+                    <div id="ctxFieldsWrap" class="stack" style="gap:8px;">
+                      <div class="preset-chips">
+                        <button type="button" class="chip-btn active" data-preset="qris">QRIS Pending (TRX-99812 · 0003)</button>
+                        <button type="button" class="chip-btn" data-preset="card">Kartu Hilang (0003)</button>
+                        <button type="button" class="chip-btn" data-preset="transfer">Transfer Gagal (TRX-77401)</button>
+                      </div>
+                      <div class="ctx-grid">
+                        <div class="field" style="min-width:0;">
+                          <label for="ctxTxRef">txRef</label>
+                          <input id="ctxTxRef" type="text" value="TRX-99812" placeholder="TRX-99812" maxlength="40" />
+                        </div>
+                        <div class="field" style="min-width:0;">
+                          <label for="ctxTxType">txType</label>
+                          <input id="ctxTxType" type="text" value="QRIS" placeholder="QRIS" maxlength="40" />
+                        </div>
+                        <div class="field" style="min-width:0;">
+                          <label for="ctxTxStatus">txStatus</label>
+                          <input id="ctxTxStatus" type="text" value="PENDING" placeholder="PENDING" maxlength="40" />
+                        </div>
+                        <div class="field" style="min-width:0;">
+                          <label for="ctxCardLast4">cardLast4 (4 digit)</label>
+                          <input id="ctxCardLast4" type="text" value="0003" placeholder="0003" maxlength="4" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button id="btnStartAuthCall" class="btn" type="button" style="width:100%;padding:11px;">
+                    📞 Hubungi wondr Care (Pre-Verified)
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 1B. WAITING ROOM VIEW (QUEUED / RINGING) -->
+          <div id="viewWaiting" class="stack hidden">
+            <div class="call-hero">
+              <div class="pulse-ring">📞</div>
+              <div class="row" style="justify-content:center;gap:6px;">
+                <span id="waitStatusBadge" class="badge badge-amber badge-pulse">QUEUED</span>
+                <span id="waitEmergencyBadge" class="badge badge-red hidden">⚡ Prioritas Darurat</span>
+                <span id="waitVerifBadge" class="badge badge-teal">LOGGED_IN</span>
+              </div>
+              <div style="font-weight:700;font-size:15px;" id="waitHeadline">Menghubungkan ke Agen BNI...</div>
+              <div class="queue-box">
+                <div class="small muted" id="waitQueueSubtitle">Posisi antrean real-time</div>
+                <div class="queue-number" id="waitQueueText">Menghitung antrean...</div>
+                <div style="margin-top:8px;">
+                  <button id="btnRefreshQueue" class="btn btn-secondary btn-sm" type="button">↻ Refresh Posisi Antrean</button>
+                </div>
+              </div>
+              <div class="small muted">
+                Alasan: <strong id="waitReasonLabel" style="color:var(--text);">—</strong> · ID: <code id="waitCallUuid" class="mono">—</code>
+              </div>
+            </div>
+
+            <!-- Optional phone input for callback if guest left phone empty -->
+            <div id="waitCallbackPhoneWrap" class="mobile-card hidden">
+              <div class="field">
+                <label for="waitCallbackPhone">Nomor HP untuk Dihubungi Kembali</label>
+                <input id="waitCallbackPhone" type="tel" placeholder="08xxxxxxxxxx" />
+              </div>
+            </div>
+
+            <div class="stack" style="gap:8px;">
+              <button id="btnWaitCallback" class="btn btn-blue" type="button" style="width:100%;padding:10px;">
+                📲 Minta Dihubungi Kembali (Callback)
+              </button>
+              <button id="btnCancelCall" class="btn btn-danger" type="button" style="width:100%;padding:10px;">
+                ✕ Batalkan Panggilan
+              </button>
+            </div>
+          </div>
+
+          <!-- 1C. ACTIVE IN-CALL VOIP VIEW (ONGOING) -->
+          <div id="viewOngoing" class="stack hidden">
+            <div class="call-hero">
+              <div class="row" style="justify-content:center;gap:6px;">
+                <span id="ongoingVerifPill" class="badge badge-teal">LOGGED_IN</span>
+                <span id="recIndicator" class="rec-pill">
+                  <span class="rec-dot"></span>
+                  <span id="recIndicatorText">Menunggu Persetujuan</span>
+                </span>
+              </div>
+
+              <div class="call-timer" id="callTimer">00:00</div>
+              <div class="small muted">
+                wondr Care · <strong id="ongoingReasonLabel" style="color:var(--text);">—</strong>
+              </div>
+
+              <div class="row" style="justify-content:center;gap:6px;">
+                <span id="webrtcPill" class="badge badge-blue">WebRTC: Connecting...</span>
+                <span id="peerConnPill" class="badge">Agen: Terhubung</span>
+              </div>
+
+              <div id="webrtcStatsLine" class="mono muted" style="font-size:11px;">
+                ↑ 0 pkt · ↓ 0 pkt · 0.0 KB · RTT — ms
+              </div>
+            </div>
+
+            <!-- Button-1 Recording Consent Card (appears on `consent_prompt`) -->
+            <div id="consentCard" class="consent-card hidden">
+              <div class="row" style="justify-content:space-between;">
+                <strong style="font-size:13px;color:#bfdbfe;">🎙️ Persetujuan Rekaman Panggilan</strong>
+                <span id="consentVersionBadge" class="badge badge-blue">v1.0</span>
+              </div>
+              <div id="consentTextBody" class="consent-body">—</div>
+              <div class="stack" style="gap:7px;">
+                <button id="btnConsentGive" class="btn" type="button" style="width:100%;padding:10px;">
+                  1️⃣ Tekan 1 · Setuju Rekam
+                </button>
+                <button id="btnConsentDecline" class="btn btn-secondary btn-sm" type="button" style="width:100%;padding:8px;">
+                  Tolak (Lanjut Tanpa Rekam)
+                </button>
+              </div>
+            </div>
+
+            <!-- Consent Result Pill -->
+            <div id="consentDoneBanner" class="alert-box alert-success small hidden"></div>
+
+            <!-- Real Audio VU Meters -->
+            <div class="mobile-card" style="gap:8px;padding:12px;">
+              <div class="small" style="font-weight:700;display:flex;justify-content:space-between;">
+                <span>🎙️ Mikrofon Anda</span>
+                <span id="localLevelPct" class="mono muted">0%</span>
+              </div>
+              <div class="meter-wrap"><div id="localMeter" class="meter-fill"></div></div>
+
+              <div class="small" style="font-weight:700;display:flex;justify-content:space-between;margin-top:4px;">
+                <span>🎧 Suara Agen BNI</span>
+                <span id="remoteLevelPct" class="mono muted">0%</span>
+              </div>
+              <div class="meter-wrap"><div id="remoteMeter" class="meter-fill"></div></div>
+            </div>
+
+            <!-- In-Call Controls -->
+            <div class="call-controls">
+              <button id="btnMute" class="btn btn-secondary" type="button">🎙️ Mute</button>
+              <button id="btnRestartIce" class="btn btn-secondary" type="button">🔄 Restart ICE</button>
+              <button id="btnHangUp" class="btn btn-danger btn-hangup-full" type="button">📵 Tutup Panggilan</button>
+            </div>
+
+            <!-- Live In-Call Action Cards (`card_blocked` & `ticket_created`) -->
+            <div id="inCallActionCards" class="stack hidden"></div>
+          </div>
+
+          <!-- 1D. POST-CALL SUMMARY CARD -->
+          <div id="viewSummary" class="stack hidden">
+            <div class="call-hero">
+              <div id="summaryIcon" style="font-size:32px;">✅</div>
+              <span id="summaryStatusBadge" class="badge badge-green">ENDED</span>
+              <div style="font-weight:800;font-size:16px;" id="summaryHeadline">Panggilan Selesai</div>
+              <div class="small muted">ID: <code id="summaryCallUuid" class="mono">—</code></div>
+
+              <div class="stat-mini-grid">
+                <div class="stat-mini">
+                  <div class="label">Durasi</div>
+                  <div class="val mono" id="summaryDuration">00:00</div>
+                </div>
+                <div class="stat-mini">
+                  <div class="label">Estimasi Data</div>
+                  <div class="val mono" id="summaryDataUsed">0.0 KB</div>
+                </div>
+                <div class="stat-mini">
+                  <div class="label">Alasan</div>
+                  <div class="val" id="summaryReason">—</div>
+                </div>
+                <div class="stat-mini">
+                  <div class="label">Verifikasi</div>
+                  <div class="val" id="summaryVerif">—</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Callback confirmation card (if created) -->
+            <div id="summaryCallbackCard" class="action-card-ticket hidden"></div>
+
+            <!-- Collected card_blocked & ticket_created receipts -->
+            <div id="summaryActionCards" class="stack hidden"></div>
+
+            <!-- Callback CTA for MISSED / FAILED -->
+            <div id="summaryCallbackCtaWrap" class="stack hidden" style="gap:8px;">
+              <div id="summaryCallbackPhoneWrap" class="mobile-card hidden">
+                <div class="field">
+                  <label for="summaryCallbackPhone">Nomor HP untuk Callback</label>
+                  <input id="summaryCallbackPhone" type="tel" placeholder="08xxxxxxxxxx" />
+                </div>
+              </div>
+              <button id="btnSummaryCallback" class="btn btn-blue" type="button" style="width:100%;padding:10px;">
+                📲 Minta Dihubungi Kembali (Callback)
+              </button>
+            </div>
+
+            <button id="btnCallAgain" class="btn" type="button" style="width:100%;padding:11px;">
+              📞 Hubungi Lagi
+            </button>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 2: TIKET ==================== -->
+        <section id="panelTickets" class="stack hidden">
+          <!-- Authenticated My Tickets -->
+          <div id="myTicketsSection" class="stack hidden">
+            <!-- Ticket List View -->
+            <div id="myTicketsListView" class="stack">
+              <div class="row" style="justify-content:space-between;">
+                <strong style="font-size:14px;">Tiket Saya</strong>
+                <button id="btnRefreshTickets" class="btn btn-secondary btn-sm" type="button">↻ Refresh</button>
+              </div>
+              <div id="myTicketsList" class="stack" style="gap:8px;">
+                <div class="small muted">Memuat tiket...</div>
+              </div>
+            </div>
+
+            <!-- Ticket Detail View -->
+            <div id="myTicketDetailView" class="stack hidden">
+              <div class="row" style="justify-content:space-between;">
+                <button id="btnBackToTickets" class="btn btn-ghost btn-sm" type="button">← Daftar Tiket</button>
+                <button id="btnRefreshTicketDetail" class="btn btn-secondary btn-sm" type="button">↻ Refresh</button>
+              </div>
+              <div id="myTicketDetailBody" class="stack"></div>
+            </div>
+          </div>
+
+          <!-- Guest Ticket Lookup (always visible in Guest Mode, collapsible in Auth Mode) -->
+          <div id="guestLookupPrimary" class="stack">
+            <div class="mobile-card">
+              <div class="mobile-card-title">
+                <span>Lacak Tiket (Guest Lookup)</span>
+                <span class="badge badge-teal">3-Step Tracker</span>
+              </div>
+              <div class="small muted">
+                Masukkan nomor tiket dan nomor HP yang digunakan saat panggilan untuk melihat progres penanganan.
+              </div>
+              <div class="field">
+                <label for="lookupTicketNo">Nomor Tiket</label>
+                <input id="lookupTicketNo" type="text" placeholder="TKT-20261207-0001" />
+              </div>
+              <div class="field">
+                <label for="lookupPhone">Nomor HP</label>
+                <input id="lookupPhone" type="tel" value="080000000003" placeholder="08xxxxxxxxxx" />
+              </div>
+              <button id="btnLookupTicket" class="btn" type="button" style="width:100%;">
+                🔍 Cek Status Tiket
+              </button>
+            </div>
+            <div id="guestLookupResult" class="stack hidden"></div>
+          </div>
+
+          <details id="guestLookupCollapse" class="guest-lookup-collapse hidden">
+            <summary>🔍 Lacak Tiket Guest dengan Nomor Tiket &amp; HP</summary>
+            <div id="guestLookupCollapseSlot" class="stack" style="margin-top:8px;"></div>
+          </details>
+        </section>
+
+        <!-- ==================== TAB 3: RIWAYAT ==================== -->
+        <section id="panelHistory" class="stack hidden">
+          <!-- Authenticated Call History -->
+          <div id="historyAuthSection" class="stack hidden">
+            <div class="row" style="justify-content:space-between;">
+              <strong style="font-size:14px;">Riwayat Panggilan</strong>
+              <button id="btnRefreshHistory" class="btn btn-secondary btn-sm" type="button">↻ Refresh</button>
+            </div>
+            <div id="historyList" class="stack" style="gap:8px;">
+              <div class="small muted">Memuat riwayat panggilan...</div>
+            </div>
+          </div>
+
+          <!-- Guest Prompt -->
+          <div id="historyGuestPrompt" class="mobile-card" style="text-align:center;align-items:center;padding:24px 16px;">
+            <div style="font-size:32px;">🕒</div>
+            <div style="font-weight:700;font-size:15px;">Riwayat Panggilan Lengkap</div>
+            <div class="small muted">
+              Masuk dengan akun <strong>wondr by BNI</strong> untuk melihat seluruh riwayat panggilan CS, status verifikasi, dan tiket terkait.
+            </div>
+            <button id="btnHistoryGoLogin" class="btn" type="button" style="margin-top:6px;">
+              🔐 Masuk dengan wondr
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Bottom 3-Tab Mobile Navigation -->
+      <nav class="phone-nav" aria-label="Bottom Navigation">
+        <button id="navCall" class="active" type="button">📞 Hubungi CS</button>
+        <button id="navTickets" type="button">🎫 Tiket<span id="navTicketsBadge" class="nav-badge hidden">0</span></button>
+        <button id="navHistory" type="button">🕒 Riwayat</button>
+      </nav>
+    </main>
+
+    <!-- Collapsible Live Socket.IO & Telemetry Log -->
+    <details class="telemetry-drawer" id="telemetryDrawer">
+      <summary>
+        <span>📡 Live Socket.IO &amp; Telemetry Log <span id="logCountBadge" class="badge" style="margin-left:6px;">0</span></span>
+        <span id="socketStatusPill" class="badge">Socket: Idle</span>
+      </summary>
+      <div class="telemetry-inner">
+        <div class="row" style="justify-content:space-between;padding-top:8px;">
+          <span class="small muted">Inspect real-time REST, Socket.IO events, and mediasoup WebRTC stats</span>
+          <button id="btnClearLog" class="btn btn-ghost btn-sm" type="button">Clear Log</button>
+        </div>
+        <pre id="telemetryLog" class="log-box"></pre>
+      </div>
+    </details>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/client.js"></script>
+</body>
+</html>

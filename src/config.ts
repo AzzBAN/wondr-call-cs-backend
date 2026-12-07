@@ -5,36 +5,79 @@ import { z } from "zod";
 // `KEY=` in .env arrives as "", treat it as "not set".
 const optional = z.preprocess((v) => (v === "" ? undefined : v), z.string().optional());
 
+const list = (fallback: string) =>
+  z
+    .string()
+    .default(fallback)
+    .transform((s) =>
+      s
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    );
+
+const seconds = (fallback: number) => z.coerce.number().int().positive().default(fallback);
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "staging", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "silent"]).default("info"),
-  CORS_ORIGINS: z
-    .string()
-    .default("http://localhost:3000")
-    .transform((s) =>
-      s
-        .split(",")
-        .map((o) => o.trim())
-        .filter(Boolean),
-    ),
+  CORS_ORIGINS: list("http://localhost:3000"),
 
   DB_USER: z.string().min(1),
   DB_PASSWORD: z.string().min(1),
   DB_CONNECT_STRING: z.string().min(1),
 
-  // Required once the realtime module (TURN credentials) is built.
-  TURN_SECRET: optional,
+  // Reverse-proxy hops in front of the app, so rate limits see the real client IP (0 = none).
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(0),
+
+  // Our own HS256 tokens: staff login, guest session, call signaling (shared/tokens.ts).
+  JWT_SECRET: z.string().min(32),
+  STAFF_TOKEN_TTL_SEC: seconds(8 * 3600),
+  GUEST_TOKEN_TTL_SEC: seconds(15 * 60),
+  CALL_TOKEN_TTL_SEC: seconds(3600),
+
+  // Customer tokens are issued by Wondr Auth (RS256) and checked against its JWKS.
+  WONDR_JWKS_URL: z.url().default("http://localhost:4000/wondr/.well-known/jwks.json"),
+  WONDR_JWT_ISSUER: z.string().min(1).default("http://localhost:4000/wondr"),
+  WONDR_JWT_AUDIENCE: z.string().min(1).default("wondr-cs"),
+
+  // coturn: same secret as coturn/.env (coturn/README.md).
+  TURN_SECRET: z.string().min(32),
+  TURN_URLS: list("turn:localhost:3478?transport=udp,turn:localhost:3478?transport=tcp"),
+  TURN_CREDENTIAL_TTL: seconds(3600),
+
+  // Media server control API (sfu/).
+  SFU_URL: z.url().default("http://localhost:4100"),
+  SFU_API_KEY: z.string().min(16),
+  SFU_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
 
   // Wondr Core Service (core-sim/ locally). /mb/** needs the API key in production (spec §9).
   CORE_BANKING_URL: z.url().default("http://localhost:4000"),
   CORE_BANKING_API_KEY: optional,
   CORE_BANKING_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
 
-  // Call dispatch & background timeout sweeps
+  // Call dispatch, timeouts and background sweeps (PRD §10 decision #4)
   CALL_SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
-  CALL_RING_TIMEOUT_SEC: z.coerce.number().int().positive().default(30),
-  CALL_MISSED_TIMEOUT_MINUTES: z.coerce.number().int().positive().default(5),
+  CALL_RING_TIMEOUT_SEC: seconds(30),
+  CALL_MISSED_EMERGENCY_SEC: seconds(180),
+  CALL_MISSED_STANDARD_SEC: seconds(300),
+  CALL_RECONNECT_GRACE_SEC: seconds(45),
+  AGENT_WRAP_UP_SEC: seconds(30),
+  // How long an agent's browser may be disconnected before an AVAILABLE agent goes OFFLINE.
+  AGENT_OFFLINE_GRACE_SEC: seconds(15),
+  TICKET_WAITING_EXPIRY_DAYS: z.coerce.number().int().positive().default(7),
+
+  // Abuse protection: requests allowed per 15 minutes (PRD §9.4)
+  RATE_LIMIT_GUEST_SESSION_PER_DEVICE: z.coerce.number().int().positive().default(5),
+  RATE_LIMIT_GUEST_SESSION_PER_IP: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_TICKET_LOOKUP_PER_IP: z.coerce.number().int().positive().default(20),
+  RATE_LIMIT_STAFF_LOGIN_PER_IP: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_SIGNALING_HANDSHAKE_PER_IP: z.coerce.number().int().positive().default(300),
+}).superRefine((env, ctx) => {
+  if (env.NODE_ENV === "production" && !env.CORE_BANKING_API_KEY) {
+    ctx.addIssue({ code: "custom", path: ["CORE_BANKING_API_KEY"], message: "Required in production" });
+  }
 });
 
 function loadConfig() {
@@ -57,7 +100,28 @@ function loadConfig() {
       password: env.DB_PASSWORD,
       connectString: env.DB_CONNECT_STRING,
     },
-    turnSecret: env.TURN_SECRET,
+    trustProxyHops: env.TRUST_PROXY_HOPS,
+    tokens: {
+      secret: env.JWT_SECRET,
+      staffTtlSec: env.STAFF_TOKEN_TTL_SEC,
+      guestTtlSec: env.GUEST_TOKEN_TTL_SEC,
+      callTtlSec: env.CALL_TOKEN_TTL_SEC,
+    },
+    wondrAuth: {
+      jwksUrl: env.WONDR_JWKS_URL,
+      issuer: env.WONDR_JWT_ISSUER,
+      audience: env.WONDR_JWT_AUDIENCE,
+    },
+    turn: {
+      secret: env.TURN_SECRET,
+      urls: env.TURN_URLS,
+      ttlSec: env.TURN_CREDENTIAL_TTL,
+    },
+    mediaServer: {
+      baseUrl: env.SFU_URL,
+      apiKey: env.SFU_API_KEY,
+      timeoutMs: env.SFU_TIMEOUT_MS,
+    },
     coreBanking: {
       baseUrl: env.CORE_BANKING_URL,
       apiKey: env.CORE_BANKING_API_KEY,
@@ -66,7 +130,24 @@ function loadConfig() {
     calls: {
       sweepIntervalMs: env.CALL_SWEEP_INTERVAL_MS,
       ringTimeoutMs: env.CALL_RING_TIMEOUT_SEC * 1000,
-      missedTimeoutMs: env.CALL_MISSED_TIMEOUT_MINUTES * 60_000,
+      missedEmergencyMs: env.CALL_MISSED_EMERGENCY_SEC * 1000,
+      missedStandardMs: env.CALL_MISSED_STANDARD_SEC * 1000,
+      reconnectGraceMs: env.CALL_RECONNECT_GRACE_SEC * 1000,
+    },
+    agents: {
+      wrapUpMs: env.AGENT_WRAP_UP_SEC * 1000,
+      offlineGraceMs: env.AGENT_OFFLINE_GRACE_SEC * 1000,
+    },
+    tickets: {
+      waitingExpiryMs: env.TICKET_WAITING_EXPIRY_DAYS * 86_400_000,
+    },
+    rateLimits: {
+      windowMs: 15 * 60_000,
+      guestSessionPerDevice: env.RATE_LIMIT_GUEST_SESSION_PER_DEVICE,
+      guestSessionPerIp: env.RATE_LIMIT_GUEST_SESSION_PER_IP,
+      ticketLookupPerIp: env.RATE_LIMIT_TICKET_LOOKUP_PER_IP,
+      staffLoginPerIp: env.RATE_LIMIT_STAFF_LOGIN_PER_IP,
+      signalingHandshakePerIp: env.RATE_LIMIT_SIGNALING_HANDSHAKE_PER_IP,
     },
   } as const;
 }

@@ -1,0 +1,2862 @@
+openapi: 3.0.3
+info:
+  title: wondr Care Backend API
+  version: 1.5.0
+  description: |
+    Complete HTTP REST & Server-Sent Events (SSE) API specification for the **wondr Care**
+    In-App VoIP Call Center backend (Phase 1 + Phase 1.5).
+
+    ### Response Envelope
+    Every JSON endpoint wraps its payload in a standard envelope:
+    - **Success:** `{ "success": true, "data": <payload>, "server_time": "<ISO-8601 UTC>" }`
+    - **Error:** `{ "success": false, "error": { "code": "<CODE>", "message": "<text>", "details"?: <any> }, "server_time": "<ISO-8601 UTC>" }`
+      (In `development` and `staging`, an additional `server_message` field is included for debugging.)
+
+    ### Authentication Schemes
+    All tokens are sent via `Authorization: Bearer <token>` (never in query strings):
+    - **Staff JWT** (`POST /api/auth/staff/login`) — `AGENT`, `SUPERVISOR`, `ADMIN`
+    - **Wondr Customer JWT** (issued by Wondr Auth / `core-sim` `POST /wondr/auth/login`) — logged-in wondr customer
+    - **Guest Session JWT** (`POST /api/guest/session`) — unauthenticated mobile caller (scoped to one `callUuid`)
+    - **Call Token** (returned in `session.callToken` by `POST /api/calls`, `POST /api/calls/{uuid}/answer`, or `POST /api/calls/{uuid}/session`) — short-lived token for Socket.IO signaling and call continuation
+
+    ### Realtime Signaling (Socket.IO + WebRTC SFU)
+    WebSocket signaling (`/ws/signaling`) and `mediasoup-client` media negotiation are documented in
+    `docs/api-contract.md` and `docs/realtime-api.md`.
+
+servers:
+  - url: http://localhost:3000
+    description: Local development backend (bun run dev:all)
+  - url: http://localhost:5173
+    description: Local mockup same-origin reverse proxy (bun run dev:mock)
+
+tags:
+  - name: Health
+    description: Liveness and Oracle database readiness checks
+  - name: Auth & Sessions
+    description: Staff login, staff profile, and unauthenticated guest session bootstrap
+  - name: Calls (Caller)
+    description: Mobile app caller endpoints (logged-in wondr customer or guest)
+  - name: Calls (Agent & Staff)
+    description: Call center workspace endpoints for agents, supervisors, and admins
+  - name: Realtime & TURN
+    description: WebRTC/Socket.IO session renewal and ephemeral TURN credentials
+  - name: Customer Self-Service (/api/me)
+    description: Logged-in wondr customer call history and Mini-Ticket tracking/replies
+  - name: Mini-Tickets (Staff & Guest)
+    description: Follow-up ticket workflow for staff and public guest ticket lookup
+  - name: Supervisor Dashboard
+    description: Wallboard snapshot, SSE live stream, and missed/failed callback queue
+  - name: Staff Management
+    description: Agent availability, force-offline controls, and staff account administration
+  - name: Customers (Staff)
+    description: Staff customer directory and per-customer call history
+
+paths:
+  # ===========================================================================
+  # Health
+  # ===========================================================================
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Service liveness check
+      responses:
+        "200":
+          description: Service is running
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [status]
+                        properties:
+                          status:
+                            type: string
+                            example: ok
+
+  /health/db:
+    get:
+      tags: [Health]
+      operationId: getHealthDb
+      summary: Oracle database readiness check
+      responses:
+        "200":
+          description: Database connection healthy
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [status, dbTime]
+                        properties:
+                          status:
+                            type: string
+                            example: ok
+                          dbTime:
+                            type: string
+                            format: date-time
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  # ===========================================================================
+  # Auth & Sessions
+  # ===========================================================================
+  /api/auth/staff/login:
+    post:
+      tags: [Auth & Sessions]
+      operationId: loginStaff
+      summary: Staff login (AGENT, SUPERVISOR, ADMIN)
+      description: |
+        Authenticates an active staff account and issues a Bearer JWT.
+        Response sets `Cache-Control: no-store`. Rate-limited per client IP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffLoginRequest"
+      responses:
+        "200":
+          description: Staff authenticated
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffSessionResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/auth/staff/me:
+    get:
+      tags: [Auth & Sessions]
+      operationId: getStaffMe
+      summary: Get current authenticated staff profile
+      description: "Reads the live staff record (including agent availability) from DB. Sets `Cache-Control: no-store`."
+      security:
+        - staffBearer: []
+      responses:
+        "200":
+          description: Current staff profile
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Staff"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/guest/session:
+    post:
+      tags: [Auth & Sessions]
+      operationId: startGuestSession
+      summary: Start an unauthenticated guest caller session
+      description: |
+        Issues a short-lived guest Bearer token bound to one reserved `callUuid` so a caller who
+        cannot log in can place a single VoIP call. Rate-limited per IP and per `deviceId`.
+        Response sets `Cache-Control: no-store`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GuestSessionRequest"
+      responses:
+        "201":
+          description: Guest session created
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/GuestSessionResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  # ===========================================================================
+  # Calls (Caller)
+  # ===========================================================================
+  /api/calls:
+    post:
+      tags: [Calls (Caller)]
+      operationId: startCall
+      summary: Start a new support call (caller)
+      description: |
+        Creates a `QUEUED` call (or immediately dispatches to an available agent) and returns the
+        caller-safe call summary plus a `session` object (`callToken`, `signalingPath`, `iceServers`)
+        to connect to Socket.IO `/ws/signaling` immediately.
+
+        - Requires a **Wondr Customer JWT** or **Guest JWT** (a Call Token is rejected with `403`).
+        - `context` is only allowed for logged-in customers (guests sending `context` receive `400`).
+        - Enforces at most 1 active call per customer/device (`409` on duplicate).
+        - Response sets `Cache-Control: no-store`.
+      security:
+        - callerBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartCallRequest"
+      responses:
+        "201":
+          description: Call queued and realtime session issued
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StartCallResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+    get:
+      tags: [Calls (Agent & Staff)]
+      operationId: listCalls
+      summary: List call sessions (staff)
+      description: Paginated call history/queue view for `AGENT`, `SUPERVISOR`, and `ADMIN`.
+      security:
+        - staffBearer: []
+      parameters:
+        - name: q
+          in: query
+          description: Search by call UUID, guest name, guest phone, or customer CIF/name
+          schema: { type: string, maxLength: 100 }
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/CallStatus"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated list of calls
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/StaffCall"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/calls/{uuid}/queue-position:
+    get:
+      tags: [Calls (Caller)]
+      operationId: getQueuePosition
+      summary: Get caller's current queue position
+      description: Returns the call status and 1-based queue position (`null` once no longer `QUEUED`).
+      security:
+        - callerBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Queue position
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/QueuePosition"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/calls/{uuid}/cancel:
+    post:
+      tags: [Calls (Caller)]
+      operationId: cancelCall
+      summary: Cancel a queued or ringing call (caller)
+      description: Transitions a `QUEUED` or `RINGING` call to `CANCELLED` (`endedBy = CALLER`).
+      security:
+        - callerBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call cancelled
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CallerCall"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/calls/{uuid}/hang-up:
+    post:
+      tags: [Calls (Caller)]
+      operationId: hangUpCall
+      summary: Hang up an ongoing call (caller)
+      description: Ends an `ONGOING` call (`endedBy = CALLER`), closing SFU media and moving the agent into `WRAP_UP`.
+      security:
+        - callerBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call ended
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CallerCall"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/calls/{uuid}/callback:
+    post:
+      tags: [Calls (Caller)]
+      operationId: requestCallback
+      summary: Request callback ("Minta Dihubungi Kembali")
+      description: |
+        Available to the caller when their call ended as `MISSED` or `FAILED`.
+        Creates a Mini-Ticket so staff can call them back. Body may be `{}` when a phone number is
+        already on file for the customer/guest; otherwise `phone` is required.
+      security:
+        - callerBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestCallbackRequest"
+      responses:
+        "201":
+          description: Callback ticket created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CustomerTicketDetail"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ===========================================================================
+  # Realtime & TURN
+  # ===========================================================================
+  /api/calls/{uuid}/session:
+    post:
+      tags: [Realtime & TURN]
+      operationId: createCallSession
+      summary: Issue/renew call realtime session (caller or assigned agent)
+      description: |
+        Issues a fresh `callToken` and ephemeral TURN `iceServers` for rejoining or renewing an
+        active call's Socket.IO + WebRTC session. Response sets `Cache-Control: no-store`.
+        Callers receive caller-safe `CallerCall`; agents receive full `StaffCall`.
+      security:
+        - callerBearer: []
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call and refreshed realtime session
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [call, session]
+                        properties:
+                          call:
+                            oneOf:
+                              - $ref: "#/components/schemas/CallerCall"
+                              - $ref: "#/components/schemas/StaffCall"
+                          session:
+                            $ref: "#/components/schemas/RealtimeSession"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/turn-credentials:
+    get:
+      tags: [Realtime & TURN]
+      operationId: getTurnCredentials
+      summary: Fetch fresh ephemeral TURN credentials
+      description: |
+        Returns HMAC-SHA1 time-limited TURN credentials (`iceServers` + `iceExpiresAt`) for WebRTC
+        ICE restart or renewal. Accepts a Caller token (Wondr/Guest/Call Token) or an `AGENT` Staff JWT.
+        Response sets `Cache-Control: no-store`.
+      security:
+        - callerBearer: []
+        - staffBearer: []
+      responses:
+        "200":
+          description: Ephemeral TURN credentials
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TurnCredentials"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # ===========================================================================
+  # Calls (Agent & Staff)
+  # ===========================================================================
+  /api/calls/{uuid}:
+    get:
+      tags: [Calls (Agent & Staff)]
+      operationId: getCall
+      summary: Get call detail (staff)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffCall"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/calls/{uuid}/events:
+    get:
+      tags: [Calls (Agent & Staff)]
+      operationId: listCallEvents
+      summary: Get immutable audit timeline for a call (staff)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Chronological call events
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/CallEvent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/calls/{uuid}/answer:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: answerCall
+      summary: Answer a ringing call (AGENT)
+      description: |
+        Accepts a `RINGING` call assigned to this agent, transitions it to `ONGOING`, and returns the
+        call plus a realtime `session` (`callToken`, `signalingPath`, `iceServers`) to start WebRTC audio.
+        Response sets `Cache-Control: no-store`.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call answered and realtime session issued
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/AnswerCallResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/calls/{uuid}/reject:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: rejectCall
+      summary: Reject a ringing call (AGENT)
+      description: Declines a `RINGING` call assigned to this agent; the call returns to `QUEUED` for re-dispatch and the agent returns to `AVAILABLE`.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call rejected and returned to queue
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffCall"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/calls/{uuid}/end:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: endCall
+      summary: End an ongoing call (AGENT)
+      description: Ends an `ONGOING` call (`endedBy = AGENT`), optionally saving `notes`, and moves the agent into `WRAP_UP`.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EndCallRequest"
+      responses:
+        "200":
+          description: Call ended
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffCall"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/calls/{uuid}/notes:
+    put:
+      tags: [Calls (Agent & Staff)]
+      operationId: updateCallNotes
+      summary: Save or update agent call notes (AGENT)
+      description: Allowed for the assigned agent during `ONGOING` or after the call ended (wrap-up).
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNotesRequest"
+      responses:
+        "200":
+          description: Notes updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffCall"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/calls/{uuid}/verify:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: verifyCaller
+      summary: Verify a guest caller against Core Banking (AGENT)
+      description: |
+        Forwards `phone`, `birthDate`, and `motherMaidenName` to Core Banking for live verification.
+        Answers are **never** stored or echoed back. Maximum **3** failed attempts per call before
+        `verificationStatus` becomes `FAILED` (triggering a supervisor `VERIFICATION_FAILED` alert).
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyCallerRequest"
+      responses:
+        "200":
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/VerificationResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+
+  /api/calls/{uuid}/cards:
+    get:
+      tags: [Calls (Agent & Staff)]
+      operationId: listCallerCards
+      summary: List caller's masked debit/credit cards (AGENT)
+      description: Requires an `ONGOING` call where caller is `LOGGED_IN` or `VERIFIED`. Only masked card/account numbers are returned.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Masked card list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/Card"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+
+  /api/calls/{uuid}/cards/{cardId}/block:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: blockCard
+      summary: Block a caller's card via Core Banking (AGENT)
+      description: |
+        Requires an `ONGOING` call with a `LOGGED_IN` or `VERIFIED` caller.
+        Blocks the card in Core Banking, records a `CARD_BLOCKED` audit event, and pushes a
+        `card_blocked` Socket.IO event to both sides.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+        - name: cardId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockCardRequest"
+      responses:
+        "200":
+          description: Card blocked
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CardBlockedResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+
+  /api/calls/{uuid}/fraud-report:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: reportFraud
+      summary: Record a fraud report on an ongoing call (AGENT)
+      description: |
+        Requires an `ONGOING` call with a `LOGGED_IN` or `VERIFIED` caller.
+        Records a `FRAUD_REPORTED` audit event and emits a `FRAUD_REPORTED` supervisor dashboard alert.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportFraudRequest"
+      responses:
+        "200":
+          description: Fraud report logged
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffCall"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/calls/{uuid}/cancel-queued:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: cancelCallAsSupervisor
+      summary: Cancel a queued/ringing call (SUPERVISOR)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call cancelled by supervisor
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffCall"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ===========================================================================
+  # Customer Self-Service (/api/me)
+  # ===========================================================================
+  /api/me/calls:
+    get:
+      tags: [Customer Self-Service (/api/me)]
+      operationId: listMyCalls
+      summary: List logged-in customer's own call history
+      description: Requires a **Wondr Customer JWT** (guests and call tokens receive `403`). Returns an empty list if the customer has never called.
+      security:
+        - wondrCustomerBearer: []
+      parameters:
+        - name: from
+          in: query
+          description: Start date/timestamp (ISO-8601 date `YYYY-MM-DD` or offset datetime). Must be before `to`.
+          schema: { type: string }
+        - name: to
+          in: query
+          description: End date/timestamp (ISO-8601 date `YYYY-MM-DD` or offset datetime).
+          schema: { type: string }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Customer's call history
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/CallerCall"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/me/tickets:
+    get:
+      tags: [Customer Self-Service (/api/me)]
+      operationId: listMyTickets
+      summary: List logged-in customer's Mini-Tickets
+      security:
+        - wondrCustomerBearer: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated customer tickets
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/CustomerTicket"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/me/tickets/{ticketNo}:
+    get:
+      tags: [Customer Self-Service (/api/me)]
+      operationId: getMyTicket
+      summary: Get customer's Mini-Ticket detail & public timeline
+      description: Never exposes internal notes, staff names/IDs, internal description, or contact phone.
+      security:
+        - wondrCustomerBearer: []
+      parameters:
+        - $ref: "#/components/parameters/TicketNo"
+      responses:
+        "200":
+          description: Customer ticket detail
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CustomerTicketDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/me/tickets/{ticketNo}/reply:
+    post:
+      tags: [Customer Self-Service (/api/me)]
+      operationId: replyToTicket
+      summary: Reply to a WAITING_CUSTOMER ticket
+      description: |
+        Only allowed when ticket status is `WAITING_CUSTOMER` (otherwise `409 TICKET_NOT_WAITING_CUSTOMER`).
+        Transitions the ticket back to `IN_PROGRESS` and resumes its SLA clock.
+      security:
+        - wondrCustomerBearer: []
+      parameters:
+        - $ref: "#/components/parameters/TicketNo"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplyToTicketRequest"
+      responses:
+        "200":
+          description: Reply recorded and ticket resumed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CustomerTicketDetail"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ===========================================================================
+  # Mini-Tickets (Staff & Guest)
+  # ===========================================================================
+  /api/tickets:
+    post:
+      tags: [Mini-Tickets (Staff & Guest)]
+      operationId: createTicket
+      summary: Create a follow-up Mini-Ticket from a call (AGENT, SUPERVISOR)
+      description: |
+        Links a new Mini-Ticket (`TKT-YYYYMMDD-NNNN`) to `callUuid`.
+        - If `category` is omitted, it defaults from the call's `callReason`.
+        - If `priority` is omitted, `FRAUD_INVESTIGATION` and `CARD_REPLACEMENT` default to `HIGH`; others default to `MEDIUM`.
+        - Emits a `ticket_created` Socket.IO event when the call is active.
+      security:
+        - staffBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTicketRequest"
+      responses:
+        "201":
+          description: Ticket created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffTicketDetail"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+    get:
+      tags: [Mini-Tickets (Staff & Guest)]
+      operationId: listTickets
+      summary: List & filter Mini-Tickets (staff)
+      security:
+        - staffBearer: []
+      parameters:
+        - name: status
+          in: query
+          description: Filter by one or more statuses (repeat query param, e.g. `?status=CREATED&status=IN_PROGRESS`)
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/TicketStatus"
+        - name: category
+          in: query
+          schema:
+            $ref: "#/components/schemas/TicketCategory"
+        - name: priority
+          in: query
+          schema:
+            $ref: "#/components/schemas/TicketPriority"
+        - name: assignedTo
+          in: query
+          description: Staff ID (positive integer) or `"me"`
+          schema:
+            oneOf:
+              - type: string
+                enum: [me]
+              - type: integer
+                minimum: 1
+        - name: unassigned
+          in: query
+          schema: { type: string, enum: ["true", "false"] }
+        - name: overdue
+          in: query
+          schema: { type: string, enum: ["true", "false"] }
+        - name: dueWithinHours
+          in: query
+          description: Tickets whose SLA is due within N hours (max 8760)
+          schema: { type: number, exclusiveMinimum: 0, maximum: 8760 }
+        - name: cif
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 20 }
+        - name: callUuid
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 26 }
+        - name: q
+          in: query
+          description: Search by ticket number, subject, or customer name
+          schema: { type: string, minLength: 1, maxLength: 150 }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated staff ticket list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/StaffTicket"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/tickets/{ticketNo}:
+    get:
+      tags: [Mini-Tickets (Staff & Guest)]
+      operationId: getTicket
+      summary: Get full Mini-Ticket detail & audit timeline (staff)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/TicketNo"
+      responses:
+        "200":
+          description: Staff ticket detail
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffTicketDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      tags: [Mini-Tickets (Staff & Guest)]
+      operationId: updateTicket
+      summary: Update ticket status, assignee, or priority (AGENT, SUPERVISOR)
+      description: |
+        - Valid transitions: `CREATED -> IN_PROGRESS | CANCELLED`, `IN_PROGRESS -> WAITING_CUSTOMER | COMPLETED`, `WAITING_CUSTOMER -> IN_PROGRESS | CANCELLED`.
+        - Moving to `WAITING_CUSTOMER` pauses the SLA clock (include `message` to tell the customer what is needed).
+        - Moving to `COMPLETED` records `resolutionNotes` (publicly visible to the customer).
+        - Only `SUPERVISOR` can reassign a ticket to another staff member (`assignedTo` != self) or cancel an already-started ticket as allowed by business rules.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/TicketNo"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTicketRequest"
+      responses:
+        "200":
+          description: Updated ticket detail
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffTicketDetail"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/tickets/{ticketNo}/notes:
+    post:
+      tags: [Mini-Tickets (Staff & Guest)]
+      operationId: addTicketNote
+      summary: Add an internal note or public customer update (AGENT, SUPERVISOR)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/TicketNo"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddTicketNoteRequest"
+      responses:
+        "200":
+          description: Updated ticket detail including new note event
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffTicketDetail"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/guest/tickets/lookup:
+    post:
+      tags: [Mini-Tickets (Staff & Guest)]
+      operationId: lookupGuestTicket
+      summary: Public guest ticket status lookup
+      description: |
+        Unauthenticated lookup using `ticketNumber` + `phone` (the phone recorded on the call/ticket).
+        Rate-limited per IP and per ticket number. Returns customer-safe view only (no internal notes or staff info).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LookupGuestTicketRequest"
+      responses:
+        "200":
+          description: Customer-safe ticket detail
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CustomerTicketDetail"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  # ===========================================================================
+  # Supervisor Dashboard
+  # ===========================================================================
+  /api/dashboard/snapshot:
+    get:
+      tags: [Supervisor Dashboard]
+      operationId: getDashboardSnapshot
+      summary: Get one-shot supervisor wallboard snapshot (SUPERVISOR, ADMIN)
+      security:
+        - staffBearer: []
+      responses:
+        "200":
+          description: Current wallboard metrics, queue, agent roster, and ticket counts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/DashboardSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/dashboard/stream:
+    get:
+      tags: [Supervisor Dashboard]
+      operationId: streamDashboard
+      summary: Live Server-Sent Events (SSE) wallboard stream (SUPERVISOR, ADMIN)
+      description: |
+        Streams real-time wallboard updates over `text/event-stream`.
+        Because browser `EventSource` cannot send custom headers, connect with `fetch()` +
+        `Authorization: Bearer <staffToken>` and parse SSE frames (`id:`, `event:`, `data:`).
+
+        **Emitted SSE events:**
+        - `event: snapshot` — JSON payload matching `DashboardSnapshot` (sent immediately on connect, after changes at most 1/sec, and every 5s while calls wait)
+        - `event: alert` — JSON payload matching `DashboardAlert` (`VERIFICATION_FAILED` or `FRAUD_REPORTED`)
+        - `: heartbeat` — SSE comment keep-alive frame
+
+        Stream closes automatically when the Staff JWT expires or access is revoked.
+      security:
+        - staffBearer: []
+      responses:
+        "200":
+          description: SSE event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                example: |
+                  id: 1
+                  event: snapshot
+                  data: {"queue":{"emergency":0,"standard":1,"averageWaitSec":4.2,"longestWaitSec":4.2,"emergencySlaBreached":false,"calls":[]},"activeCalls":1,"today":{"total":12,"ended":10,"missed":1,"cancelled":0,"failed":0,"abandonedRatePct":8.3,"averageHandleSec":145.5,"averageAnswerSec":{"emergency":8.1,"standard":19.4}},"agents":{"counts":{"OFFLINE":2,"AVAILABLE":3,"BUSY":1,"WRAP_UP":0,"AWAY":0},"roster":[]},"tickets":{"open":4,"overdue":1,"unassigned":1},"generatedAt":"2026-12-07T09:00:00.000Z"}
+
+                  id: 2
+                  event: alert
+                  data: {"kind":"FRAUD_REPORTED","callUuid":"01JEX...","agentId":2,"at":"2026-12-07T09:01:12.000Z"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/dashboard/callbacks:
+    get:
+      tags: [Supervisor Dashboard]
+      operationId: listDashboardCallbacks
+      summary: List MISSED and FAILED calls needing callback (SUPERVISOR, ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - name: date
+          in: query
+          description: Asia/Jakarta calendar day (`YYYY-MM-DD`). Defaults to today (WIB).
+          schema: { type: string, format: date, example: "2026-12-07" }
+        - name: handled
+          in: query
+          description: "`true` = has a linked ticket; `false` = no ticket yet; omit for all"
+          schema: { type: string, enum: ["true", "false"] }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated callback list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/CallbackItem"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # ===========================================================================
+  # Staff Management
+  # ===========================================================================
+  /api/staff/me/availability:
+    put:
+      tags: [Staff Management]
+      operationId: setMyAvailability
+      summary: Set agent's own availability (AGENT)
+      description: Agents can manually switch between `OFFLINE`, `AVAILABLE`, and `AWAY`. `BUSY` and `WRAP_UP` are managed by the system.
+      security:
+        - staffBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetAvailabilityRequest"
+      responses:
+        "200":
+          description: Updated staff profile
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Staff"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/staff/{id}/force-offline:
+    post:
+      tags: [Staff Management]
+      operationId: forceAgentOffline
+      summary: Force an agent offline (SUPERVISOR, ADMIN)
+      description: "Sets an agent to `OFFLINE`. If the agent is currently on an `ONGOING` call, `endActiveCall: true` is required (marks the call `FAILED`)."
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/StaffId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForceOfflineRequest"
+      responses:
+        "200":
+          description: Agent set offline
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Staff"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/staff:
+    get:
+      tags: [Staff Management]
+      operationId: listStaff
+      summary: List staff accounts (SUPERVISOR, ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - name: q
+          in: query
+          description: Search by full name, email, or employee code
+          schema: { type: string, maxLength: 150 }
+        - name: role
+          in: query
+          schema:
+            $ref: "#/components/schemas/StaffRole"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated staff directory
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/Staff"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+    post:
+      tags: [Staff Management]
+      operationId: createStaff
+      summary: Create a staff account (ADMIN)
+      description: "`employeeCode` is required when `role` is `AGENT` and must be omitted for `SUPERVISOR` and `ADMIN`."
+      security:
+        - staffBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateStaffRequest"
+      responses:
+        "201":
+          description: Staff account created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Staff"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/staff/{id}:
+    get:
+      tags: [Staff Management]
+      operationId: getStaff
+      summary: Get staff account by ID (SUPERVISOR, ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/StaffId"
+      responses:
+        "200":
+          description: Staff details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Staff"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      tags: [Staff Management]
+      operationId: updateStaff
+      summary: Update staff account (ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/StaffId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateStaffRequest"
+      responses:
+        "200":
+          description: Staff account updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Staff"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+    delete:
+      tags: [Staff Management]
+      operationId: deactivateStaff
+      summary: Deactivate staff account (ADMIN)
+      description: Soft-deactivates (`isActive = false`) the staff account and sets any agent profile offline.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/StaffId"
+      responses:
+        "200":
+          description: Deactivated staff account
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Staff"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ===========================================================================
+  # Customers (Staff)
+  # ===========================================================================
+  /api/customers:
+    post:
+      tags: [Customers (Staff)]
+      operationId: createCustomer
+      summary: Register a customer record (ADMIN)
+      security:
+        - staffBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCustomerRequest"
+      responses:
+        "201":
+          description: Customer created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Customer"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+    get:
+      tags: [Customers (Staff)]
+      operationId: listCustomers
+      summary: Search & list customers (AGENT, SUPERVISOR, ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - name: q
+          in: query
+          description: Search by CIF, full name, or phone
+          schema: { type: string, maxLength: 100 }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated customer list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/Customer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/customers/{cif}:
+    get:
+      tags: [Customers (Staff)]
+      operationId: getCustomer
+      summary: Get customer by CIF (AGENT, SUPERVISOR, ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CustomerCif"
+      responses:
+        "200":
+          description: Customer details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Customer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      tags: [Customers (Staff)]
+      operationId: updateCustomer
+      summary: Update customer by CIF (ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CustomerCif"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCustomerRequest"
+      responses:
+        "200":
+          description: Updated customer
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/Customer"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+    delete:
+      tags: [Customers (Staff)]
+      operationId: deleteCustomer
+      summary: Delete customer by CIF (ADMIN)
+      description: Refused with `409 CUSTOMER_HAS_CALLS` if the customer has any call history.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CustomerCif"
+      responses:
+        "200":
+          description: Customer deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [cif, deleted]
+                        properties:
+                          cif: { type: string }
+                          deleted: { type: boolean, enum: [true] }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/customers/{cif}/calls:
+    get:
+      tags: [Customers (Staff)]
+      operationId: listCustomerCalls
+      summary: List call history for a customer CIF (AGENT, SUPERVISOR, ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CustomerCif"
+        - name: from
+          in: query
+          description: Start date/timestamp (ISO-8601 date or offset datetime). Must be before `to`.
+          schema: { type: string }
+        - name: to
+          in: query
+          description: End date/timestamp (ISO-8601 date or offset datetime).
+          schema: { type: string }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Customer's calls
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/StaffCall"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+# =============================================================================
+# Reusable Components
+# =============================================================================
+components:
+  securitySchemes:
+    staffBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Staff JWT issued by `POST /api/auth/staff/login` (roles AGENT, SUPERVISOR, ADMIN)
+    wondrCustomerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 Wondr Customer JWT issued by Wondr Auth (locally via `core-sim` `POST /wondr/auth/login`)
+    callerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Caller token — Wondr Customer JWT, Guest Session JWT (`POST /api/guest/session`), or Call Token (`session.callToken`; Call Token cannot start a new call)
+
+  parameters:
+    CallUuid:
+      name: uuid
+      in: path
+      required: true
+      description: Public ULID / call identifier (max 26 chars)
+      schema: { type: string, minLength: 1, maxLength: 26, example: "01JEX5N2B3Q9Z7K8M4R6W1V2Y3" }
+    TicketNo:
+      name: ticketNo
+      in: path
+      required: true
+      description: Ticket number (`TKT-YYYYMMDD-NNNN`)
+      schema: { type: string, minLength: 1, maxLength: 30, example: "TKT-20261207-0001" }
+    StaffId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1, example: 2 }
+    CustomerCif:
+      name: cif
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 20, example: "CIF-100001" }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  responses:
+    ValidationError:
+      description: Bad request or schema validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: VALIDATION_ERROR
+              message: Request validation failed
+              details:
+                - in: body
+                  path: callReason
+                  message: Invalid option
+            server_time: "2026-12-07T09:00:00.000Z"
+    Unauthorized:
+      description: Missing, invalid, or expired Bearer token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: UNAUTHORIZED
+              message: Authentication required
+            server_time: "2026-12-07T09:00:00.000Z"
+    Forbidden:
+      description: Authenticated identity is not permitted to perform this action
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: FORBIDDEN
+              message: Your role is not allowed to do this
+            server_time: "2026-12-07T09:00:00.000Z"
+    NotFound:
+      description: Resource does not exist
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: NOT_FOUND
+              message: Resource not found
+            server_time: "2026-12-07T09:00:00.000Z"
+    Conflict:
+      description: Business rule or state transition conflict (HTTP 409)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: INVALID_CALL_TRANSITION
+              message: Call cannot go from ENDED to ONGOING
+            server_time: "2026-12-07T09:00:00.000Z"
+    TooManyRequests:
+      description: Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: TOO_MANY_REQUESTS
+              message: Too many requests
+            server_time: "2026-12-07T09:00:00.000Z"
+    UpstreamError:
+      description: Core Banking or external service failure
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: UPSTREAM_ERROR
+              message: Core banking service unavailable
+            server_time: "2026-12-07T09:00:00.000Z"
+    ServiceUnavailable:
+      description: Backend dependency (DB/SFU) unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: Database unavailable
+            server_time: "2026-12-07T09:00:00.000Z"
+
+  schemas:
+    # ---- Envelopes & Pagination
+    SuccessEnvelope:
+      type: object
+      required: [success, data, server_time]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        server_time:
+          type: string
+          format: date-time
+
+    ErrorEnvelope:
+      type: object
+      required: [success, error, server_time]
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: |
+                Application error code (`BAD_REQUEST`, `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`,
+                `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `TOO_MANY_REQUESTS`, `INTERNAL_ERROR`,
+                `UPSTREAM_ERROR`, `SERVICE_UNAVAILABLE`) or DomainError code (`INVALID_CALL_INPUT`,
+                `INVALID_CALL_TRANSITION`, `AGENT_NOT_ASSIGNED`, `CALL_NOT_ONGOING`,
+                `VERIFICATION_NOT_REQUIRED`, `VERIFICATION_LIMIT_REACHED`, `CALLER_NOT_VERIFIED`,
+                `INVALID_TICKET_INPUT`, `INVALID_TICKET_TRANSITION`, `TICKET_CLOSED`,
+                `TICKET_NOT_WAITING_CUSTOMER`, `TICKET_NUMBER_TAKEN`, `INVALID_STAFF_INPUT`,
+                `DUPLICATE_STAFF`, `INVALID_STAFF_STATE`, `NOT_AN_AGENT`, `INVALID_CUSTOMER_INPUT`,
+                `DUPLICATE_CUSTOMER`, `CUSTOMER_HAS_CALLS`, `INVALID_CONSENT_INPUT`, `CONSENT_ALREADY_RECORDED`).
+            message:
+              type: string
+            details:
+              description: Optional structured details (e.g. validation issue list `{ in, path, message }[]`)
+        server_time:
+          type: string
+          format: date-time
+        server_message:
+          type: string
+          description: Internal error chain (only returned in `development` and `staging`)
+
+    PageMeta:
+      type: object
+      required: [page, pageSize, total]
+      properties:
+        page: { type: integer, minimum: 1 }
+        pageSize: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+
+    # ---- Enums
+    StaffRole:
+      type: string
+      enum: [AGENT, SUPERVISOR, ADMIN]
+
+    AgentAvailability:
+      type: string
+      enum: [OFFLINE, AVAILABLE, BUSY, WRAP_UP, AWAY]
+
+    ManualAgentAvailability:
+      type: string
+      enum: [OFFLINE, AVAILABLE, AWAY]
+
+    CallerType:
+      type: string
+      enum: [AUTHENTICATED, GUEST]
+
+    CallReason:
+      type: string
+      enum: [GENERAL, LOGIN_ISSUE, BLOCK_CARD, FRAUD_REPORT]
+
+    CallStatus:
+      type: string
+      enum: [QUEUED, RINGING, ONGOING, ENDED, MISSED, CANCELLED, FAILED]
+
+    VerificationStatus:
+      type: string
+      enum: [LOGGED_IN, UNVERIFIED, VERIFIED, FAILED]
+
+    EndedBy:
+      type: string
+      enum: [CALLER, AGENT, SYSTEM]
+
+    CandidateType:
+      type: string
+      enum: [DIRECT, RELAY]
+
+    ActorType:
+      type: string
+      enum: [SYSTEM, CALLER, AGENT, SUPERVISOR, ADMIN]
+
+    CallEventType:
+      type: string
+      enum:
+        - CREATED
+        - RINGING
+        - REJECTED
+        - RING_TIMEOUT
+        - ANSWERED
+        - RECONNECTED
+        - ENDED
+        - CANCELLED
+        - MISSED
+        - FAILED
+        - VERIFIED
+        - VERIFICATION_FAILED
+        - CARD_BLOCKED
+        - FRAUD_REPORTED
+        - MEDIA_CONNECTED
+        - MEDIA_DISCONNECTED
+        - MEDIA_RECONNECTED
+        - SIGNALING_DISCONNECTED
+        - SIGNALING_RECONNECTED
+        - RECORDING_CONSENT_GIVEN
+        - RECORDING_CONSENT_DECLINED
+        - RECORDING_STARTED
+        - RECORDING_STOPPED
+        - TICKET_CREATED
+
+    CardBlockReason:
+      type: string
+      enum: [LOST, STOLEN, FRAUD, OTHER]
+
+    TicketStatus:
+      type: string
+      enum: [CREATED, IN_PROGRESS, WAITING_CUSTOMER, COMPLETED, CANCELLED]
+
+    TicketCategory:
+      type: string
+      enum: [LOGIN_ISSUE, CARD_REPLACEMENT, FRAUD_INVESTIGATION, TRANSACTION_DISPUTE, GENERAL]
+
+    TicketPriority:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, URGENT]
+
+    TicketEventType:
+      type: string
+      enum: [CREATED, ASSIGNED, STATUS_CHANGED, PUBLIC_UPDATE, INTERNAL_NOTE, CUSTOMER_REPLY]
+
+    QueuePriority:
+      type: string
+      enum: [EMERGENCY, STANDARD]
+
+    # ---- Auth & Staff
+    StaffLoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, minLength: 1, maxLength: 150, example: "agent1@bni.co.id" }
+        password: { type: string, minLength: 1, maxLength: 72, format: password, example: "AgentPass123!" }
+
+    StaffAgentProfile:
+      type: object
+      required: [employeeCode, availability, statusChangedAt]
+      properties:
+        employeeCode: { type: string, maxLength: 20, example: "AGT-001" }
+        availability: { $ref: "#/components/schemas/AgentAvailability" }
+        statusChangedAt: { type: string, format: date-time }
+
+    Staff:
+      type: object
+      required: [id, fullName, email, role, isActive, lastLoginAt, agent]
+      properties:
+        id: { type: integer, example: 2 }
+        fullName: { type: string, example: "Budi Santoso" }
+        email: { type: string, format: email, example: "agent1@bni.co.id" }
+        role: { $ref: "#/components/schemas/StaffRole" }
+        isActive: { type: boolean, example: true }
+        lastLoginAt: { type: string, format: date-time, nullable: true }
+        agent:
+          allOf:
+            - $ref: "#/components/schemas/StaffAgentProfile"
+          nullable: true
+
+    StaffSessionResponse:
+      type: object
+      required: [token, tokenType, expiresAt, staff]
+      properties:
+        token: { type: string }
+        tokenType: { type: string, enum: [Bearer] }
+        expiresAt: { type: string, format: date-time }
+        staff: { $ref: "#/components/schemas/Staff" }
+
+    GuestSessionRequest:
+      type: object
+      required: [deviceId, guestName]
+      properties:
+        deviceId: { type: string, minLength: 1, maxLength: 64, example: "ios-device-98f3a1" }
+        guestName: { type: string, minLength: 1, maxLength: 100, example: "Rina Wijaya" }
+        guestPhone: { type: string, maxLength: 20, nullable: true, example: "081234567890" }
+
+    GuestSessionResponse:
+      type: object
+      required: [token, tokenType, expiresAt, callUuid]
+      properties:
+        token: { type: string }
+        tokenType: { type: string, enum: [Bearer] }
+        expiresAt: { type: string, format: date-time }
+        callUuid: { type: string, maxLength: 26, example: "01JEX5N2B3Q9Z7K8M4R6W1V2Y3" }
+
+    CreateStaffRequest:
+      type: object
+      required: [fullName, email, password, role]
+      properties:
+        fullName: { type: string, minLength: 1, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 150 }
+        password: { type: string, minLength: 8, maxLength: 72, format: password }
+        role: { $ref: "#/components/schemas/StaffRole" }
+        employeeCode:
+          type: string
+          minLength: 1
+          maxLength: 20
+          description: Required for `AGENT`, must be omitted for `SUPERVISOR`/`ADMIN`
+
+    UpdateStaffRequest:
+      type: object
+      minProperties: 1
+      properties:
+        fullName: { type: string, minLength: 1, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 150 }
+        password: { type: string, minLength: 8, maxLength: 72, format: password }
+        employeeCode: { type: string, minLength: 1, maxLength: 20 }
+        isActive: { type: boolean }
+
+    SetAvailabilityRequest:
+      type: object
+      required: [availability]
+      properties:
+        availability: { $ref: "#/components/schemas/ManualAgentAvailability" }
+
+    ForceOfflineRequest:
+      type: object
+      properties:
+        endActiveCall:
+          type: boolean
+          default: false
+          description: Set `true` to terminate the agent's current `ONGOING` call (marks it `FAILED`)
+
+    # ---- Customers
+    Customer:
+      type: object
+      required: [id, cif, fullName, phone, hasWondrAccount]
+      properties:
+        id: { type: integer }
+        cif: { type: string, maxLength: 20, example: "CIF-100001" }
+        fullName: { type: string, maxLength: 100, example: "Nadia Putri" }
+        phone: { type: string, maxLength: 20, nullable: true, example: "081122334455" }
+        hasWondrAccount: { type: boolean }
+
+    CreateCustomerRequest:
+      type: object
+      required: [cif, fullName]
+      properties:
+        cif: { type: string, minLength: 1, maxLength: 20 }
+        fullName: { type: string, minLength: 1, maxLength: 100 }
+        phone: { type: string, minLength: 1, maxLength: 20, nullable: true }
+        wondrUserId: { type: string, minLength: 1, maxLength: 64, nullable: true }
+
+    UpdateCustomerRequest:
+      type: object
+      minProperties: 1
+      properties:
+        fullName: { type: string, minLength: 1, maxLength: 100 }
+        phone: { type: string, maxLength: 20, nullable: true }
+        wondrUserId: { type: string, maxLength: 64, nullable: true }
+
+    # ---- Calls & Realtime
+    CallContext:
+      type: object
+      description: Non-sensitive transaction/card hint from the wondr app (must not contain full card numbers, `;`, or `=`)
+      properties:
+        txRef: { type: string, minLength: 1, maxLength: 40, example: "TX-20261207-991" }
+        txType: { type: string, minLength: 1, maxLength: 40, example: "QRIS" }
+        txStatus: { type: string, minLength: 1, maxLength: 40, example: "FAILED" }
+        cardLast4: { type: string, pattern: "^\\d{4}$", example: "4321" }
+
+    StartCallRequest:
+      type: object
+      required: [callReason]
+      properties:
+        callReason: { $ref: "#/components/schemas/CallReason" }
+        context:
+          allOf:
+            - $ref: "#/components/schemas/CallContext"
+          description: Logged-in wondr customers only; forbidden for guests
+
+    IceServer:
+      type: object
+      required: [urls, username, credential]
+      properties:
+        urls:
+          type: array
+          items: { type: string, example: "turn:10.241.142.22:3478?transport=udp" }
+        username: { type: string, example: "1796638000:caller:01JEX..." }
+        credential: { type: string }
+
+    RealtimeSession:
+      type: object
+      required: [callToken, expiresAt, signalingPath, iceServers, iceExpiresAt, reconnect]
+      properties:
+        callToken: { type: string }
+        expiresAt: { type: string, format: date-time }
+        signalingPath: { type: string, example: "/ws/signaling" }
+        iceServers:
+          type: array
+          items: { $ref: "#/components/schemas/IceServer" }
+        iceExpiresAt: { type: string, format: date-time }
+        reconnect:
+          type: object
+          required: [graceSec, retryDelaysMs]
+          properties:
+            graceSec: { type: integer, example: 45 }
+            retryDelaysMs:
+              type: array
+              items: { type: integer }
+              example: [1000, 2000, 4000, 8000]
+
+    TurnCredentials:
+      type: object
+      required: [iceServers, iceExpiresAt]
+      properties:
+        iceServers:
+          type: array
+          items: { $ref: "#/components/schemas/IceServer" }
+        iceExpiresAt: { type: string, format: date-time }
+
+    CallerCall:
+      type: object
+      description: Caller-safe call projection (no agent IDs, notes, or verification internals)
+      required: [uuid, status, callReason, verificationStatus, queuedAt, answeredAt, endedAt]
+      properties:
+        uuid: { type: string, maxLength: 26 }
+        status: { $ref: "#/components/schemas/CallStatus" }
+        callReason: { $ref: "#/components/schemas/CallReason" }
+        verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
+        queuedAt: { type: string, format: date-time }
+        answeredAt: { type: string, format: date-time, nullable: true }
+        endedAt: { type: string, format: date-time, nullable: true }
+
+    StartCallResponse:
+      allOf:
+        - $ref: "#/components/schemas/CallerCall"
+        - type: object
+          required: [session]
+          properties:
+            session: { $ref: "#/components/schemas/RealtimeSession" }
+
+    StaffCall:
+      type: object
+      required:
+        - uuid
+        - callerType
+        - customerId
+        - deviceId
+        - guestName
+        - guestPhone
+        - callReason
+        - verificationStatus
+        - failedVerifications
+        - verifiedBy
+        - verifiedAt
+        - agentId
+        - status
+        - queuedAt
+        - answeredAt
+        - endedAt
+        - durationSec
+        - endedBy
+        - agentNotes
+        - candidateType
+      properties:
+        uuid: { type: string, maxLength: 26 }
+        callerType: { $ref: "#/components/schemas/CallerType" }
+        customerId: { type: integer, nullable: true }
+        deviceId: { type: string }
+        guestName: { type: string, nullable: true }
+        guestPhone: { type: string, nullable: true }
+        callReason: { $ref: "#/components/schemas/CallReason" }
+        verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
+        failedVerifications: { type: integer, minimum: 0 }
+        verifiedBy: { type: integer, nullable: true }
+        verifiedAt: { type: string, format: date-time, nullable: true }
+        agentId: { type: integer, nullable: true }
+        status: { $ref: "#/components/schemas/CallStatus" }
+        queuedAt: { type: string, format: date-time }
+        answeredAt: { type: string, format: date-time, nullable: true }
+        endedAt: { type: string, format: date-time, nullable: true }
+        durationSec: { type: integer, nullable: true }
+        endedBy:
+          allOf:
+            - $ref: "#/components/schemas/EndedBy"
+          nullable: true
+        agentNotes: { type: string, nullable: true }
+        candidateType:
+          allOf:
+            - $ref: "#/components/schemas/CandidateType"
+          nullable: true
+
+    AnswerCallResponse:
+      allOf:
+        - $ref: "#/components/schemas/StaffCall"
+        - type: object
+          required: [session]
+          properties:
+            session: { $ref: "#/components/schemas/RealtimeSession" }
+
+    QueuePosition:
+      type: object
+      required: [status, position]
+      properties:
+        status: { $ref: "#/components/schemas/CallStatus" }
+        position: { type: integer, minimum: 1, nullable: true }
+
+    CallEvent:
+      type: object
+      required: [type, actorType, actorId, detail, occurredAt]
+      properties:
+        type: { $ref: "#/components/schemas/CallEventType" }
+        actorType: { $ref: "#/components/schemas/ActorType" }
+        actorId: { type: integer, nullable: true }
+        detail: { type: string, nullable: true }
+        occurredAt: { type: string, format: date-time }
+
+    EndCallRequest:
+      type: object
+      properties:
+        notes: { type: string, maxLength: 1000 }
+
+    UpdateNotesRequest:
+      type: object
+      required: [notes]
+      properties:
+        notes: { type: string, maxLength: 1000 }
+
+    VerifyCallerRequest:
+      type: object
+      required: [phone, birthDate, motherMaidenName]
+      properties:
+        phone: { type: string, minLength: 1, maxLength: 20, example: "081122334455" }
+        birthDate: { type: string, format: date, example: "1995-05-14" }
+        motherMaidenName: { type: string, minLength: 1, maxLength: 100, example: "Siti Aminah" }
+
+    VerificationResponse:
+      type: object
+      required: [match, verificationStatus, attemptsLeft]
+      properties:
+        match: { type: boolean }
+        verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
+        attemptsLeft: { type: integer, minimum: 0, maximum: 3 }
+
+    Card:
+      type: object
+      required: [id, cardType, maskedNumber, status, maskedAccountNumber]
+      properties:
+        id: { type: integer, example: 101 }
+        cardType: { type: string, example: "DEBIT_PLATINUM" }
+        maskedNumber: { type: string, example: "5264-****-****-4321" }
+        status: { type: string, example: "ACTIVE" }
+        maskedAccountNumber: { type: string, example: "******8890" }
+
+    BlockCardRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { $ref: "#/components/schemas/CardBlockReason" }
+
+    CardBlockedResponse:
+      type: object
+      required: [cardId, blockRef, blockedAt]
+      properties:
+        cardId: { type: integer }
+        blockRef: { type: string, example: "BLK-20261207-0001" }
+        blockedAt: { type: string, format: date-time }
+
+    ReportFraudRequest:
+      type: object
+      required: [summary]
+      properties:
+        summary: { type: string, minLength: 1, maxLength: 500 }
+
+    # ---- Mini-Tickets
+    CreateTicketRequest:
+      type: object
+      required: [callUuid, subject, description]
+      properties:
+        callUuid: { type: string, minLength: 1, maxLength: 26 }
+        category: { $ref: "#/components/schemas/TicketCategory" }
+        priority: { $ref: "#/components/schemas/TicketPriority" }
+        subject: { type: string, minLength: 1, maxLength: 150 }
+        description: { type: string, minLength: 1, maxLength: 1000 }
+
+    UpdateTicketRequest:
+      type: object
+      properties:
+        status: { $ref: "#/components/schemas/TicketStatus" }
+        assignedTo: { type: integer, minimum: 1 }
+        priority: { $ref: "#/components/schemas/TicketPriority" }
+        message: { type: string, minLength: 1, maxLength: 1000 }
+        resolutionNotes: { type: string, minLength: 1, maxLength: 1000 }
+
+    AddTicketNoteRequest:
+      type: object
+      required: [message, isPublic]
+      properties:
+        message: { type: string, minLength: 1, maxLength: 1000 }
+        isPublic: { type: boolean }
+
+    ReplyToTicketRequest:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string, minLength: 1, maxLength: 1000 }
+
+    LookupGuestTicketRequest:
+      type: object
+      required: [ticketNumber, phone]
+      properties:
+        ticketNumber: { type: string, minLength: 1, maxLength: 30, example: "TKT-20261207-0001" }
+        phone: { type: string, minLength: 1, maxLength: 20, example: "081234567890" }
+
+    RequestCallbackRequest:
+      type: object
+      properties:
+        phone: { type: string, minLength: 1, maxLength: 20, example: "081234567890" }
+
+    StaffTicket:
+      type: object
+      required:
+        - ticketNumber
+        - subject
+        - category
+        - priority
+        - status
+        - callUuid
+        - customer
+        - contactPhone
+        - createdBy
+        - assignedTo
+        - resolutionNotes
+        - slaDueAt
+        - overdue
+        - resolvedAt
+        - createdAt
+        - updatedAt
+      properties:
+        ticketNumber: { type: string, example: "TKT-20261207-0001" }
+        subject: { type: string }
+        category: { $ref: "#/components/schemas/TicketCategory" }
+        priority: { $ref: "#/components/schemas/TicketPriority" }
+        status: { $ref: "#/components/schemas/TicketStatus" }
+        callUuid: { type: string, nullable: true }
+        customer:
+          type: object
+          nullable: true
+          required: [cif, fullName]
+          properties:
+            cif: { type: string }
+            fullName: { type: string }
+        contactPhone: { type: string, nullable: true }
+        createdBy: { type: integer, nullable: true }
+        assignedTo:
+          type: object
+          nullable: true
+          required: [id, fullName]
+          properties:
+            id: { type: integer }
+            fullName: { type: string }
+        resolutionNotes: { type: string, nullable: true }
+        slaDueAt: { type: string, format: date-time }
+        overdue: { type: boolean }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    StaffTicketEvent:
+      type: object
+      required: [type, fromStatus, toStatus, actorType, actorId, actorName, isPublic, message, occurredAt]
+      properties:
+        type: { $ref: "#/components/schemas/TicketEventType" }
+        fromStatus:
+          allOf:
+            - $ref: "#/components/schemas/TicketStatus"
+          nullable: true
+        toStatus:
+          allOf:
+            - $ref: "#/components/schemas/TicketStatus"
+          nullable: true
+        actorType: { $ref: "#/components/schemas/ActorType" }
+        actorId: { type: integer, nullable: true }
+        actorName: { type: string, nullable: true }
+        isPublic: { type: boolean }
+        message: { type: string, nullable: true }
+        occurredAt: { type: string, format: date-time }
+
+    StaffTicketDetail:
+      allOf:
+        - $ref: "#/components/schemas/StaffTicket"
+        - type: object
+          required: [description, events]
+          properties:
+            description: { type: string }
+            events:
+              type: array
+              items: { $ref: "#/components/schemas/StaffTicketEvent" }
+
+    CustomerTicket:
+      type: object
+      description: Customer/guest-safe ticket projection (never includes internal description, staff info, or contactPhone)
+      required:
+        - ticketNumber
+        - subject
+        - category
+        - status
+        - stage
+        - stageLabel
+        - needsAction
+        - slaDueAt
+        - resolutionNotes
+        - createdAt
+        - updatedAt
+      properties:
+        ticketNumber: { type: string, example: "TKT-20261207-0001" }
+        subject: { type: string }
+        category: { $ref: "#/components/schemas/TicketCategory" }
+        status: { $ref: "#/components/schemas/TicketStatus" }
+        stage:
+          type: integer
+          enum: [1, 2, 3]
+          description: "3-step customer stepper: 1=Dibuat, 2=Diproses, 3=Selesai/Dibatalkan"
+        stageLabel:
+          type: string
+          enum: [Dibuat, Diproses, Selesai, Dibatalkan]
+        needsAction:
+          type: boolean
+          description: "`true` when `status === 'WAITING_CUSTOMER'` (show reply action to customer)"
+        slaDueAt: { type: string, format: date-time, nullable: true }
+        resolutionNotes: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CustomerTicketEvent:
+      type: object
+      required: [type, status, message, time, fromBank]
+      properties:
+        type:
+          type: string
+          enum: [CREATED, STATUS_CHANGED, PUBLIC_UPDATE, CUSTOMER_REPLY]
+        status:
+          allOf:
+            - $ref: "#/components/schemas/TicketStatus"
+          nullable: true
+        message: { type: string, nullable: true }
+        time: { type: string, format: date-time }
+        fromBank: { type: boolean }
+
+    CustomerTicketDetail:
+      allOf:
+        - $ref: "#/components/schemas/CustomerTicket"
+        - type: object
+          required: [events]
+          properties:
+            events:
+              type: array
+              items: { $ref: "#/components/schemas/CustomerTicketEvent" }
+
+    # ---- Supervisor Dashboard
+    DashboardSnapshot:
+      type: object
+      required: [queue, activeCalls, today, agents, tickets, generatedAt]
+      properties:
+        queue:
+          type: object
+          required: [emergency, standard, averageWaitSec, longestWaitSec, emergencySlaBreached, calls]
+          properties:
+            emergency: { type: integer, minimum: 0 }
+            standard: { type: integer, minimum: 0 }
+            averageWaitSec: { type: number }
+            longestWaitSec: { type: number }
+            emergencySlaBreached:
+              type: boolean
+              description: "`true` if any emergency call has waited > 30s"
+            calls:
+              type: array
+              description: First 50 waiting calls in dispatch order
+              items:
+                type: object
+                required: [uuid, position, callReason, priority, callerType, waitSec, status]
+                properties:
+                  uuid: { type: string }
+                  position: { type: integer, minimum: 1 }
+                  callReason: { $ref: "#/components/schemas/CallReason" }
+                  priority: { $ref: "#/components/schemas/QueuePriority" }
+                  callerType: { $ref: "#/components/schemas/CallerType" }
+                  waitSec: { type: number }
+                  status: { type: string, enum: [QUEUED] }
+        activeCalls: { type: integer, minimum: 0 }
+        today:
+          type: object
+          description: Asia/Jakarta (WIB) calendar day stats
+          required:
+            - total
+            - ended
+            - missed
+            - cancelled
+            - failed
+            - abandonedRatePct
+            - averageHandleSec
+            - averageAnswerSec
+          properties:
+            total: { type: integer, minimum: 0 }
+            ended: { type: integer, minimum: 0 }
+            missed: { type: integer, minimum: 0 }
+            cancelled: { type: integer, minimum: 0 }
+            failed: { type: integer, minimum: 0 }
+            abandonedRatePct: { type: number }
+            averageHandleSec: { type: number, nullable: true }
+            averageAnswerSec:
+              type: object
+              required: [emergency, standard]
+              properties:
+                emergency: { type: number, nullable: true }
+                standard: { type: number, nullable: true }
+        agents:
+          type: object
+          required: [counts, roster]
+          properties:
+            counts:
+              type: object
+              required: [OFFLINE, AVAILABLE, BUSY, WRAP_UP, AWAY]
+              properties:
+                OFFLINE: { type: integer, minimum: 0 }
+                AVAILABLE: { type: integer, minimum: 0 }
+                BUSY: { type: integer, minimum: 0 }
+                WRAP_UP: { type: integer, minimum: 0 }
+                AWAY: { type: integer, minimum: 0 }
+            roster:
+              type: array
+              items:
+                type: object
+                required: [id, fullName, employeeCode, availability, statusChangedAt, currentCallUuid]
+                properties:
+                  id: { type: integer }
+                  fullName: { type: string }
+                  employeeCode: { type: string }
+                  availability: { $ref: "#/components/schemas/AgentAvailability" }
+                  statusChangedAt: { type: string, format: date-time }
+                  currentCallUuid: { type: string, nullable: true }
+        tickets:
+          type: object
+          required: [open, overdue, unassigned]
+          properties:
+            open: { type: integer, minimum: 0 }
+            overdue: { type: integer, minimum: 0 }
+            unassigned: { type: integer, minimum: 0 }
+        generatedAt: { type: string, format: date-time }
+
+    DashboardAlert:
+      type: object
+      required: [kind, callUuid, agentId, at]
+      properties:
+        kind:
+          type: string
+          enum: [VERIFICATION_FAILED, FRAUD_REPORTED]
+        callUuid: { type: string }
+        agentId: { type: integer, nullable: true }
+        at: { type: string, format: date-time }
+
+    CallbackItem:
+      type: object
+      required: [uuid, status, callReason, callerName, callbackPhone, cif, endedAt, ticketNumber]
+      properties:
+        uuid: { type: string }
+        status: { type: string, enum: [MISSED, FAILED] }
+        callReason: { $ref: "#/components/schemas/CallReason" }
+        callerName: { type: string, nullable: true }
+        callbackPhone: { type: string, nullable: true }
+        cif: { type: string, nullable: true }
+        endedAt: { type: string, format: date-time }
+        ticketNumber: { type: string, nullable: true }

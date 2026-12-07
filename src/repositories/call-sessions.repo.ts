@@ -4,10 +4,12 @@ import {
   CallSession,
   CallUuid,
   toCallSessionSummary,
+  type CallColumn,
   type CallerType,
   type CallReason,
   type CallSessionSummary,
   type CallStatus,
+  type CandidateType,
   type EndedBy,
   type VerificationStatus,
 } from "../entities/call/call-session.entity";
@@ -25,7 +27,16 @@ export type ListCustomerCallsParams = {
   pageSize: number;
 };
 
-/** Everything use cases can do with CALL_SESSION + CALL_EVENT (one CallSession entity = one row + its events). */
+/** The call that makes a new one a 409 (spec rule #1): enough to tell whether it is the same caller's. */
+export type ActiveCallRef = { uuid: string; callerType: CallerType; customerId: number | null; deviceId: string };
+
+/**
+ * Everything use cases can do with CALL_SESSION + CALL_EVENT (one CallSession entity = one row + its events).
+ *
+ * Lock order: a transaction that changes both an agent and a call updates the AGENT/STAFF_USER rows first and the
+ * CALL_SESSION row last (that is the order of the UPDATEs, loads take no lock). Every use case follows it, dispatch
+ * included, so two transactions can never wait for each other.
+ */
 export interface CallSessionRepository {
   // ---- Entity (write side): runs inside the caller's transaction `tx`
   findByUuid(tx: Tx, uuid: CallUuid): Promise<CallSession | null>;
@@ -40,16 +51,25 @@ export interface CallSessionRepository {
   /** Calls RINGING since before `cutoff`, by their latest RINGING event (spec rule #11). */
   findRingingSince(tx: Tx, cutoff: Date): Promise<CallSession[]>;
 
-  /** Calls QUEUED since before `cutoff` (spec rule #12). */
-  findQueuedSince(tx: Tx, cutoff: Date): Promise<CallSession[]>;
-
-  /** Spec rule #1: is there a QUEUED/RINGING/ONGOING call for this customer (when given) or device? */
-  hasActiveCall(tx: Tx, by: { customerId: number | null; deviceId: string }): Promise<boolean>;
+  /**
+   * QUEUED calls that waited too long (spec rule #12): BLOCK_CARD/FRAUD_REPORT since before `emergency`, every
+   * other reason since before `standard`. queued_at is never reset by a reject or a ring timeout.
+   */
+  findQueuedSince(tx: Tx, cutoffs: { emergency: Date; standard: Date }): Promise<CallSession[]>;
 
   /**
-   * INSERT a new call or UPDATE an existing one (conditional on its loadedVersion), then insert its
-   * pending events as CALL_EVENT rows, all in `tx` (spec rule #14). Throws a 409 conflict if the row
-   * changed since it was loaded.
+   * Spec rule #1: a QUEUED/RINGING/ONGOING call for this customer (when given) or device. When both match,
+   * the call that matches both is returned. The unique indexes ux_call_active_* are the real guard (ORA-00001).
+   */
+  findActiveCall(tx: Tx, by: { customerId: number | null; deviceId: string }): Promise<ActiveCallRef | null>;
+
+  /** The RINGING or ONGOING call of an agent, if any (at most one: ux_call_active_agent). */
+  findActiveByAgent(tx: Tx, agentId: number): Promise<CallSession | null>;
+
+  /**
+   * INSERT a new call, or UPDATE only the columns that changed (`call.changedColumns()`), conditional on the
+   * loaded status, verification status and agent; then insert the pending events as CALL_EVENT rows, all in
+   * `tx` (spec rule #14). Zero rows updated means another request got there first: 409 conflict.
    */
   save(tx: Tx, call: CallSession): Promise<void>;
 
@@ -61,6 +81,10 @@ export interface CallSessionRepository {
   listEvents(callId: number): Promise<CallEventView[]>;
   /** 1-based position among QUEUED calls, in dispatch order. Only meaningful while the call is QUEUED. */
   queuePosition(callId: number): Promise<number>;
+  /** Every QUEUED call with its position, in dispatch order, in one query. */
+  listQueuePositions(): Promise<{ uuid: string; position: number }[]>;
+  /** ONGOING calls whose audio connected at least once (candidate_type is set), for restart recovery. */
+  listOngoingWithMedia(): Promise<{ uuid: string; agentId: number }[]>;
 }
 
 // Tables CALL_SESSION + CALL_EVENT (db/01-ddl.sql). Oracle returns column names in UPPERCASE.
@@ -84,6 +108,7 @@ type CallSessionRow = {
   DURATION_SEC: number | null;
   ENDED_BY: string | null;
   AGENT_NOTES: string | null;
+  CANDIDATE_TYPE: string | null;
   FAILED_VERIFICATIONS: number;
 };
 
@@ -91,7 +116,7 @@ type EventRow = { EVENT_TYPE: string; ACTOR_TYPE: string; ACTOR_ID: number | nul
 
 const COLUMNS = `cs.id, cs.call_uuid, cs.caller_type, cs.customer_id, cs.device_id, cs.guest_name, cs.guest_phone,
   cs.call_reason, cs.verification_status, cs.verified_by, cs.verified_at, cs.agent_id, cs.status, cs.queued_at,
-  cs.answered_at, cs.ended_at, cs.duration_sec, cs.ended_by, cs.agent_notes`;
+  cs.answered_at, cs.ended_at, cs.duration_sec, cs.ended_by, cs.agent_notes, cs.candidate_type`;
 
 // Spec rule #6: failed attempts are counted from CALL_EVENT, not stored on the session.
 // Only use it on a handful of rows (CALL_EVENT.call_id has no index).
@@ -102,6 +127,24 @@ const SELECT_ALL = `SELECT ${COLUMNS}, ${FAILED_VERIFICATIONS} FROM CALL_SESSION
 
 /** Dispatch order (spec rule #13): emergencies first, then oldest; id breaks ties. */
 const PRIORITY = (alias: string) => `CASE WHEN ${alias}.call_reason IN ('BLOCK_CARD', 'FRAUD_REPORT') THEN 0 ELSE 1 END`;
+
+/** SQL column of every column save() may UPDATE (the Record type makes a new CallColumn a compile error here). */
+const UPDATABLE: Record<CallColumn, string> = {
+  customerId: "customer_id",
+  guestName: "guest_name",
+  guestPhone: "guest_phone",
+  verificationStatus: "verification_status",
+  verifiedBy: "verified_by",
+  verifiedAt: "verified_at",
+  agentId: "agent_id",
+  status: "status",
+  answeredAt: "answered_at",
+  endedAt: "ended_at",
+  durationSec: "duration_sec",
+  endedBy: "ended_by",
+  agentNotes: "agent_notes",
+  candidateType: "candidate_type",
+};
 
 function toEntity(row: CallSessionRow): CallSession {
   return CallSession.restore(
@@ -125,6 +168,7 @@ function toEntity(row: CallSessionRow): CallSession {
       durationSec: row.DURATION_SEC,
       endedBy: row.ENDED_BY as EndedBy | null,
       agentNotes: row.AGENT_NOTES,
+      candidateType: row.CANDIDATE_TYPE as CandidateType | null,
     },
     row.FAILED_VERIFICATIONS,
   );
@@ -177,27 +221,43 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
       return rows.map(toEntity);
     },
 
-    async findQueuedSince(tx, cutoff) {
+    async findQueuedSince(tx, { emergency, standard }) {
       const { rows = [] } = await query<CallSessionRow>(
-        `${SELECT_ALL} WHERE cs.status = 'QUEUED' AND cs.queued_at < :cutoff ORDER BY cs.queued_at, cs.id`,
-        { cutoff },
+        `${SELECT_ALL}
+          WHERE cs.status = 'QUEUED'
+            AND ((cs.call_reason IN ('BLOCK_CARD', 'FRAUD_REPORT') AND cs.queued_at < :emergency)
+              OR (cs.call_reason NOT IN ('BLOCK_CARD', 'FRAUD_REPORT') AND cs.queued_at < :standard))
+          ORDER BY cs.queued_at, cs.id`,
+        { emergency, standard },
         {},
         tx,
       );
       return rows.map(toEntity);
     },
 
-    async hasActiveCall(tx, { customerId, deviceId }) {
-      const { rows = [] } = await query(
-        `SELECT 1 AS found FROM CALL_SESSION
+    async findActiveCall(tx, { customerId, deviceId }) {
+      const { rows = [] } = await query<{ CALL_UUID: string; CALLER_TYPE: string; CUSTOMER_ID: number | null; DEVICE_ID: string }>(
+        `SELECT call_uuid, caller_type, customer_id, device_id FROM CALL_SESSION
           WHERE status IN ('QUEUED', 'RINGING', 'ONGOING')
             AND (device_id = :deviceId OR customer_id = :customerId)
+          ORDER BY CASE WHEN device_id = :deviceId AND customer_id = :customerId THEN 0 ELSE 1 END, id
           FETCH FIRST 1 ROW ONLY`,
         { deviceId, customerId },
         {},
         tx,
       );
-      return rows.length > 0;
+      const row = rows[0];
+      return row ? { uuid: row.CALL_UUID, callerType: row.CALLER_TYPE as CallerType, customerId: row.CUSTOMER_ID, deviceId: row.DEVICE_ID } : null;
+    },
+
+    async findActiveByAgent(tx, agentId) {
+      const { rows = [] } = await query<CallSessionRow>(
+        `${SELECT_ALL} WHERE cs.agent_id = :agentId AND cs.status IN ('RINGING', 'ONGOING') FETCH FIRST 1 ROW ONLY`,
+        { agentId },
+        {},
+        tx,
+      );
+      return rows[0] ? toEntity(rows[0]) : null;
     },
 
     async save(tx, call) {
@@ -210,10 +270,10 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         const result = await query<{ id: number[] }>(
           `INSERT INTO CALL_SESSION (call_uuid, caller_type, customer_id, device_id, guest_name, guest_phone, call_reason,
              verification_status, verified_by, verified_at, agent_id, status, queued_at, answered_at, ended_at,
-             duration_sec, ended_by, agent_notes)
+             duration_sec, ended_by, agent_notes, candidate_type)
            VALUES (:uuid, :callerType, :customerId, :deviceId, :guestName, :guestPhone, :callReason,
              :verificationStatus, :verifiedBy, :verifiedAt, :agentId, :status, :queuedAt, :answeredAt, :endedAt,
-             :durationSec, :endedBy, :agentNotes)
+             :durationSec, :endedBy, :agentNotes, :candidateType)
            RETURNING id INTO :id`,
           {
             uuid: s.uuid.value,
@@ -234,6 +294,7 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
             durationSec: s.durationSec,
             endedBy: s.endedBy,
             agentNotes: s.agentNotes,
+            candidateType: s.candidateType,
             id: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
           },
           {},
@@ -242,34 +303,21 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         id = result.outBinds!.id[0]!;
       } else {
         // Conditional on what was loaded: another request that changed the call first wins (409 here).
-        // Also runs when only events were added (e.g. CARD_BLOCKED), so the row lock serialises them.
+        // Only the changed columns are SET, so a media event does not overwrite notes written meanwhile.
+        // With nothing to change (e.g. only CARD_BLOCKED events) it still runs, `status = status`, so the
+        // condition is checked and the row lock serialises the writers.
         // call_uuid, caller_type, device_id, call_reason and queued_at never change, so they are not updated.
         id = s.id!;
+        const changed = call.changedColumns();
+        const sets = changed.map((column) => `${UPDATABLE[column]} = :set_${column}`);
+        const binds: Record<string, unknown> = { id, loadedStatus: loaded.status, loadedVerification: loaded.verificationStatus, loadedAgent: loaded.agentId };
+        for (const column of changed) binds[`set_${column}`] = s[column];
         const result = await query(
           `UPDATE CALL_SESSION
-              SET customer_id = :customerId, guest_name = :guestName, guest_phone = :guestPhone,
-                  verification_status = :verificationStatus, verified_by = :verifiedBy, verified_at = :verifiedAt,
-                  agent_id = :agentId, status = :status, answered_at = :answeredAt, ended_at = :endedAt,
-                  duration_sec = :durationSec, ended_by = :endedBy, agent_notes = :agentNotes
-            WHERE id = :id AND status = :loadedStatus AND verification_status = :loadedVerification`,
-          {
-            customerId: s.customerId,
-            guestName: s.guestName,
-            guestPhone: s.guestPhone,
-            verificationStatus: s.verificationStatus,
-            verifiedBy: s.verifiedBy,
-            verifiedAt: s.verifiedAt,
-            agentId: s.agentId,
-            status: s.status,
-            answeredAt: s.answeredAt,
-            endedAt: s.endedAt,
-            durationSec: s.durationSec,
-            endedBy: s.endedBy,
-            agentNotes: s.agentNotes,
-            id,
-            loadedStatus: loaded.status,
-            loadedVerification: loaded.verificationStatus,
-          },
+              SET ${sets.length > 0 ? sets.join(", ") : "status = status"}
+            WHERE id = :id AND status = :loadedStatus AND verification_status = :loadedVerification
+              AND (agent_id = :loadedAgent OR (agent_id IS NULL AND :loadedAgent IS NULL))`,
+          binds as oracledb.BindParameters,
           {},
           tx,
         );
@@ -363,6 +411,23 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         { callId },
       );
       return rows[0]!.POSITION;
+    },
+
+    async listQueuePositions() {
+      const { rows = [] } = await query<{ CALL_UUID: string; POSITION: number }>(
+        `SELECT cs.call_uuid, ROW_NUMBER() OVER (ORDER BY ${PRIORITY("cs")}, cs.queued_at, cs.id) AS position
+           FROM CALL_SESSION cs
+          WHERE cs.status = 'QUEUED'
+          ORDER BY position`,
+      );
+      return rows.map((r) => ({ uuid: r.CALL_UUID, position: r.POSITION }));
+    },
+
+    async listOngoingWithMedia() {
+      const { rows = [] } = await query<{ CALL_UUID: string; AGENT_ID: number }>(
+        `SELECT call_uuid, agent_id FROM CALL_SESSION WHERE status = 'ONGOING' AND candidate_type IS NOT NULL ORDER BY id`,
+      );
+      return rows.map((r) => ({ uuid: r.CALL_UUID, agentId: r.AGENT_ID }));
     },
   };
   return Object.freeze(db);

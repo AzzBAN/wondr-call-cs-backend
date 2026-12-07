@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>wondr Care · Interactive Mockup Portal</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .portal { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 16px; gap: 24px; }
+    .portal-grid { display: grid; grid-template-columns: repeat(2, minmax(280px, 380px)); gap: 18px; width: 100%; max-width: 780px; }
+    @media (max-width: 680px) { .portal-grid { grid-template-columns: 1fr; } }
+    .portal-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 24px;
+      display: flex; flex-direction: column; gap: 12px; transition: border-color 140ms ease, transform 140ms ease;
+    }
+    .portal-card:hover { border-color: var(--bni-teal); transform: translateY(-2px); }
+    .portal-icon { font-size: 30px; }
+    .portal-card h2 { margin: 0; font-size: 18px; }
+    .portal-card ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+  </style>
+</head>
+<body>
+  <div class="portal">
+    <div style="text-align:center;max-width:620px;">
+      <div class="badge badge-teal" style="margin-bottom:10px;">Phase 1 &amp; 1.5 · Live Backend + SFU + coturn</div>
+      <h1 style="margin:0 0 8px;font-size:26px;">wondr Care · Interactive Mockup</h1>
+      <p class="muted" style="margin:0;">
+        Open both views side-by-side to test real 2-way WebRTC voice (Direct or forced <code>coturn</code> relay), Button-1 recording consent, Core Banking verification &amp; card blocking, Mini-Tickets, and the live Supervisor SSE wallboard.
+      </p>
+    </div>
+
+    <div class="portal-grid">
+      <div class="portal-card">
+        <div class="portal-icon">🎧</div>
+        <h2>1. Full Agents Workspace</h2>
+        <ul>
+          <li>Staff login (Agent, Supervisor, Admin) &amp; 5-state availability bar (<code>WRAP_UP</code> + Ready Now)</li>
+          <li>Live Socket.IO incoming call screen-pop, 2-way WebRTC voice &amp; VU meters</li>
+          <li>Zero-knowledge guest verification, debit card blocking, fraud reports &amp; audit timeline</li>
+          <li>Mini-Tickets triage board, Supervisor live SSE wallboard + alerts &amp; Admin staff CRUD</li>
+        </ul>
+        <div style="margin-top:auto;padding-top:8px;">
+          <a class="btn" href="/agent" target="_blank" style="width:100%;">Open Full Agent View ↗</a>
+        </div>
+      </div>
+
+      <div class="portal-card">
+        <div class="portal-icon">📱</div>
+        <h2>2. Full Client View (wondr Mobile)</h2>
+        <ul>
+          <li>Dual calling mode: Guest (pre-login) &amp; Authenticated Wondr RS256 login + transaction context</li>
+          <li>Priority waiting room with live queue position, cancel &amp; callback ticket request</li>
+          <li>Active 2-way WebRTC voice, Button-1 recording consent &amp; live action cards</li>
+          <li>3-step Mini-Ticket tracker + reply box, Guest ticket lookup &amp; Call history</li>
+        </ul>
+        <div style="margin-top:auto;padding-top:8px;">
+          <a class="btn btn-orange" href="/client" target="_blank" style="width:100%;">Open Full Client View ↗</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="small muted">
+      Prerequisites: <code>bun run turn:up</code> and <code>bun run dev:all</code> running on <code>:3000</code>, <code>:4000</code>, <code>:4100</code>.
+    </div>
+  </div>
+</body>
+</html>

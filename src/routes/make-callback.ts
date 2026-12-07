@@ -1,6 +1,21 @@
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
 import type { Controller, HttpRequest } from "../controllers/http";
 import { sendSuccess } from "./response";
+
+/** `req` as a plain HttpRequest, with the identity a policy set. Shared with make-stream-callback.ts. */
+export function toHttpRequest(req: Request): HttpRequest {
+  return {
+    method: req.method,
+    path: req.path,
+    params: req.params,
+    query: req.query,
+    body: req.body,
+    staffId: req.staffId ?? null,
+    staffRole: req.staffRole ?? null,
+    caller: req.caller ?? null,
+    ip: req.ip ?? "unknown",
+  };
+}
 
 /**
  * The only bridge between Express and controllers:
@@ -10,17 +25,8 @@ import { sendSuccess } from "./response";
  */
 export function makeCallback(controller: Controller): RequestHandler {
   return async (req, res, next) => {
-    const httpRequest: HttpRequest = {
-      method: req.method,
-      path: req.path,
-      params: req.params,
-      query: req.query,
-      body: req.body,
-      staffId: req.staffId ?? null,
-      caller: req.caller ?? null,
-    };
     try {
-      const { statusCode, body } = await controller(httpRequest);
+      const { statusCode, body } = await controller(toHttpRequest(req));
       sendSuccess(res, body, statusCode);
     } catch (err) {
       next(err);

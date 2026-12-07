@@ -1,0 +1,44 @@
+# Postman Collections & Automated Runs (`wondr Care`)
+
+This folder contains the full Postman setup for the **Phase 1 + Phase 1.5** backend (CS API, Wondr Core Simulator, and mediasoup SFU):
+
+| File | Purpose |
+| --- | --- |
+| [`wondr-call-cs.postman_collection.json`](./wondr-call-cs.postman_collection.json) | **Full API Reference Collection** (11 folders, 76 requests) covering every HTTP endpoint across CS Backend (`:3000`), `core-sim` (`:4000`), and `sfu` (`:4100`), with Bearer JWT auth and auto-saved tokens/IDs. |
+| [`wondr-call-cs-e2e-runner.postman_collection.json`](./wondr-call-cs-e2e-runner.postman_collection.json) | **Automated E2E Postman Runner Suite** (8 folders, 72 requests) designed to execute sequentially top-to-bottom in Postman Collection Runner or Postman CLI with full `pm.test(...)` assertions and repeat-run safety. |
+| [`wondr-local.postman_environment.json`](./wondr-local.postman_environment.json) | **Local Development Environment** with default URLs (`:3000`, `:4000`, `:4100`) and seeded test customer (`SIM-CIF-03`). |
+
+## Setup
+
+1. Ensure Oracle (`CS_APP`) is migrated, dev staff are seeded, and services are running:
+   ```bash
+   bun run db:migrate
+   DEV_STAFF_PASSWORD='DevPassword123!' bun run db:seed-dev-staff
+   bun run turn:up
+   bun run dev:all
+   ```
+2. Set `sfuApiKey` in `wondr-local.postman_environment.json` (or in Postman UI) to match `SFU_API_KEY` in `.env` (and `coreApiKey` if `CORE_BANKING_API_KEY` is set).
+
+## Running in Postman UI
+
+1. Import `wondr-call-cs-e2e-runner.postman_collection.json`, `wondr-call-cs.postman_collection.json`, and `wondr-local.postman_environment.json`.
+2. Select environment **`wondr Care · Local (Phase 1.5)`**.
+3. Open **`wondr Care · E2E Postman Runner (Phase 1.5)`** → click **Run** → **Run collection**.
+
+## Running via Postman CLI
+
+With `bun run dev:all` running:
+
+```bash
+bun run postman:run
+```
+
+Or invoke `postman` directly:
+
+```bash
+postman collection run postman/wondr-call-cs-e2e-runner.postman_collection.json \
+  -e postman/wondr-local.postman_environment.json \
+  --env-var "sfuApiKey=$(grep '^SFU_API_KEY=' .env | cut -d= -f2)"
+```
+
+> **Realtime endpoints:** `GET /api/dashboard/stream` (SSE) and Socket.IO `/ws/signaling` are long-lived streams; test SSE manually via the **Supervisor Dashboard** folder in `wondr-call-cs.postman_collection.json` and Socket.IO/WebRTC per [`docs/realtime-api.md`](../docs/realtime-api.md).

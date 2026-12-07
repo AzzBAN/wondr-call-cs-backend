@@ -2,14 +2,24 @@ import { InvalidStaffInput, InvalidStaffState, NotAnAgent } from "./staff.errors
 
 // Values must match the CHECK constraints in db/01-ddl.sql exactly.
 
-export const STAFF_ROLES = ["AGENT", "ADMIN"] as const;
+export const STAFF_ROLES = ["AGENT", "SUPERVISOR", "ADMIN"] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
 
-export const AGENT_AVAILABILITIES = ["OFFLINE", "AVAILABLE", "BUSY", "AWAY"] as const;
+export const AGENT_AVAILABILITIES = ["OFFLINE", "AVAILABLE", "BUSY", "WRAP_UP", "AWAY"] as const;
 export type AgentAvailability = (typeof AGENT_AVAILABILITIES)[number];
 
+/** What an agent may pick for themselves. BUSY and WRAP_UP are set by the system (calls). */
 export const MANUAL_AGENT_AVAILABILITIES = ["OFFLINE", "AVAILABLE", "AWAY"] as const;
 export type ManualAgentAvailability = (typeof MANUAL_AGENT_AVAILABILITIES)[number];
+
+/**
+ * Why a call let go of its agent; decides where the agent goes next (PRD §5.2.A):
+ * - CONVERSATION_OVER (ENDED, FAILED): WRAP_UP, a short buffer for notes and a ticket.
+ * - RING_ENDED (declined, or the caller/supervisor cancelled while ringing): AVAILABLE, the agent did nothing wrong.
+ * - RING_TIMEOUT: AWAY, so an unattended browser cannot trap callers in a ring loop.
+ * An inactive account, or an agent whose browser is gone, always goes OFFLINE.
+ */
+export type CallRelease = "CONVERSATION_OVER" | "RING_ENDED" | "RING_TIMEOUT";
 
 /** The AGENT row: only staff with role AGENT have one (spec rule #10). */
 export type AgentProfile = {
@@ -40,7 +50,7 @@ export type RegisterStaffInput = {
   email: string;
   passwordHash: string;
   role: StaffRole;
-  /** Required for AGENT, must be absent for ADMIN. */
+  /** Required for AGENT, must be absent for SUPERVISOR and ADMIN. */
   employeeCode?: string | null;
   now: Date;
 };
@@ -68,7 +78,7 @@ export class Staff {
   static register(input: RegisterStaffInput): Staff {
     const employeeCode = optionalText(input.employeeCode, 20, "employeeCode");
     if (input.role === "AGENT" && employeeCode === null) throw new InvalidStaffInput("employeeCode is required for an AGENT");
-    if (input.role === "ADMIN" && employeeCode !== null) throw new InvalidStaffInput("An ADMIN has no employeeCode");
+    if (input.role !== "AGENT" && employeeCode !== null) throw new InvalidStaffInput(`The ${input.role} role has no employeeCode`);
 
     return new Staff(
       {
@@ -98,6 +108,12 @@ export class Staff {
   get email(): string {
     return this.state.email;
   }
+  get isActive(): boolean {
+    return this.state.isActive;
+  }
+  get availability(): AgentAvailability | null {
+    return this.state.agent?.availability ?? null;
+  }
   get role(): StaffRole {
     return this.state.role;
   }
@@ -117,23 +133,66 @@ export class Staff {
     this.loadedAvailability = this.state.agent?.availability ?? null;
   }
 
+  /** The agent's own choice. From WRAP_UP all three are allowed ("Ready Now" is AVAILABLE); BUSY is locked. */
   setAvailability(next: ManualAgentAvailability, now: Date): void {
+    if (!MANUAL_AGENT_AVAILABILITIES.includes(next)) throw new InvalidStaffState(`${next} cannot be chosen`);
     const agent = this.requireActiveAgent(next === "OFFLINE");
     if (agent.availability === "BUSY") throw new InvalidStaffState("Cannot change availability while on a call");
-    if (agent.availability === next) return;
-    this.state.agent = { ...agent, availability: next, statusChangedAt: now };
+    this.moveAgent(agent, next, now);
   }
 
   claimForCall(now: Date): void {
     const agent = this.requireActiveAgent(false);
     if (agent.availability !== "AVAILABLE") throw new InvalidStaffState("Agent is not AVAILABLE");
-    this.state.agent = { ...agent, availability: "BUSY", statusChangedAt: now };
+    this.moveAgent(agent, "BUSY", now);
   }
 
-  releaseFromCall(now: Date): void {
+  /**
+   * The agent's call ended (see CallRelease for where they go). `gone` = their browser has been disconnected
+   * past the grace period. Does nothing when the agent is not BUSY: the call may have been released already.
+   */
+  releaseFromCall(reason: CallRelease, now: Date, { gone }: { gone: boolean }): void {
     const agent = this.requireActiveAgent(true);
     if (agent.availability !== "BUSY") return;
-    this.state.agent = { ...agent, availability: this.state.isActive ? "AVAILABLE" : "OFFLINE", statusChangedAt: now };
+    if (!this.state.isActive || gone) return this.moveAgent(agent, "OFFLINE", now);
+    this.moveAgent(agent, reason === "CONVERSATION_OVER" ? "WRAP_UP" : reason === "RING_TIMEOUT" ? "AWAY" : "AVAILABLE", now);
+  }
+
+  /** The wrap-up buffer is over: back to AVAILABLE, or OFFLINE when the browser is gone. No-op outside WRAP_UP. */
+  endWrapUp(now: Date, { gone }: { gone: boolean }): void {
+    const agent = this.requireActiveAgent(true);
+    if (agent.availability !== "WRAP_UP") return;
+    this.moveAgent(agent, !this.state.isActive || gone ? "OFFLINE" : "AVAILABLE", now);
+  }
+
+  /** The browser closed while the agent was AVAILABLE: calls must not be routed to it. Other states stay as they are. */
+  markDisconnected(now: Date): void {
+    const agent = this.requireActiveAgent(true);
+    if (agent.availability === "AVAILABLE") this.moveAgent(agent, "OFFLINE", now);
+  }
+
+  /** Startup clean-up: an AVAILABLE or WRAP_UP agent with no browser goes OFFLINE. BUSY and AWAY are left alone. */
+  markAbsent(now: Date): void {
+    const agent = this.requireActiveAgent(true);
+    if (agent.availability === "AVAILABLE" || agent.availability === "WRAP_UP") this.moveAgent(agent, "OFFLINE", now);
+  }
+
+  /**
+   * Supervisor/admin reset of a stuck agent (PRD §5.3.4): OFFLINE from any state, BUSY included. The caller must
+   * have dealt with the agent's call first (use case).
+   */
+  forceOffline(now: Date): void {
+    this.moveAgent(this.requireActiveAgent(true), "OFFLINE", now);
+  }
+
+  /** A successful login (PRD §5.1). Does not count as a profile change. */
+  recordLogin(now: Date): void {
+    this.state.lastLoginAt = now;
+  }
+
+  private moveAgent(agent: AgentProfile, next: AgentAvailability, now: Date): void {
+    if (agent.availability === next) return;
+    this.state.agent = { ...agent, availability: next, statusChangedAt: now };
   }
 
   updateProfile(input: UpdateStaffProfileInput): void {
@@ -145,7 +204,7 @@ export class Staff {
 
     let nextAgent = this.state.agent;
     if (input.employeeCode !== undefined) {
-      if (nextAgent === null) throw new InvalidStaffInput("An ADMIN has no employeeCode");
+      if (nextAgent === null) throw new InvalidStaffInput(`The ${this.state.role} role has no employeeCode`);
       const employeeCode = requiredText(input.employeeCode, 20, "employeeCode");
       if (employeeCode !== nextAgent.employeeCode) {
         nextAgent = { ...nextAgent, employeeCode };
@@ -194,7 +253,7 @@ export type StaffSummary = {
   role: StaffRole;
   isActive: boolean;
   lastLoginAt: Date | null;
-  agent: { employeeCode: string; availability: AgentAvailability } | null;
+  agent: { employeeCode: string; availability: AgentAvailability; statusChangedAt: Date } | null;
 };
 
 export function toStaffSummary(staff: Staff): StaffSummary {
@@ -206,7 +265,7 @@ export function toStaffSummary(staff: Staff): StaffSummary {
     role: s.role,
     isActive: s.isActive,
     lastLoginAt: s.lastLoginAt,
-    agent: s.agent && { employeeCode: s.agent.employeeCode, availability: s.agent.availability },
+    agent: s.agent && { employeeCode: s.agent.employeeCode, availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt },
   };
 }
 

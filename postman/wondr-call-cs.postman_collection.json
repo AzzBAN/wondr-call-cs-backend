@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "In-App Call CS (wondr by BNI) · Backend API",
-    "description": "All routes of the backend (`src/routes/`). Responses: `{ success: true, data, server_time }`; errors: `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**TEMPORARY dev auth** (`src/policies/dev-auth.ts`, refused in production):\n- Staff and customer routes send `X-Dev-Staff-Id` (folder auth: API Key in header). Any positive integer passes the policy; `/api/staff` and `/api/customers` do not check it against the DB.\n- Agent call actions and `PUT /api/staff/me/availability` send `X-Dev-Staff-Id: {{agentId}}`. It must equal the agent's `STAFF_USER.id` (`AGENT.user_id`), else `409 AGENT_NOT_ASSIGNED` / `409 NOT_AN_AGENT`.\n- Caller routes send `X-Dev-Caller` with a JSON identity (`{{devCaller}}` or `{{devCallerGuest}}`). A call belongs to the caller whose `type` and `deviceId` match; others get `404`.\n\n**End-to-end flow:** **Create Staff (Agent)** → **Set My Availability** (`AVAILABLE`) → **Start Call** (dispatches `QUEUED → RINGING` to the idlest available agent) → **Get Call** (fills `agentId`) → **Answer Call** → **End Call**.\n\nVariables: set `baseUrl` (default `http://localhost:3000`, matching `PORT` in `.env.example`). Scripts fill `callUuid`, `agentId`, `cardId`, `newStaffId`.",
+    "description": "Complete Phase 1 + Phase 1.5 API collection for the In-App Call CS backend (`src/routes/`), SFU (`sfu/`), and Wondr Core Simulator (`core-sim/`).\n\nResponses follow `{ success: true, data, server_time }`; errors follow `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**Authentication (Bearer JWTs — `Authorization: Bearer <token>`):**\n- **Staff** (`{{agentToken}}`, `{{supervisorToken}}`, `{{adminToken}}`): issued by `POST /api/auth/staff/login`. Run `DEV_STAFF_PASSWORD='password123' bun run db:seed-dev-staff` once to create `agent1@dev.local`, `agent2@dev.local`, `supervisor@dev.local`, and `admin@dev.local`.\n- **Wondr Customer** (`{{wondrAccessToken}}`): RS256 token issued by `POST {{coreBaseUrl}}/wondr/auth/login` (verified via JWKS).\n- **Guest Caller** (`{{guestToken}}`): issued by `POST /api/guest/session` (scoped to one `callUuid`).\n- **Call Signaling / Participant** (`{{callToken}}`): issued by `POST /api/calls` (caller) or refreshed via `POST /api/calls/:uuid/session`.\n- **Internal services**: SFU `/rooms` uses `X-API-Key: {{sfuApiKey}}`; Core Banking `/mb/**` uses `X-API-Key: {{coreApiKey}}` when configured.\n\n**Recommended End-to-End Flow:**\n1. **Auth & Guest Session** → **Staff Login (Agent / Supervisor / Admin)** (auto-saves `agentToken`, `agentId`, `supervisorToken`, `adminToken`).\n2. **Wondr Core Simulator** → **Wondr Auth Login** (auto-saves `wondrAccessToken`, `wondrRefreshToken`) — or **Start Guest Session** (auto-saves `guestToken`).\n3. **Staff & Agents** → **Set My Availability** (`AVAILABLE`).\n4. **Calls · Caller** → **Start Call** (dispatches `QUEUED → RINGING`, auto-saves `callUuid` and `callToken`).\n5. **Calls · Agent & Supervisor** → **Answer Call** → **Verify Caller** / **List Caller Cards** / **Block Card** / **Report Fraud** → **End Call**.\n6. **Mini-Tickets · Staff** → **Create Ticket** (auto-saves `ticketNumber`) → **Update Ticket** (`IN_PROGRESS` / `WAITING_CUSTOMER` / `COMPLETED`) → **Customer Reply** / **Guest Lookup**.\n\nVariables default to `baseUrl=http://localhost:3000`, `coreBaseUrl=http://localhost:4000`, `sfuBaseUrl=http://localhost:4100`, `devStaffPassword=password123`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -10,46 +10,8 @@
   "variable": [
     {
       "key": "baseUrl",
-      "value": "http://localhost:3000"
-    },
-    {
-      "key": "staffId",
-      "value": "1",
-      "description": "X-Dev-Staff-Id for dashboard reads and /api/staff (any positive integer for now)"
-    },
-    {
-      "key": "agentId",
-      "value": "",
-      "description": "X-Dev-Staff-Id for agent call actions; set by Get Call / Create Staff (AGENT)"
-    },
-    {
-      "key": "newStaffId",
-      "value": "",
-      "description": "Set by Create Staff"
-    },
-    {
-      "key": "callUuid",
-      "value": "SIM-CALL-03",
-      "description": "Set by Start Call / Get Call"
-    },
-    {
-      "key": "cardId",
-      "value": "",
-      "description": "Set by List Caller Cards (first card)"
-    },
-    {
-      "key": "cif",
-      "value": "SIM-CIF-01"
-    },
-    {
-      "key": "devCaller",
-      "value": "{\"type\":\"AUTHENTICATED\",\"cif\":\"SIM-CIF-03\",\"wondrUserId\":\"SIM-USER-03\",\"fullName\":\"Maya Sari\",\"phone\":\"080000000003\",\"deviceId\":\"POSTMAN-DEVICE-01\"}",
-      "description": "X-Dev-Caller for a logged-in wondr user. Seed SIM-CALL-01 already holds SIM-DEVICE-01 (QUEUED), so this uses another device."
-    },
-    {
-      "key": "devCallerGuest",
-      "value": "{\"type\":\"GUEST\",\"deviceId\":\"POSTMAN-GUEST-01\",\"guestName\":\"Budi\",\"guestPhone\":\"081200000001\"}",
-      "description": "X-Dev-Caller for a guest"
+      "value": "http://localhost:3000",
+      "description": "CS backend base URL (matches PORT in .env)"
     },
     {
       "key": "coreBaseUrl",
@@ -57,35 +19,121 @@
       "description": "Wondr Core Simulator (core-sim/) URL"
     },
     {
-      "key": "coreApiKey",
-      "value": "",
-      "description": "Optional X-API-Key for /mb/** (matches CORE_BANKING_API_KEY in .env)"
+      "key": "sfuBaseUrl",
+      "value": "http://localhost:4100",
+      "description": "mediasoup SFU control API (sfu/) URL"
     },
     {
-      "key": "coreCardId",
+      "key": "sfuApiKey",
       "value": "",
-      "description": "Set by Core Banking List Customer Cards"
+      "description": "X-API-Key for SFU /rooms/** (matches SFU_API_KEY in .env)"
+    },
+    {
+      "key": "coreApiKey",
+      "value": "",
+      "description": "Optional X-API-Key for core-sim /mb/** (matches CORE_BANKING_API_KEY in .env)"
+    },
+    {
+      "key": "devStaffPassword",
+      "value": "password123",
+      "description": "Password passed to DEV_STAFF_PASSWORD when running `bun run db:seed-dev-staff`"
+    },
+    {
+      "key": "agentToken",
+      "value": "",
+      "description": "Bearer JWT for AGENT staff; auto-set by Staff Login (Agent)"
+    },
+    {
+      "key": "supervisorToken",
+      "value": "",
+      "description": "Bearer JWT for SUPERVISOR staff; auto-set by Staff Login (Supervisor)"
+    },
+    {
+      "key": "adminToken",
+      "value": "",
+      "description": "Bearer JWT for ADMIN staff; auto-set by Staff Login (Admin)"
     },
     {
       "key": "wondrAccessToken",
       "value": "",
-      "description": "Set by Wondr Auth Login / Refresh Token"
+      "description": "RS256 Bearer JWT for logged-in wondr customer; auto-set by Wondr Auth Login / Refresh Token"
     },
     {
       "key": "wondrRefreshToken",
       "value": "",
-      "description": "Set by Wondr Auth Login / Refresh Token"
+      "description": "Refresh token for Wondr Auth; auto-set by Wondr Auth Login / Refresh Token"
+    },
+    {
+      "key": "guestToken",
+      "value": "",
+      "description": "Bearer JWT for guest caller; auto-set by Start Guest Session"
+    },
+    {
+      "key": "callToken",
+      "value": "",
+      "description": "Caller call-scoped Bearer JWT (signaling + in-call caller routes); auto-set by Start Call / Refresh Call Session"
+    },
+    {
+      "key": "callUuid",
+      "value": "SIM-CALL-03",
+      "description": "Active call UUID; auto-set by Start Guest Session / Start Call / Get Call"
+    },
+    {
+      "key": "agentId",
+      "value": "",
+      "description": "Numeric STAFF_USER.id of an agent; auto-set by Staff Login (Agent) / Get Call / Create Staff (Agent)"
+    },
+    {
+      "key": "newStaffId",
+      "value": "",
+      "description": "Numeric STAFF_USER.id of created staff; auto-set by Create Staff"
+    },
+    {
+      "key": "cardId",
+      "value": "",
+      "description": "Core card id for in-call card blocking; auto-set by List Caller Cards"
+    },
+    {
+      "key": "cif",
+      "value": "SIM-CIF-01",
+      "description": "Customer CIF for /api/customers/:cif and /mb/customers/:cif/cards"
+    },
+    {
+      "key": "ticketNumber",
+      "value": "",
+      "description": "Mini-ticket number (TKT-YYYYMMDD-NNNN); auto-set by Create Ticket / Request Callback / List Tickets"
+    },
+    {
+      "key": "coreCardId",
+      "value": "",
+      "description": "Card id for direct core-sim /mb/cards/:id/block; auto-set by Core Banking List Customer Cards"
+    },
+    {
+      "key": "sfuRoomId",
+      "value": "POSTMAN-SFU-ROOM",
+      "description": "Room UUID for SFU control API requests"
+    },
+    {
+      "key": "sfuTransportId",
+      "value": "",
+      "description": "Set by SFU Create Transport"
+    },
+    {
+      "key": "sfuConsumerId",
+      "value": "",
+      "description": "Set by SFU Consume"
     }
   ],
   "item": [
     {
       "name": "Health",
+      "description": "Liveness and readiness checks across CS Backend, SFU, and Wondr Core Simulator.",
       "auth": {
         "type": "noauth"
       },
       "item": [
         {
-          "name": "Health",
+          "name": "Backend Health",
           "request": {
             "method": "GET",
             "header": [],
@@ -98,11 +146,22 @@
                 "health"
               ]
             },
-            "description": "Liveness. No DB."
-          }
+            "description": "Backend liveness check. Does not touch Oracle."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
-          "name": "Health DB",
+          "name": "Backend Health DB",
           "request": {
             "method": "GET",
             "header": [],
@@ -116,37 +175,164 @@
                 "db"
               ]
             },
-            "description": "Runs `SELECT SYSTIMESTAMP FROM dual`. 503 SERVICE_UNAVAILABLE when Oracle is down."
-          }
+            "description": "Runs `SELECT SYSTIMESTAMP AS NOW FROM dual`. Returns `503 SERVICE_UNAVAILABLE` when Oracle is unreachable."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SFU Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/health",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "mediasoup SFU worker liveness (`{ status: \"ok\" | \"degraded\", workers: { alive, total } }`). Returns 503 when no workers are alive."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SFU List Rooms",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-API-Key",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{sfuApiKey}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms"
+              ]
+            },
+            "description": "Internal SFU control endpoint listing active media rooms (`{ count, rooms }`). Requires `X-API-Key: {{sfuApiKey}}`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Core-Sim Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{coreBaseUrl}}/health",
+              "host": [
+                "{{coreBaseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Wondr Core Simulator liveness (`{ status: \"ok\" }`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Core-Sim Health DB",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{coreBaseUrl}}/health/db",
+              "host": [
+                "{{coreBaseUrl}}"
+              ],
+              "path": [
+                "health",
+                "db"
+              ]
+            },
+            "description": "Checks Oracle connectivity on the `core-sim` pool."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
     {
-      "name": "Caller (wondr app)",
-      "description": "Uses `X-Dev-Caller: {{devCaller}}` (authenticated). One active call per customer/device: a second Start Call answers 409.",
+      "name": "Auth & Guest Session",
+      "description": "Staff sign-in (`AGENT`, `SUPERVISOR`, `ADMIN`), current staff profile, and guest caller session bootstrap. All responses carry `Cache-Control: no-store`.",
       "auth": {
-        "type": "apikey",
-        "apikey": [
-          {
-            "key": "key",
-            "value": "X-Dev-Caller",
-            "type": "string"
-          },
-          {
-            "key": "value",
-            "value": "{{devCaller}}",
-            "type": "string"
-          },
-          {
-            "key": "in",
-            "value": "header",
-            "type": "string"
-          }
-        ]
+        "type": "noauth"
       },
       "item": [
         {
-          "name": "Start Call",
+          "name": "Staff Login (Agent)",
           "request": {
             "method": "POST",
             "header": [
@@ -157,7 +343,263 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"callReason\": \"BLOCK_CARD\"\n}",
+              "raw": "{\n  \"email\": \"agent1@dev.local\",\n  \"password\": \"{{devStaffPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "login"
+              ]
+            },
+            "description": "Signs in as seeded `AGENT` (`agent1@dev.local`). Saves `agentToken` and `agentId`. Rate-limited per IP."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json()?.data;",
+                  "if (data?.token) pm.collectionVariables.set(\"agentToken\", data.token);",
+                  "if (data?.staff?.id) pm.collectionVariables.set(\"agentId\", String(data.staff.id));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Staff Login (Supervisor)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"supervisor@dev.local\",\n  \"password\": \"{{devStaffPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "login"
+              ]
+            },
+            "description": "Signs in as seeded `SUPERVISOR` (`supervisor@dev.local`). Saves `supervisorToken`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json()?.data;",
+                  "if (data?.token) pm.collectionVariables.set(\"supervisorToken\", data.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Staff Login (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@dev.local\",\n  \"password\": \"{{devStaffPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "login"
+              ]
+            },
+            "description": "Signs in as seeded `ADMIN` (`admin@dev.local`). Saves `adminToken`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json()?.data;",
+                  "if (data?.token) pm.collectionVariables.set(\"adminToken\", data.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Current Staff Profile",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "me"
+              ]
+            },
+            "description": "Returns the authenticated staff profile (`{ id, fullName, email, role, isActive, lastLoginAt, agent }`). Accepts `{{agentToken}}`, `{{supervisorToken}}`, or `{{adminToken}}`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Start Guest Session",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"deviceId\": \"POSTMAN-GUEST-{{$timestamp}}\",\n  \"guestName\": \"Budi Santoso\",\n  \"guestPhone\": \"081200000001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/guest/session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "guest",
+                "session"
+              ]
+            },
+            "description": "201. Issues a short-lived guest Bearer token bound to one `callUuid`. Saves `guestToken` and `callUuid`. `guestPhone` is optional. Rate-limited per IP and per `deviceId`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json()?.data;",
+                  "if (data?.token) pm.collectionVariables.set(\"guestToken\", data.token);",
+                  "if (data?.callUuid) pm.collectionVariables.set(\"callUuid\", data.callUuid);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Calls · Caller",
+      "description": "Caller-facing call lifecycle and WebRTC session endpoints (wondr app). Start Call uses `{{wondrAccessToken}}` (authenticated) or `{{guestToken}}` (guest) and saves `callUuid` + `callToken`. Subsequent in-call endpoints use `{{callToken}}` (they also accept `{{wondrAccessToken}}` / `{{guestToken}}`).",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{callToken}}",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Start Call (Authenticated with Context)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{wondrAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callReason\": \"BLOCK_CARD\",\n  \"context\": {\n    \"txRef\": \"TRX-20261207-001\",\n    \"txType\": \"TRANSFER\",\n    \"txStatus\": \"FAILED\",\n    \"cardLast4\": \"1234\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -174,7 +616,7 @@
                 "calls"
               ]
             },
-            "description": "201. `callReason`: GENERAL | LOGIN_ISSUE | BLOCK_CARD | FRAUD_REPORT (BLOCK_CARD and FRAUD_REPORT jump the queue)."
+            "description": "201. Starts a call as a logged-in wondr customer (`{{wondrAccessToken}}`). `callReason`: `GENERAL | LOGIN_ISSUE | BLOCK_CARD | FRAUD_REPORT` (`BLOCK_CARD` and `FRAUD_REPORT` jump the queue). Optional `context` (logged-in customers only): `{ txRef?, txType?, txStatus?, cardLast4? }`. Saves `callUuid` and `callToken`."
           },
           "event": [
             {
@@ -183,8 +625,65 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
-                  "const uuid = pm.response.json()?.data?.uuid;",
-                  "if (uuid) pm.collectionVariables.set(\"callUuid\", uuid);"
+                  "const data = pm.response.json()?.data;",
+                  "if (data?.uuid) pm.collectionVariables.set(\"callUuid\", data.uuid);",
+                  "if (data?.session?.callToken) pm.collectionVariables.set(\"callToken\", data.session.callToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Start Call (Guest)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{guestToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"callReason\": \"LOGIN_ISSUE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls"
+              ]
+            },
+            "description": "201. Starts a call as a guest using `{{guestToken}}` from **Start Guest Session**. Guests cannot send `context` (400). Saves `callUuid` and `callToken`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const data = pm.response.json()?.data;",
+                  "if (data?.uuid) pm.collectionVariables.set(\"callUuid\", data.uuid);",
+                  "if (data?.session?.callToken) pm.collectionVariables.set(\"callToken\", data.session.callToken);"
                 ]
               }
             }
@@ -207,8 +706,52 @@
                 "queue-position"
               ]
             },
-            "description": "`{ status, position }`; position is null once the call left the queue."
-          }
+            "description": "Returns `{ status, position }`; `position` is `null` once the call leaves the queue."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refresh Call Session",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/session",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "session"
+              ]
+            },
+            "description": "Issues a fresh signaling `callToken` + TURN credentials to rejoin or renew before expiry (`Cache-Control: no-store`). Accepts caller (`{{callToken}}`, `{{wondrAccessToken}}`, `{{guestToken}}`) or the call's assigned agent (`{{agentToken}}`). Updates `callToken`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const token = pm.response.json()?.data?.session?.callToken;",
+                  "if (token) pm.collectionVariables.set(\"callToken\", token);"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Cancel Call",
@@ -227,8 +770,19 @@
                 "cancel"
               ]
             },
-            "description": "Caller gives up while QUEUED or RINGING → CANCELLED."
-          }
+            "description": "Caller cancels while `QUEUED` or `RINGING` → `CANCELLED`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Hang Up Call",
@@ -247,132 +801,92 @@
                 "hang-up"
               ]
             },
-            "description": "Caller ends an ONGOING call → ENDED."
-          }
+            "description": "Caller ends an `ONGOING` call → `ENDED`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
-          "name": "Guest",
-          "description": "Same caller endpoints as a guest (`X-Dev-Caller: {{devCallerGuest}}`).",
-          "auth": {
-            "type": "apikey",
-            "apikey": [
+          "name": "Request Callback",
+          "request": {
+            "method": "POST",
+            "header": [
               {
-                "key": "key",
-                "value": "X-Dev-Caller",
-                "type": "string"
-              },
-              {
-                "key": "value",
-                "value": "{{devCallerGuest}}",
-                "type": "string"
-              },
-              {
-                "key": "in",
-                "value": "header",
-                "type": "string"
+                "key": "Content-Type",
+                "value": "application/json"
               }
-            ]
-          },
-          "item": [
-            {
-              "name": "Start Call (Guest)",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"callReason\": \"GENERAL\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                },
-                "url": {
-                  "raw": "{{baseUrl}}/api/calls",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "calls"
-                  ]
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"081200000001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
                 }
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
-                      "const uuid = pm.response.json()?.data?.uuid;",
-                      "if (uuid) pm.collectionVariables.set(\"callUuid\", uuid);"
-                    ]
-                  }
-                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/callback",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "callback"
               ]
             },
+            "description": "201. Caller requests callback (\"Minta Dihubungi Kembali\") after a `MISSED` or `FAILED` call, creating a follow-up ticket. `phone` may be omitted if already on file. Saves `ticketNumber`."
+          },
+          "event": [
             {
-              "name": "Get Queue Position (Guest)",
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/calls/{{callUuid}}/queue-position",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "calls",
-                    "{{callUuid}}",
-                    "queue-position"
-                  ]
-                }
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const ticketNumber = pm.response.json()?.data?.ticketNumber;",
+                  "if (ticketNumber) pm.collectionVariables.set(\"ticketNumber\", ticketNumber);"
+                ]
               }
+            }
+          ]
+        },
+        {
+          "name": "Get TURN Credentials",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/turn-credentials",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "turn-credentials"
+              ]
             },
+            "description": "Returns ephemeral coturn HMAC credentials (`{ iceServers, iceExpiresAt }`, `Cache-Control: no-store`). Accepts any call participant (`{{callToken}}`, `{{wondrAccessToken}}`, `{{guestToken}}`, or `{{agentToken}}`)."
+          },
+          "event": [
             {
-              "name": "Cancel Call (Guest)",
-              "request": {
-                "method": "POST",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/calls/{{callUuid}}/cancel",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "calls",
-                    "{{callUuid}}",
-                    "cancel"
-                  ]
-                }
-              }
-            },
-            {
-              "name": "Hang Up Call (Guest)",
-              "request": {
-                "method": "POST",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/calls/{{callUuid}}/hang-up",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "calls",
-                    "{{callUuid}}",
-                    "hang-up"
-                  ]
-                }
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
               }
             }
           ]
@@ -380,24 +894,14 @@
       ]
     },
     {
-      "name": "Calls (staff dashboard)",
-      "description": "Read-only call screens. `X-Dev-Staff-Id: {{staffId}}`.",
+      "name": "Calls · Agent & Supervisor",
+      "description": "Staff call reads (`AGENT`, `SUPERVISOR`, `ADMIN`), assigned-agent in-call actions (`{{agentToken}}`), and supervisor queue cancellation (`{{supervisorToken}}`). Verify, cards, block, and fraud actions require an `ONGOING` call assigned to the authenticated agent.",
       "auth": {
-        "type": "apikey",
-        "apikey": [
+        "type": "bearer",
+        "bearer": [
           {
-            "key": "key",
-            "value": "X-Dev-Staff-Id",
-            "type": "string"
-          },
-          {
-            "key": "value",
-            "value": "{{staffId}}",
-            "type": "string"
-          },
-          {
-            "key": "in",
-            "value": "header",
+            "key": "token",
+            "value": "{{agentToken}}",
             "type": "string"
           }
         ]
@@ -421,7 +925,7 @@
                 {
                   "key": "q",
                   "value": "",
-                  "description": "search, max 100 chars",
+                  "description": "Search query, max 100 chars",
                   "disabled": true
                 },
                 {
@@ -444,8 +948,19 @@
                 }
               ]
             },
-            "description": "Paged: `{ items, page, pageSize, total }`."
-          }
+            "description": "Paged call list: `{ items, page, pageSize, total }`. Allowed roles: `AGENT`, `SUPERVISOR`, `ADMIN`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Get Call",
@@ -463,7 +978,7 @@
                 "{{callUuid}}"
               ]
             },
-            "description": "Stores `agentId` from the call (when assigned), so the Agent folder acts as that agent."
+            "description": "Fetches full call details. Stores `callUuid` and assigned `agentId` when present. Allowed roles: `AGENT`, `SUPERVISOR`, `ADMIN`."
           },
           "event": [
             {
@@ -497,35 +1012,20 @@
                 "events"
               ]
             },
-            "description": "Audit trail (CALL_EVENT): `{ type, actorType, actorId, detail, occurredAt }[]`."
-          }
-        }
-      ]
-    },
-    {
-      "name": "Calls (agent actions)",
-      "description": "`X-Dev-Staff-Id: {{agentId}}`: must be the agent assigned to `{{callUuid}}`, else 409 AGENT_NOT_ASSIGNED. Verify, cards, block and fraud need an ONGOING call; card actions also need the caller LOGGED_IN or VERIFIED.",
-      "auth": {
-        "type": "apikey",
-        "apikey": [
-          {
-            "key": "key",
-            "value": "X-Dev-Staff-Id",
-            "type": "string"
+            "description": "Audit trail (`CALL_EVENT`): `{ type, actorType, actorId, detail, occurredAt }[]`. Allowed roles: `AGENT`, `SUPERVISOR`, `ADMIN`."
           },
-          {
-            "key": "value",
-            "value": "{{agentId}}",
-            "type": "string"
-          },
-          {
-            "key": "in",
-            "value": "header",
-            "type": "string"
-          }
-        ]
-      },
-      "item": [
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
         {
           "name": "Answer Call",
           "request": {
@@ -543,8 +1043,19 @@
                 "answer"
               ]
             },
-            "description": "RINGING → ONGOING."
-          }
+            "description": "`RINGING → ONGOING` (`AGENT` only). Returns call summary plus `session` (agent signaling `callToken` + TURN credentials, `Cache-Control: no-store`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Reject Call",
@@ -563,8 +1074,64 @@
                 "reject"
               ]
             },
-            "description": "RINGING → QUEUED (agent unassigned)."
-          }
+            "description": "`RINGING → QUEUED` (`AGENT` only). Unassigns the agent and re-queues the call."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "End Call",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"notes\": \"Card blocked, customer informed.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/end",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "end"
+              ]
+            },
+            "description": "`ONGOING → ENDED` (`AGENT` only). Moves agent into `WRAP_UP`. `notes` is optional, max 1000 chars."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Update Call Notes",
@@ -578,7 +1145,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"notes\": \"Customer reports lost debit card.\"\n}",
+              "raw": "{\n  \"notes\": \"Customer reports lost debit card and requests replacement.\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -597,8 +1164,19 @@
                 "notes"
               ]
             },
-            "description": "`notes` max 1000 chars."
-          }
+            "description": "Updates agent call notes (`notes` max 1000 chars). Allowed during `ONGOING` or `WRAP_UP` (`AGENT` only)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Verify Caller",
@@ -631,8 +1209,19 @@
                 "verify"
               ]
             },
-            "description": "Forwarded to core banking, never stored. `birthDate` is YYYY-MM-DD. Sample answers match simulated customer SIM-CIF-01. 3 failures → FAILED. Response: `{ match, verificationStatus, attemptsLeft }`."
-          }
+            "description": "Verifies a guest caller against Core Banking (`AGENT` only). Answers are never stored or echoed back. `birthDate` is `YYYY-MM-DD`. Sample matches seeded `SIM-CIF-01`. 3 failures → `FAILED`. Response: `{ match, verificationStatus, attemptsLeft }`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "List Caller Cards",
@@ -651,7 +1240,7 @@
                 "cards"
               ]
             },
-            "description": "Masked cards from core banking. Stores the first card's id in `cardId`."
+            "description": "Lists masked cards from Core Banking for a `LOGGED_IN` or `VERIFIED` caller (`AGENT` only). Auto-saves the first card's id to `cardId`."
           },
           "event": [
             {
@@ -700,8 +1289,19 @@
                 "block"
               ]
             },
-            "description": "`reason`: LOST | STOLEN | FRAUD | OTHER. Response: `{ cardId, blockRef, blockedAt }`."
-          }
+            "description": "Blocks a verified caller's card via Core Banking (`AGENT` only). `reason`: `LOST | STOLEN | FRAUD | OTHER`. Response: `{ cardId, blockRef, blockedAt }`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Report Fraud",
@@ -734,11 +1334,79 @@
                 "fraud-report"
               ]
             },
-            "description": "`summary` 1–500 chars."
-          }
+            "description": "Records a fraud report event on the call (`AGENT` only). `summary`: 1–500 chars."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
-          "name": "End Call",
+          "name": "Cancel Queued Call (Supervisor)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/cancel-queued",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "cancel-queued"
+              ]
+            },
+            "description": "Cancels a `QUEUED` or `RINGING` call as a supervisor (`SUPERVISOR` only)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Mini-Tickets · Staff",
+      "description": "Follow-up mini-ticket workflow for CS staff (Phase 1.5). `AGENT` and `SUPERVISOR` may create/update/add notes; `ADMIN` has read-only access.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{agentToken}}",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Create Ticket",
           "request": {
             "method": "POST",
             "header": [
@@ -749,7 +1417,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"notes\": \"Card blocked, customer informed.\"\n}",
+              "raw": "{\n  \"callUuid\": \"{{callUuid}}\",\n  \"category\": \"CARD_REPLACEMENT\",\n  \"priority\": \"HIGH\",\n  \"subject\": \"Penggantian kartu debit hilang\",\n  \"description\": \"Nasabah melaporkan kartu debit hilang dan meminta pengiriman kartu pengganti ke alamat terdaftar.\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -757,41 +1425,1017 @@
               }
             },
             "url": {
-              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/end",
+              "raw": "{{baseUrl}}/api/tickets",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "calls",
-                "{{callUuid}}",
-                "end"
+                "tickets"
               ]
             },
-            "description": "ONGOING → ENDED. `notes` optional, max 1000 chars."
+            "description": "201. Creates a follow-up ticket linked to `callUuid` (`AGENT` or `SUPERVISOR`). `category` (optional, defaults from call reason): `LOGIN_ISSUE | CARD_REPLACEMENT | FRAUD_INVESTIGATION | TRANSACTION_DISPUTE | GENERAL`. `priority` (optional): `LOW | MEDIUM | HIGH | URGENT`. Auto-saves `ticketNumber`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const ticketNumber = pm.response.json()?.data?.ticketNumber;",
+                  "if (ticketNumber) pm.collectionVariables.set(\"ticketNumber\", ticketNumber);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Tickets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "CREATED",
+                  "description": "Repeatable: CREATED | IN_PROGRESS | WAITING_CUSTOMER | COMPLETED | CANCELLED",
+                  "disabled": true
+                },
+                {
+                  "key": "category",
+                  "value": "CARD_REPLACEMENT",
+                  "description": "LOGIN_ISSUE | CARD_REPLACEMENT | FRAUD_INVESTIGATION | TRANSACTION_DISPUTE | GENERAL",
+                  "disabled": true
+                },
+                {
+                  "key": "priority",
+                  "value": "HIGH",
+                  "description": "LOW | MEDIUM | HIGH | URGENT",
+                  "disabled": true
+                },
+                {
+                  "key": "assignedTo",
+                  "value": "me",
+                  "description": "`me` or numeric staff id",
+                  "disabled": true
+                },
+                {
+                  "key": "unassigned",
+                  "value": "true",
+                  "description": "true | false",
+                  "disabled": true
+                },
+                {
+                  "key": "overdue",
+                  "value": "true",
+                  "description": "true | false",
+                  "disabled": true
+                },
+                {
+                  "key": "dueWithinHours",
+                  "value": "24",
+                  "description": "Positive number of hours",
+                  "disabled": true
+                },
+                {
+                  "key": "cif",
+                  "value": "{{cif}}",
+                  "description": "Filter by customer CIF",
+                  "disabled": true
+                },
+                {
+                  "key": "callUuid",
+                  "value": "{{callUuid}}",
+                  "description": "Filter by source call UUID",
+                  "disabled": true
+                },
+                {
+                  "key": "q",
+                  "value": "",
+                  "description": "Search query, max 150 chars",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged staff ticket list (`AGENT`, `SUPERVISOR`, `ADMIN`). Auto-saves the first `ticketNumber` if `ticketNumber` is currently empty."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const first = pm.response.json()?.data?.items?.[0];",
+                  "if (first?.ticketNumber && !pm.collectionVariables.get(\"ticketNumber\")) {",
+                  "  pm.collectionVariables.set(\"ticketNumber\", first.ticketNumber);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Ticket",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticketNumber}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticketNumber}}"
+              ]
+            },
+            "description": "Returns full staff ticket detail including `description` and internal + public `events` (`AGENT`, `SUPERVISOR`, `ADMIN`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Ticket",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"IN_PROGRESS\",\n  \"priority\": \"HIGH\",\n  \"message\": \"Tim kami sedang menindaklanjuti permintaan Anda.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticketNumber}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticketNumber}}"
+              ]
+            },
+            "description": "Updates ticket status, assignee (`assignedTo`), priority, public `message`, or `resolutionNotes` (`AGENT` or `SUPERVISOR`). Transitions: `CREATED → IN_PROGRESS | CANCELLED`; `IN_PROGRESS → WAITING_CUSTOMER | COMPLETED`; `WAITING_CUSTOMER → IN_PROGRESS | CANCELLED`. `WAITING_CUSTOMER` and `CANCELLED` require `message`; `COMPLETED` requires `resolutionNotes` (refused for other statuses)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add Ticket Note",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Verified card block reference in core banking; replacement queued.\",\n  \"isPublic\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticketNumber}}/notes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticketNumber}}",
+                "notes"
+              ]
+            },
+            "description": "Appends an internal note (`isPublic: false`, staff-only) or public update (`isPublic: true`, visible to customer) to an open ticket (`AGENT` or `SUPERVISOR`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Mini-Tickets & History · Customer & Guest",
+      "description": "Customer self-service call history and mini-ticket tracking (`{{wondrAccessToken}}`), plus unauthenticated guest ticket lookup (`POST /api/guest/tickets/lookup`). Responses never expose internal notes, staff identities, or descriptions.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{wondrAccessToken}}",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "List My Calls",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "calls"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-03-01",
+                  "description": "ISO date/datetime inclusive start",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "description": "ISO date/datetime exclusive end",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged call history for the logged-in wondr customer (`{{wondrAccessToken}}`), returning caller-safe fields only."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List My Tickets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "tickets"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged mini-tickets for the logged-in wondr customer (`{{wondrAccessToken}}`) with 3-stage customer stepper (`stage`, `stageLabel`, `needsAction`). Auto-saves first `ticketNumber` if unset."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const first = pm.response.json()?.data?.items?.[0];",
+                  "if (first?.ticketNumber && !pm.collectionVariables.get(\"ticketNumber\")) {",
+                  "  pm.collectionVariables.set(\"ticketNumber\", first.ticketNumber);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get My Ticket",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/tickets/{{ticketNumber}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "tickets",
+                "{{ticketNumber}}"
+              ]
+            },
+            "description": "Customer ticket detail with public timeline events only (`{{wondrAccessToken}}`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reply to Ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Alamat pengiriman kartu sesuai KTP, terima kasih.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/me/tickets/{{ticketNumber}}/reply",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "tickets",
+                "{{ticketNumber}}",
+                "reply"
+              ]
+            },
+            "description": "Customer replies when ticket status is `WAITING_CUSTOMER` (409 otherwise). Moves ticket back to `IN_PROGRESS` and resumes the SLA timer (`message`: 1–1000 chars)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Lookup Guest Ticket",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ticketNumber\": \"{{ticketNumber}}\",\n  \"phone\": \"081200000001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/guest/tickets/lookup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "guest",
+                "tickets",
+                "lookup"
+              ]
+            },
+            "description": "Unauthenticated ticket status lookup by `ticketNumber` + `phone`. Returns customer-safe ticket detail (public timeline only). Rate-limited per IP and per ticket number."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Supervisor Dashboard",
+      "description": "Real-time supervisor monitoring snapshot, missed/failed callback queue, and Server-Sent Events (SSE) stream. Accessible to `SUPERVISOR` and `ADMIN` (`{{supervisorToken}}`).",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{supervisorToken}}",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Get Dashboard Snapshot",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/dashboard/snapshot",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dashboard",
+                "snapshot"
+              ]
+            },
+            "description": "Live dashboard snapshot: `{ queue, activeCalls, today, agents, tickets, generatedAt }`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Callbacks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/dashboard/callbacks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dashboard",
+                "callbacks"
+              ],
+              "query": [
+                {
+                  "key": "date",
+                  "value": "2026-12-07",
+                  "description": "Asia/Jakarta calendar day (YYYY-MM-DD)",
+                  "disabled": true
+                },
+                {
+                  "key": "handled",
+                  "value": "false",
+                  "description": "true (has ticket) | false (unhandled)",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged list of missed/failed calls eligible for or linked to callbacks."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Dashboard SSE Stream",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "text/event-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/dashboard/stream",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "dashboard",
+                "stream"
+              ]
+            },
+            "description": "Read-only Server-Sent Events stream (`event: snapshot`, `event: alert`, `: heartbeat`). Closes automatically when the staff JWT expires. Token is sent via `Authorization: Bearer {{supervisorToken}}`, never in the URL."
           }
         }
       ]
     },
     {
-      "name": "Customers",
-      "description": "`X-Dev-Staff-Id: {{staffId}}`.",
+      "name": "Staff & Agents",
+      "description": "Agent availability (`AGENT`), supervisor force-offline (`SUPERVISOR` / `ADMIN`), and staff account management (`ADMIN` writes, `SUPERVISOR`/`ADMIN` reads).",
       "auth": {
-        "type": "apikey",
-        "apikey": [
+        "type": "bearer",
+        "bearer": [
           {
-            "key": "key",
-            "value": "X-Dev-Staff-Id",
+            "key": "token",
+            "value": "{{adminToken}}",
             "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Set My Availability",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"availability\": \"AVAILABLE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/me/availability",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "me",
+                "availability"
+              ]
+            },
+            "description": "`AGENT` only (`{{agentToken}}`). `availability`: `AVAILABLE | AWAY | OFFLINE`. Setting `AVAILABLE` triggers dispatch for any waiting `QUEUED` call."
           },
-          {
-            "key": "value",
-            "value": "{{staffId}}",
-            "type": "string"
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Force Agent Offline",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{supervisorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"endActiveCall\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{agentId}}/force-offline",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{agentId}}",
+                "force-offline"
+              ]
+            },
+            "description": "`SUPERVISOR` or `ADMIN`. Forces agent `{{agentId}}` to `OFFLINE`. Set `endActiveCall: true` to also terminate an `ONGOING` call (call becomes `FAILED`)."
           },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Staff (Agent)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Agent Postman\",\n  \"email\": \"agent{{$timestamp}}@example.com\",\n  \"password\": \"password123\",\n  \"role\": \"AGENT\",\n  \"employeeCode\": \"EMP{{$timestamp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff"
+              ]
+            },
+            "description": "201 (`ADMIN` only). `password`: 8–72 chars. `employeeCode` (max 20) is required for `AGENT`. Email must be unique (409). Saves `newStaffId` and `agentId`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const id = pm.response.json()?.data?.id;",
+                  "if (id) {",
+                  "  pm.collectionVariables.set(\"newStaffId\", String(id));",
+                  "  pm.collectionVariables.set(\"agentId\", String(id));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Staff (Supervisor / Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Supervisor Postman\",\n  \"email\": \"supervisor{{$timestamp}}@example.com\",\n  \"password\": \"password123\",\n  \"role\": \"SUPERVISOR\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff"
+              ]
+            },
+            "description": "201 (`ADMIN` only). `role`: `SUPERVISOR` or `ADMIN`. Must NOT include `employeeCode` (409 `INVALID_STAFF_INPUT`). Saves `newStaffId`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
+                  "const id = pm.response.json()?.data?.id;",
+                  "if (id) pm.collectionVariables.set(\"newStaffId\", String(id));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Staff",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "",
+                  "description": "Search query, max 150 chars",
+                  "disabled": true
+                },
+                {
+                  "key": "role",
+                  "value": "AGENT",
+                  "description": "AGENT | SUPERVISOR | ADMIN",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged staff list: `{ items, page, pageSize, total }`. Allowed roles: `SUPERVISOR`, `ADMIN`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Staff",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{newStaffId}}"
+              ]
+            },
+            "description": "Fetches one staff member by id. Allowed roles: `SUPERVISOR`, `ADMIN`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Staff",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Agent Updated\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{newStaffId}}"
+              ]
+            },
+            "description": "200 (`ADMIN` only). Updates `fullName`, `email`, `password`, `employeeCode`, and/or `isActive` (at least one field required)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Deactivate Staff",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{newStaffId}}"
+              ]
+            },
+            "description": "200 (`ADMIN` only). Soft-deactivates staff (`isActive = false`) and moves an idle agent `OFFLINE`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Customers",
+      "description": "Staff customer profile CRUD (`ADMIN` for writes; `AGENT`, `SUPERVISOR`, `ADMIN` for reads) and customer call history.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
           {
-            "key": "in",
-            "value": "header",
+            "key": "token",
+            "value": "{{adminToken}}",
             "type": "string"
           }
         ]
@@ -826,8 +2470,19 @@
                 "customers"
               ]
             },
-            "description": "201. `cif` max 20 chars, `fullName` max 100 chars."
-          }
+            "description": "201 (`ADMIN` only). `cif` max 20 chars, `fullName` max 100 chars."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "List Customers",
@@ -847,7 +2502,7 @@
                 {
                   "key": "q",
                   "value": "nadia",
-                  "description": "search, max 100 chars",
+                  "description": "Search query, max 100 chars",
                   "disabled": true
                 },
                 {
@@ -864,8 +2519,19 @@
                 }
               ]
             },
-            "description": "Paged: `{ items, page, pageSize, total }`."
-          }
+            "description": "Paged customer list: `{ items, page, pageSize, total }`. Allowed roles: `AGENT`, `SUPERVISOR`, `ADMIN`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Get Customer",
@@ -883,8 +2549,19 @@
                 "{{cif}}"
               ]
             },
-            "description": "`cif` max 20 chars."
-          }
+            "description": "Fetches customer by `cif` (max 20 chars). Allowed roles: `AGENT`, `SUPERVISOR`, `ADMIN`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Update Customer",
@@ -916,8 +2593,19 @@
                 "{{cif}}"
               ]
             },
-            "description": "200. Updates profile fields; `null` clears `phone` or `wondrUserId`."
-          }
+            "description": "200 (`ADMIN` only). Updates profile fields; `null` clears `phone` or `wondrUserId`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Delete Customer",
@@ -935,8 +2623,19 @@
                 "{{cif}}"
               ]
             },
-            "description": "200 when unreferenced; `409 CUSTOMER_HAS_CALLS` when call history exists."
-          }
+            "description": "200 (`ADMIN` only) when unreferenced; `409 CUSTOMER_HAS_CALLS` when call history exists."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "List Customer Calls",
@@ -963,7 +2662,7 @@
                 },
                 {
                   "key": "to",
-                  "value": "2026-04-01",
+                  "value": "2026-12-31",
                   "description": "ISO date/datetime exclusive end",
                   "disabled": true
                 },
@@ -979,65 +2678,7 @@
                 }
               ]
             },
-            "description": "Paged call history `[from, to)` for a customer."
-          }
-        }
-      ]
-    },
-    {
-      "name": "Staff",
-      "description": "`X-Dev-Staff-Id: {{staffId}}` (no ADMIN check yet).",
-      "auth": {
-        "type": "apikey",
-        "apikey": [
-          {
-            "key": "key",
-            "value": "X-Dev-Staff-Id",
-            "type": "string"
-          },
-          {
-            "key": "value",
-            "value": "{{staffId}}",
-            "type": "string"
-          },
-          {
-            "key": "in",
-            "value": "header",
-            "type": "string"
-          }
-        ]
-      },
-      "item": [
-        {
-          "name": "Create Staff (Agent)",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"fullName\": \"Agent Postman\",\n  \"email\": \"agent{{$timestamp}}@example.com\",\n  \"password\": \"password123\",\n  \"role\": \"AGENT\",\n  \"employeeCode\": \"EMP{{$timestamp}}\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/staff",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "staff"
-              ]
-            },
-            "description": "201. `password` 8–72 chars. `employeeCode` (max 20) is required for AGENT. Email must be unique (409). Stores the new id in `newStaffId` and `agentId`."
+            "description": "Paged call history `[from, to)` for a customer. Allowed roles: `AGENT`, `SUPERVISOR`, `ADMIN`."
           },
           "event": [
             {
@@ -1045,226 +2686,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
-                  "const id = pm.response.json()?.data?.id;",
-                  "if (id) { pm.collectionVariables.set(\"newStaffId\", String(id)); pm.collectionVariables.set(\"agentId\", String(id)); }"
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
                 ]
               }
             }
           ]
-        },
-        {
-          "name": "Create Staff (Admin)",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"fullName\": \"Admin Postman\",\n  \"email\": \"admin{{$timestamp}}@example.com\",\n  \"password\": \"password123\",\n  \"role\": \"ADMIN\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/staff",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "staff"
-              ]
-            },
-            "description": "201. ADMIN must not have `employeeCode` (409 INVALID_STAFF_INPUT)."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"201 Created\", () => pm.response.to.have.status(201));",
-                  "const id = pm.response.json()?.data?.id;",
-                  "if (id) pm.collectionVariables.set(\"newStaffId\", String(id));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "List Staff",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/staff",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "staff"
-              ],
-              "query": [
-                {
-                  "key": "q",
-                  "value": "",
-                  "description": "search, max 150 chars",
-                  "disabled": true
-                },
-                {
-                  "key": "role",
-                  "value": "AGENT",
-                  "description": "AGENT | ADMIN",
-                  "disabled": true
-                },
-                {
-                  "key": "page",
-                  "value": "1",
-                  "description": "1-based, default 1",
-                  "disabled": true
-                },
-                {
-                  "key": "pageSize",
-                  "value": "20",
-                  "description": "1–100, default 20",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "Paged: `{ items, page, pageSize, total }`."
-          }
-        },
-        {
-          "name": "Get Staff",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "staff",
-                "{{newStaffId}}"
-              ]
-            }
-          }
-        },
-        {
-          "name": "Set My Availability",
-          "request": {
-            "auth": {
-              "type": "apikey",
-              "apikey": [
-                {
-                  "key": "key",
-                  "value": "X-Dev-Staff-Id",
-                  "type": "string"
-                },
-                {
-                  "key": "value",
-                  "value": "{{agentId}}",
-                  "type": "string"
-                },
-                {
-                  "key": "in",
-                  "value": "header",
-                  "type": "string"
-                }
-              ]
-            },
-            "method": "PUT",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"availability\": \"AVAILABLE\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/staff/me/availability",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "staff",
-                "me",
-                "availability"
-              ]
-            },
-            "description": "`AVAILABLE` | `AWAY` | `OFFLINE`. Setting `AVAILABLE` triggers dispatch for any waiting QUEUED call."
-          }
-        },
-        {
-          "name": "Update Staff",
-          "request": {
-            "method": "PATCH",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"fullName\": \"Agent Updated\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "staff",
-                "{{newStaffId}}"
-              ]
-            },
-            "description": "200. Updates `fullName`, `email`, `password`, `employeeCode`, and/or `isActive`."
-          }
-        },
-        {
-          "name": "Deactivate Staff",
-          "request": {
-            "method": "DELETE",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "staff",
-                "{{newStaffId}}"
-              ]
-            },
-            "description": "200. Soft-deactivates staff (`isActive = false`) and moves an idle agent `OFFLINE`."
-          }
         }
       ]
     },
@@ -1276,42 +2702,175 @@
       },
       "item": [
         {
-          "name": "Health",
+          "name": "Wondr Auth (/wondr/**)",
           "item": [
             {
-              "name": "Core Health",
+              "name": "Login",
               "request": {
-                "method": "GET",
-                "header": [],
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"phone\": \"080000000001\",\n  \"password\": \"password123\",\n  \"device_id\": \"POSTMAN-WONDR-01\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
                 "url": {
-                  "raw": "{{coreBaseUrl}}/health",
+                  "raw": "{{coreBaseUrl}}/wondr/auth/login",
                   "host": [
                     "{{coreBaseUrl}}"
                   ],
                   "path": [
-                    "health"
+                    "wondr",
+                    "auth",
+                    "login"
                   ]
                 },
-                "description": "Liveness (`{ status: \"ok\" }`)."
-              }
+                "description": "Issues RS256 `access_token` (15m) + `refresh_token` (30d). Seeded users accept `CORE_SIM_DEV_PASSWORD` (`password123`). Auto-saves `wondrAccessToken` and `wondrRefreshToken`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                      "const body = pm.response.json();",
+                      "if (body?.access_token) pm.collectionVariables.set(\"wondrAccessToken\", body.access_token);",
+                      "if (body?.refresh_token) pm.collectionVariables.set(\"wondrRefreshToken\", body.refresh_token);"
+                    ]
+                  }
+                }
+              ]
             },
             {
-              "name": "Core Health DB",
+              "name": "Refresh Token",
               "request": {
-                "method": "GET",
-                "header": [],
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"refresh_token\": \"{{wondrRefreshToken}}\",\n  \"device_id\": \"POSTMAN-WONDR-01\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
                 "url": {
-                  "raw": "{{coreBaseUrl}}/health/db",
+                  "raw": "{{coreBaseUrl}}/wondr/auth/refresh",
                   "host": [
                     "{{coreBaseUrl}}"
                   ],
                   "path": [
-                    "health",
-                    "db"
+                    "wondr",
+                    "auth",
+                    "refresh"
                   ]
                 },
-                "description": "Checks Oracle connectivity on pool `core-sim`."
-              }
+                "description": "Rotates `refresh_token` and revokes old token. Replaying a revoked token triggers theft revocation across all customer tokens. Auto-saves `wondrAccessToken` and `wondrRefreshToken`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                      "const body = pm.response.json();",
+                      "if (body?.access_token) pm.collectionVariables.set(\"wondrAccessToken\", body.access_token);",
+                      "if (body?.refresh_token) pm.collectionVariables.set(\"wondrRefreshToken\", body.refresh_token);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Logout",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"refresh_token\": \"{{wondrRefreshToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{coreBaseUrl}}/wondr/auth/logout",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "wondr",
+                    "auth",
+                    "logout"
+                  ]
+                },
+                "description": "Idempotently revokes the refresh token."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "JWKS",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{coreBaseUrl}}/wondr/.well-known/jwks.json",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "wondr",
+                    ".well-known",
+                    "jwks.json"
+                  ]
+                },
+                "description": "Public RSA JWK set for verifying RS256 Wondr access tokens."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ]
             }
           ]
         },
@@ -1369,8 +2928,19 @@
                     "verify"
                   ]
                 },
-                "description": "Matches active `CB_CUSTOMER` by phone, birth_date, and case-insensitive trimmed mother_maiden_name."
-              }
+                "description": "Matches active `CB_CUSTOMER` by `phone`, `birth_date`, and case-insensitive trimmed `mother_maiden_name`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ]
             },
             {
               "name": "List Customer Cards",
@@ -1389,7 +2959,7 @@
                     "cards"
                   ]
                 },
-                "description": "Returns masked cards across all accounts for `{{cif}}` (404 if CIF unknown). Stores first card id in `coreCardId`."
+                "description": "Returns masked cards across all accounts for `{{cif}}` (404 if CIF unknown). Auto-saves first card id in `coreCardId`."
               },
               "event": [
                 {
@@ -1437,160 +3007,396 @@
                   ]
                 },
                 "description": "Blocks card with CIF ownership enforcement (403 on mismatch, 409 if already blocked)."
-              }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ]
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "SFU Media Server (sfu/)",
+      "auth": {
+        "type": "apikey",
+        "apikey": [
+          {
+            "key": "key",
+            "value": "X-API-Key",
+            "type": "string"
+          },
+          {
+            "key": "value",
+            "value": "{{sfuApiKey}}",
+            "type": "string"
+          },
+          {
+            "key": "in",
+            "value": "header",
+            "type": "string"
+          }
+        ]
+      },
+      "description": "Internal mediasoup SFU control API (`sfu/app.ts`). All endpoints except `/health` require `X-API-Key` matching `SFU_API_KEY`.",
+      "item": [
+        {
+          "name": "SFU Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('workers alive', () => pm.expect(pm.response.json().workers.alive).to.be.at.least(1));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/health",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
         },
         {
-          "name": "Wondr Auth (/wondr/**)",
-          "item": [
+          "name": "List Rooms",
+          "event": [
             {
-              "name": "JWKS",
-              "request": {
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{coreBaseUrl}}/wondr/.well-known/jwks.json",
-                  "host": [
-                    "{{coreBaseUrl}}"
-                  ],
-                  "path": [
-                    "wondr",
-                    ".well-known",
-                    "jwks.json"
-                  ]
-                },
-                "description": "Public RSA JWK set for verifying RS256 Wondr access tokens."
-              }
-            },
-            {
-              "name": "Login",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"phone\": \"080000000001\",\n  \"password\": \"password123\",\n  \"device_id\": \"POSTMAN-WONDR-01\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                },
-                "url": {
-                  "raw": "{{coreBaseUrl}}/wondr/auth/login",
-                  "host": [
-                    "{{coreBaseUrl}}"
-                  ],
-                  "path": [
-                    "wondr",
-                    "auth",
-                    "login"
-                  ]
-                },
-                "description": "Issues RS256 access_token (15m) + refresh_token (30d). Seeded users accept `CORE_SIM_DEV_PASSWORD` (`password123`)."
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
-                      "const body = pm.response.json();",
-                      "if (body?.access_token) pm.collectionVariables.set(\"wondrAccessToken\", body.access_token);",
-                      "if (body?.refresh_token) pm.collectionVariables.set(\"wondrRefreshToken\", body.refresh_token);"
-                    ]
-                  }
-                }
-              ]
-            },
-            {
-              "name": "Refresh Token",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"refresh_token\": \"{{wondrRefreshToken}}\",\n  \"device_id\": \"POSTMAN-WONDR-01\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                },
-                "url": {
-                  "raw": "{{coreBaseUrl}}/wondr/auth/refresh",
-                  "host": [
-                    "{{coreBaseUrl}}"
-                  ],
-                  "path": [
-                    "wondr",
-                    "auth",
-                    "refresh"
-                  ]
-                },
-                "description": "Rotates refresh_token and revokes old token. Replaying a revoked token triggers theft revocation across all customer tokens."
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
-                      "const body = pm.response.json();",
-                      "if (body?.access_token) pm.collectionVariables.set(\"wondrAccessToken\", body.access_token);",
-                      "if (body?.refresh_token) pm.collectionVariables.set(\"wondrRefreshToken\", body.refresh_token);"
-                    ]
-                  }
-                }
-              ]
-            },
-            {
-              "name": "Logout",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"refresh_token\": \"{{wondrRefreshToken}}\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                },
-                "url": {
-                  "raw": "{{coreBaseUrl}}/wondr/auth/logout",
-                  "host": [
-                    "{{coreBaseUrl}}"
-                  ],
-                  "path": [
-                    "wondr",
-                    "auth",
-                    "logout"
-                  ]
-                },
-                "description": "Idempotently revokes the refresh token."
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
               }
             }
-          ]
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Open Room (Create Router)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 or 201', () => pm.expect([200, 201]).to.include(pm.response.code));",
+                  "pm.test('returns rtpCapabilities', () => pm.expect(pm.response.json().rtpCapabilities).to.be.an('object'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create Peer Transport (send)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', () => pm.response.to.have.status(201));",
+                  "const d = pm.response.json();",
+                  "if (d.id) pm.collectionVariables.set('sfuTransportId', d.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/peers/CALLER/transports",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "peers",
+                "CALLER",
+                "transports"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direction\": \"send\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Peer State",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/peers/CALLER",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "peers",
+                "CALLER"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Restart ICE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/peers/CALLER/transports/{{sfuTransportId}}/restart-ice",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "peers",
+                "CALLER",
+                "transports",
+                "{{sfuTransportId}}",
+                "restart-ice"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Connect Transport (DTLS)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/peers/CALLER/transports/{{sfuTransportId}}/connect",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "peers",
+                "CALLER",
+                "transports",
+                "{{sfuTransportId}}",
+                "connect"
+              ]
+            },
+            "description": "Requires real DTLS parameters from `mediasoup-client`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dtlsParameters\": {\n    \"role\": \"auto\",\n    \"fingerprints\": [\n      {\n        \"algorithm\": \"sha-256\",\n        \"value\": \"00:00\"\n      }\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Produce Audio",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/peers/CALLER/transports/{{sfuTransportId}}/produce",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "peers",
+                "CALLER",
+                "transports",
+                "{{sfuTransportId}}",
+                "produce"
+              ]
+            },
+            "description": "Requires real Opus `rtpParameters` from `mediasoup-client`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rtpParameters\": {\n    \"codecs\": [],\n    \"encodings\": []\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Consume Peer Audio",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/peers/AGENT/transports/{{sfuTransportId}}/consume",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "peers",
+                "AGENT",
+                "transports",
+                "{{sfuTransportId}}",
+                "consume"
+              ]
+            },
+            "description": "Returns `{ consumer: null }` while the other peer is not producing yet.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rtpCapabilities\": {\n    \"codecs\": []\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Resume Consumer",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/peers/AGENT/consumers/{{sfuConsumerId}}/resume",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "peers",
+                "AGENT",
+                "consumers",
+                "{{sfuConsumerId}}",
+                "resume"
+              ]
+            },
+            "description": "Resumes a paused consumer after `consume`."
+          },
+          "response": []
+        },
+        {
+          "name": "Close Room",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}"
+              ]
+            }
+          },
+          "response": []
         }
       ]
     }
