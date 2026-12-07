@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "In-App Call CS (wondr by BNI) · Backend API",
-    "description": "All routes of the backend (`src/routes/`). Responses: `{ success: true, data, server_time }`; errors: `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**TEMPORARY dev auth** (`src/policies/dev-auth.ts`, refused in production):\n- Staff routes send `X-Dev-Staff-Id` (folder auth: API Key in header). Any positive integer passes the policy; `/api/staff` does not check it against the DB.\n- Agent call actions send `X-Dev-Staff-Id: {{agentId}}`. It must equal the call's `agentId` (= `AGENT.user_id` = `STAFF_USER.id`), else `409 AGENT_NOT_ASSIGNED`.\n- Caller routes send `X-Dev-Caller` with a JSON identity (`{{devCaller}}` or `{{devCallerGuest}}`). A call belongs to the caller whose `type` and `deviceId` match; others get `404`.\n- `/api/customers` has no auth yet (`noAuthYet`).\n\n**Flow gap:** dispatch (QUEUED → RINGING) is not built, so calls started here stay QUEUED and agent actions on them fail. To try agent actions, use a seed call that already has an agent: `GET /api/calls?status=ONGOING`, then run **Get Call** on one (its test script stores `callUuid` and `agentId`).\n\nVariables: set `baseUrl` (default `http://localhost:3000`, matching `PORT` in `.env.example`). Scripts fill `callUuid`, `agentId`, `cardId`, `newStaffId`.",
+    "description": "All routes of the backend (`src/routes/`). Responses: `{ success: true, data, server_time }`; errors: `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**TEMPORARY dev auth** (`src/policies/dev-auth.ts`, refused in production):\n- Staff and customer routes send `X-Dev-Staff-Id` (folder auth: API Key in header). Any positive integer passes the policy; `/api/staff` and `/api/customers` do not check it against the DB.\n- Agent call actions and `PUT /api/staff/me/availability` send `X-Dev-Staff-Id: {{agentId}}`. It must equal the agent's `STAFF_USER.id` (`AGENT.user_id`), else `409 AGENT_NOT_ASSIGNED` / `409 NOT_AN_AGENT`.\n- Caller routes send `X-Dev-Caller` with a JSON identity (`{{devCaller}}` or `{{devCallerGuest}}`). A call belongs to the caller whose `type` and `deviceId` match; others get `404`.\n\n**End-to-end flow:** **Create Staff (Agent)** → **Set My Availability** (`AVAILABLE`) → **Start Call** (dispatches `QUEUED → RINGING` to the idlest available agent) → **Get Call** (fills `agentId`) → **Answer Call** → **End Call**.\n\nVariables: set `baseUrl` (default `http://localhost:3000`, matching `PORT` in `.env.example`). Scripts fill `callUuid`, `agentId`, `cardId`, `newStaffId`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -50,6 +50,31 @@
       "key": "devCallerGuest",
       "value": "{\"type\":\"GUEST\",\"deviceId\":\"POSTMAN-GUEST-01\",\"guestName\":\"Budi\",\"guestPhone\":\"081200000001\"}",
       "description": "X-Dev-Caller for a guest"
+    },
+    {
+      "key": "coreBaseUrl",
+      "value": "http://localhost:4000",
+      "description": "Wondr Core Simulator (core-sim/) URL"
+    },
+    {
+      "key": "coreApiKey",
+      "value": "",
+      "description": "Optional X-API-Key for /mb/** (matches CORE_BANKING_API_KEY in .env)"
+    },
+    {
+      "key": "coreCardId",
+      "value": "",
+      "description": "Set by Core Banking List Customer Cards"
+    },
+    {
+      "key": "wondrAccessToken",
+      "value": "",
+      "description": "Set by Wondr Auth Login / Refresh Token"
+    },
+    {
+      "key": "wondrRefreshToken",
+      "value": "",
+      "description": "Set by Wondr Auth Login / Refresh Token"
     }
   ],
   "item": [
@@ -750,11 +775,60 @@
     },
     {
       "name": "Customers",
-      "description": "No auth yet (`noAuthYet`).",
+      "description": "`X-Dev-Staff-Id: {{staffId}}`.",
       "auth": {
-        "type": "noauth"
+        "type": "apikey",
+        "apikey": [
+          {
+            "key": "key",
+            "value": "X-Dev-Staff-Id",
+            "type": "string"
+          },
+          {
+            "key": "value",
+            "value": "{{staffId}}",
+            "type": "string"
+          },
+          {
+            "key": "in",
+            "value": "header",
+            "type": "string"
+          }
+        ]
       },
       "item": [
+        {
+          "name": "Create Customer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cif\": \"CIF-{{$timestamp}}\",\n  \"fullName\": \"Customer Postman\",\n  \"phone\": \"081234567890\",\n  \"wondrUserId\": \"WONDR-{{$timestamp}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers"
+              ]
+            },
+            "description": "201. `cif` max 20 chars, `fullName` max 100 chars."
+          }
+        },
         {
           "name": "List Customers",
           "request": {
@@ -810,6 +884,102 @@
               ]
             },
             "description": "`cif` max 20 chars."
+          }
+        },
+        {
+          "name": "Update Customer",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Customer Updated\",\n  \"phone\": null\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/customers/{{cif}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers",
+                "{{cif}}"
+              ]
+            },
+            "description": "200. Updates profile fields; `null` clears `phone` or `wondrUserId`."
+          }
+        },
+        {
+          "name": "Delete Customer",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers/{{cif}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers",
+                "{{cif}}"
+              ]
+            },
+            "description": "200 when unreferenced; `409 CUSTOMER_HAS_CALLS` when call history exists."
+          }
+        },
+        {
+          "name": "List Customer Calls",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers/{{cif}}/calls",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers",
+                "{{cif}}",
+                "calls"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-03-01",
+                  "description": "ISO date/datetime inclusive start",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-04-01",
+                  "description": "ISO date/datetime exclusive end",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Paged call history `[from, to)` for a customer."
           }
         }
       ]
@@ -989,6 +1159,438 @@
               ]
             }
           }
+        },
+        {
+          "name": "Set My Availability",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                {
+                  "key": "key",
+                  "value": "X-Dev-Staff-Id",
+                  "type": "string"
+                },
+                {
+                  "key": "value",
+                  "value": "{{agentId}}",
+                  "type": "string"
+                },
+                {
+                  "key": "in",
+                  "value": "header",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"availability\": \"AVAILABLE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/me/availability",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "me",
+                "availability"
+              ]
+            },
+            "description": "`AVAILABLE` | `AWAY` | `OFFLINE`. Setting `AVAILABLE` triggers dispatch for any waiting QUEUED call."
+          }
+        },
+        {
+          "name": "Update Staff",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Agent Updated\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{newStaffId}}"
+              ]
+            },
+            "description": "200. Updates `fullName`, `email`, `password`, `employeeCode`, and/or `isActive`."
+          }
+        },
+        {
+          "name": "Deactivate Staff",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/staff/{{newStaffId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "staff",
+                "{{newStaffId}}"
+              ]
+            },
+            "description": "200. Soft-deactivates staff (`isActive = false`) and moves an idle agent `OFFLINE`."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Wondr Core Simulator (core-sim)",
+      "description": "Standalone Wondr Core Simulator (`core-sim/index.ts`, default `http://localhost:4000`) backed by `CB_*` Oracle tables.",
+      "auth": {
+        "type": "noauth"
+      },
+      "item": [
+        {
+          "name": "Health",
+          "item": [
+            {
+              "name": "Core Health",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{coreBaseUrl}}/health",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "health"
+                  ]
+                },
+                "description": "Liveness (`{ status: \"ok\" }`)."
+              }
+            },
+            {
+              "name": "Core Health DB",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{coreBaseUrl}}/health/db",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "health",
+                    "db"
+                  ]
+                },
+                "description": "Checks Oracle connectivity on pool `core-sim`."
+              }
+            }
+          ]
+        },
+        {
+          "name": "Core Banking (/mb/**)",
+          "description": "Internal Core Banking API called by CS backend. Sends `X-API-Key: {{coreApiKey}}` when configured.",
+          "auth": {
+            "type": "apikey",
+            "apikey": [
+              {
+                "key": "key",
+                "value": "X-API-Key",
+                "type": "string"
+              },
+              {
+                "key": "value",
+                "value": "{{coreApiKey}}",
+                "type": "string"
+              },
+              {
+                "key": "in",
+                "value": "header",
+                "type": "string"
+              }
+            ]
+          },
+          "item": [
+            {
+              "name": "Verify Customer",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"phone\": \"080000000001\",\n  \"birth_date\": \"1993-04-12\",\n  \"mother_maiden_name\": \"Ibu Simulasi 1\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{coreBaseUrl}}/mb/customers/verify",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "mb",
+                    "customers",
+                    "verify"
+                  ]
+                },
+                "description": "Matches active `CB_CUSTOMER` by phone, birth_date, and case-insensitive trimmed mother_maiden_name."
+              }
+            },
+            {
+              "name": "List Customer Cards",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{coreBaseUrl}}/mb/customers/{{cif}}/cards",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "mb",
+                    "customers",
+                    "{{cif}}",
+                    "cards"
+                  ]
+                },
+                "description": "Returns masked cards across all accounts for `{{cif}}` (404 if CIF unknown). Stores first card id in `coreCardId`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                      "const card = pm.response.json()?.[0];",
+                      "if (card?.id) pm.collectionVariables.set(\"coreCardId\", String(card.id));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Block Card",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"cif\": \"{{cif}}\",\n  \"reason\": \"LOST\",\n  \"blocked_by_ref\": \"SIM-AGENT-01\",\n  \"source_ref\": \"POSTMAN-CALL-01\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{coreBaseUrl}}/mb/cards/{{coreCardId}}/block",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "mb",
+                    "cards",
+                    "{{coreCardId}}",
+                    "block"
+                  ]
+                },
+                "description": "Blocks card with CIF ownership enforcement (403 on mismatch, 409 if already blocked)."
+              }
+            }
+          ]
+        },
+        {
+          "name": "Wondr Auth (/wondr/**)",
+          "item": [
+            {
+              "name": "JWKS",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{coreBaseUrl}}/wondr/.well-known/jwks.json",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "wondr",
+                    ".well-known",
+                    "jwks.json"
+                  ]
+                },
+                "description": "Public RSA JWK set for verifying RS256 Wondr access tokens."
+              }
+            },
+            {
+              "name": "Login",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"phone\": \"080000000001\",\n  \"password\": \"password123\",\n  \"device_id\": \"POSTMAN-WONDR-01\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{coreBaseUrl}}/wondr/auth/login",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "wondr",
+                    "auth",
+                    "login"
+                  ]
+                },
+                "description": "Issues RS256 access_token (15m) + refresh_token (30d). Seeded users accept `CORE_SIM_DEV_PASSWORD` (`password123`)."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                      "const body = pm.response.json();",
+                      "if (body?.access_token) pm.collectionVariables.set(\"wondrAccessToken\", body.access_token);",
+                      "if (body?.refresh_token) pm.collectionVariables.set(\"wondrRefreshToken\", body.refresh_token);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Refresh Token",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"refresh_token\": \"{{wondrRefreshToken}}\",\n  \"device_id\": \"POSTMAN-WONDR-01\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{coreBaseUrl}}/wondr/auth/refresh",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "wondr",
+                    "auth",
+                    "refresh"
+                  ]
+                },
+                "description": "Rotates refresh_token and revokes old token. Replaying a revoked token triggers theft revocation across all customer tokens."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                      "const body = pm.response.json();",
+                      "if (body?.access_token) pm.collectionVariables.set(\"wondrAccessToken\", body.access_token);",
+                      "if (body?.refresh_token) pm.collectionVariables.set(\"wondrRefreshToken\", body.refresh_token);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Logout",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"refresh_token\": \"{{wondrRefreshToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{coreBaseUrl}}/wondr/auth/logout",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "wondr",
+                    "auth",
+                    "logout"
+                  ]
+                },
+                "description": "Idempotently revokes the refresh token."
+              }
+            }
+          ]
         }
       ]
     }

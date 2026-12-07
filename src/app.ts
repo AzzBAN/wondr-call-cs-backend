@@ -8,7 +8,7 @@ import { AppError } from "./shared/app-error";
 
 export type AppOptions = {
   corsOrigins: string[];
-  /** Refuses production (temporary unguarded routes); development and staging add `server_message` to errors. */
+  /** Refuses production (temporary dev policies); development and staging add `server_message` to errors. */
   nodeEnv: Config["nodeEnv"];
   /** The API routes: `routes` from routes/index.ts (src/index.ts), or a test router. */
   routes: Router;
@@ -22,7 +22,7 @@ export function createApp({ corsOrigins, nodeEnv, routes }: AppOptions): Express
   if (nodeEnv === "production") {
     // Fail closed: customer, call and staff data must never be served without real auth.
     throw new Error(
-      "Refusing to start in production: /api/customers, /api/calls and /api/staff use temporary auth (noAuthYet, dev policies).",
+      "Refusing to start in production: /api/customers, /api/calls and /api/staff use temporary auth (dev policies).",
     );
   }
   const app = express();

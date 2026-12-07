@@ -1,4 +1,4 @@
-import { AggregateRoot } from "./aggregate-root";
+import { AggregateRoot } from "../aggregate-root";
 import { AgentNotAssigned, CallerNotVerified, CallNotOngoing, InvalidCallInput, InvalidCallTransition, VerificationLimitReached, VerificationNotRequired } from "./call.errors";
 import { agent, CALLER, SYSTEM, type Actor, type CallEvent, type CallEventType } from "./call-session.events";
 

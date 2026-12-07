@@ -3,7 +3,7 @@ import { Router } from "express";
 import type { Server } from "node:http";
 import { createApp } from "../../src/app";
 import { makeStaffController } from "../../src/controllers/staff.controller";
-import type { StaffSummary } from "../../src/entities/staff.entity";
+import type { StaffSummary } from "../../src/entities/staff/staff.entity";
 import { devStaffAuth } from "../../src/policies/dev-auth";
 import { makeStaffRoutes } from "../../src/routes/staff.routes";
 import { notFound } from "../../src/shared/app-error";
@@ -34,6 +34,20 @@ const fakeUseCases: StaffUseCases = {
   async getStaff({ id }) {
     if (id !== RINA.id) throw notFound("Staff not found");
     return RINA;
+  },
+  async updateStaff(input) {
+    seen.push(["updateStaff", input]);
+    if (input.id !== RINA.id) throw notFound("Staff not found");
+    return { ...RINA, ...(input.fullName ? { fullName: input.fullName } : {}), ...(input.isActive !== undefined ? { isActive: input.isActive } : {}) };
+  },
+  async deactivateStaff({ id }) {
+    seen.push(["deactivateStaff", { id }]);
+    if (id !== RINA.id) throw notFound("Staff not found");
+    return { ...RINA, isActive: false };
+  },
+  async setMyAvailability(input) {
+    seen.push(["setMyAvailability", input]);
+    return { ...RINA, id: input.staffId, agent: { employeeCode: "EMP-01", availability: input.availability } };
   },
 };
 
@@ -67,10 +81,7 @@ describe("POST /api/staff", () => {
       body: { id: 99, fullName: " Rina ", email: " Rina@BNI.co.id ", password: "s3cret-pass", role: "AGENT", employeeCode: " EMP-01 ", isActive: false },
     });
     expect(status).toBe(201);
-    expect(seen.at(-1)).toEqual([
-      "createStaff",
-      { fullName: "Rina", email: "rina@bni.co.id", password: "s3cret-pass", role: "AGENT", employeeCode: "EMP-01" },
-    ]);
+    expect(seen.at(-1)).toEqual(["createStaff", { fullName: "Rina", email: "rina@bni.co.id", password: "s3cret-pass", role: "AGENT", employeeCode: "EMP-01" }]);
     expect(body.data).toEqual({ ...RINA });
     expect(JSON.stringify(body)).not.toContain("s3cret-pass");
   });
@@ -99,5 +110,39 @@ describe("GET /api/staff", () => {
     expect((await call("GET", "/api/staff/7")).body.data).toMatchObject({ id: 7, agent: { employeeCode: "EMP-01" } });
     expect((await call("GET", "/api/staff/8")).status).toBe(404);
     expect((await call("GET", "/api/staff/abc")).status).toBe(400);
+  });
+});
+
+describe("PATCH / DELETE /api/staff/:id and PUT /api/staff/me/availability", () => {
+  test("PATCH /api/staff/:id validates non-empty body and updates fields", async () => {
+    expect((await call("PATCH", "/api/staff/7", { body: {} })).status).toBe(400);
+
+    const { status, body } = await call("PATCH", "/api/staff/7", {
+      body: { fullName: " Rina Putri ", email: " RINA2@bni.co.id ", isActive: false },
+    });
+    expect(status).toBe(200);
+    expect(seen.at(-1)).toEqual(["updateStaff", { id: 7, fullName: "Rina Putri", email: "rina2@bni.co.id", isActive: false }]);
+    expect(body.data).toMatchObject({ id: 7, fullName: "Rina Putri", isActive: false });
+    expect((await call("PATCH", "/api/staff/99", { body: { fullName: "Ghost" } })).status).toBe(404);
+  });
+
+  test("DELETE /api/staff/:id soft-deactivates staff", async () => {
+    const { status, body } = await call("DELETE", "/api/staff/7");
+    expect(status).toBe(200);
+    expect(seen.at(-1)).toEqual(["deactivateStaff", { id: 7 }]);
+    expect(body.data).toMatchObject({ id: 7, isActive: false });
+    expect((await call("DELETE", "/api/staff/99")).status).toBe(404);
+  });
+
+  test("PUT /api/staff/me/availability routes ahead of /:id and rejects BUSY", async () => {
+    const { status, body } = await call("PUT", "/api/staff/me/availability", {
+      body: { availability: "AVAILABLE" },
+    });
+    expect(status).toBe(200);
+    expect(seen.at(-1)).toEqual(["setMyAvailability", { staffId: 1, availability: "AVAILABLE" }]);
+    expect(body.data).toMatchObject({ id: 1, agent: { availability: "AVAILABLE" } });
+
+    expect((await call("PUT", "/api/staff/me/availability", { body: { availability: "BUSY" } })).status).toBe(400);
+    expect((await call("PUT", "/api/staff/me/availability", { staff: false, body: { availability: "OFFLINE" } })).status).toBe(401);
   });
 });

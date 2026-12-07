@@ -19,10 +19,12 @@ import {
 } from "./call.dto";
 import { callerOf, created, ok, staffIdOf, validateRequest, type Controller } from "./http";
 
-/** One handler per use case, same name. Identity comes from the policy (req.caller / req.staffId), never the body. */
-export type CallController = Readonly<Record<keyof CallUseCases, Controller>>;
+type InternalCallUseCase = "dispatchNextCall" | "timeOutRingingCalls" | "markMissedCalls";
 
-export function makeCallController(useCases: CallUseCases): CallController {
+/** One handler per HTTP use case, same name. Identity comes from the policy (req.caller / req.staffId), never the body. */
+export type CallController = Readonly<Record<Exclude<keyof CallUseCases, InternalCallUseCase>, Controller>>;
+
+export function makeCallController(useCases: Pick<CallUseCases, keyof CallController>): CallController {
   const controller: CallController = {
     // ---- caller (wondr app): responses hide agent ids, notes and verification internals
 

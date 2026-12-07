@@ -1,7 +1,7 @@
 import type { CustomerRepository } from "../../src/repositories/customers.repo";
 import type { Tx } from "../../src/repositories/types";
-import { Cif, Customer, toCustomerSummary } from "../../src/entities/customer.entity";
-import { DuplicateCustomer } from "../../src/entities/customer.errors";
+import { Cif, Customer, toCustomerSummary } from "../../src/entities/customer/customer.entity";
+import { CustomerHasCalls, DuplicateCustomer, DuplicateWondrUserId } from "../../src/entities/customer/customer.errors";
 import type { PageParams } from "../../src/shared/page";
 
 /** In-memory stand-in for the Oracle customerRepository. Ignores `tx`. */
@@ -11,6 +11,8 @@ export class FakeCustomerRepository implements CustomerRepository {
   nextId = 1;
   /** Simulates another request inserting the same CIF just before our INSERT. */
   raceOnNextInsert: Customer | null = null;
+  /** Customer ids referenced by CALL_SESSION rows (triggers CustomerHasCalls on remove). */
+  referencedCustomerIds = new Set<number>();
 
   async findByCif(_tx: Tx, cif: Cif) {
     const c = this.rows.get(cif.value);
@@ -22,6 +24,14 @@ export class FakeCustomerRepository implements CustomerRepository {
   }
   async save(_tx: Tx, customer: Customer) {
     this.saves++;
+    const snap = customer.snapshot();
+    const wondrClash =
+      snap.wondrUserId !== null &&
+      [...this.rows.values()].some(
+        (c) => c.cif.value !== snap.cif.value && c.snapshot().wondrUserId === snap.wondrUserId,
+      );
+    if (wondrClash) throw new DuplicateWondrUserId(snap.wondrUserId!);
+
     if (customer.id === null) {
       if (this.raceOnNextInsert) {
         this.rows.set(customer.cif.value, this.raceOnNextInsert);
@@ -31,6 +41,12 @@ export class FakeCustomerRepository implements CustomerRepository {
       customer.markSaved(this.nextId++);
     }
     this.rows.set(customer.cif.value, Customer.restore(customer.snapshot()));
+  }
+  async remove(_tx: Tx, customer: Customer) {
+    if (customer.id !== null && this.referencedCustomerIds.has(customer.id)) {
+      throw new CustomerHasCalls(customer.cif.value);
+    }
+    this.rows.delete(customer.cif.value);
   }
   async list({ page, pageSize }: PageParams) {
     const items = [...this.rows.values()].map(toCustomerSummary);

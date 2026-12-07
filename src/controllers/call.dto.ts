@@ -6,8 +6,8 @@ import {
   type CallSessionSummary,
   type CallStatus,
   type VerificationStatus,
-} from "../entities/call-session.entity";
-import type { CallEventView } from "../entities/call-session.events";
+} from "../entities/call/call-session.entity";
+import type { CallEventView } from "../entities/call/call-session.events";
 import { CARD_BLOCK_REASONS, type CardSummary } from "../gateways/core-banking/core-banking.client";
 import type { CardBlocked, QueuePosition, VerificationOutcome } from "../use-cases/call.use-cases";
 

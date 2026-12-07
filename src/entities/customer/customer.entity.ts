@@ -27,18 +27,24 @@ export type CustomerState = {
   phone: string | null;
   createdAt: Date;
   updatedAt: Date;
-}
+};
 
 export type CustomerProfile = {
   wondrUserId?: string | null;
   fullName: string;
   phone?: string | null;
-}
+};
+
+export type UpdateCustomerProfileInput = {
+  fullName?: string;
+  phone?: string | null;
+  wondrUserId?: string | null;
+};
 
 export class Customer {
   private constructor(private state: CustomerState) {}
 
-  static register(input: CustomerProfile & {cif: Cif; now: Date}): Customer {
+  static register(input: CustomerProfile & { cif: Cif; now: Date }): Customer {
     return new Customer({
       id: null,
       cif: input.cif,
@@ -60,15 +66,29 @@ export class Customer {
       fullName: requiredText(profile.fullName, 100, "fullName"),
       phone: optionalText(profile.phone, 20, "phone") ?? this.state.phone,
     };
-    const changed =
-      next.wondrUserId !== this.state.wondrUserId ||
-      next.fullName !== this.state.fullName ||
-      next.phone !== this.state.phone;
+    const changed = next.wondrUserId !== this.state.wondrUserId || next.fullName !== this.state.fullName || next.phone !== this.state.phone;
 
     if (changed) {
       this.state = { ...this.state, ...next, updatedAt: now };
     }
     return changed;
+  }
+
+  updateProfile(patch: UpdateCustomerProfileInput, now: Date): void {
+    const next = {
+      fullName: patch.fullName !== undefined ? requiredText(patch.fullName, 100, "fullName") : this.state.fullName,
+      phone: patch.phone !== undefined ? optionalText(patch.phone, 20, "phone") : this.state.phone,
+      wondrUserId:
+        patch.wondrUserId !== undefined ? optionalText(patch.wondrUserId, 64, "wondrUserId") : this.state.wondrUserId,
+    };
+    const changed =
+      next.fullName !== this.state.fullName ||
+      next.phone !== this.state.phone ||
+      next.wondrUserId !== this.state.wondrUserId;
+
+    if (changed) {
+      this.state = { ...this.state, ...next, updatedAt: now };
+    }
   }
   get id(): number | null {
     return this.state.id;
@@ -89,7 +109,6 @@ export class Customer {
   markSaved(id: number): void {
     this.state.id = id;
   }
-
 }
 
 /** Plain read shape (what repository read queries and use cases return, never the entity). */

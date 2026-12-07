@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Router } from "express";
 import type { Server } from "node:http";
 import { createApp } from "../../src/app";
-import { makeCallController } from "../../src/controllers/call.controller";
-import type { CallSessionSummary } from "../../src/entities/call-session.entity";
+import { makeCallController, type CallController } from "../../src/controllers/call.controller";
+import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
 import { devCallerAuth, devStaffAuth } from "../../src/policies/dev-auth";
 import { makeCallRoutes } from "../../src/routes/call.routes";
 import { notFound } from "../../src/shared/app-error";
@@ -43,7 +43,7 @@ const record =
     return result;
   };
 
-const fakeUseCases: CallUseCases = {
+const fakeUseCases: Pick<CallUseCases, keyof CallController> = {
   startCall: record("startCall", CALL),
   getQueuePosition: record("getQueuePosition", { status: "QUEUED" as const, position: 2 }),
   cancelCall: record("cancelCall", CALL),

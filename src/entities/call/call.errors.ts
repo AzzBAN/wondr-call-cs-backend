@@ -1,4 +1,4 @@
-import { DomainError } from "./domain-error";
+import { DomainError } from "../domain-error";
 import type { CallStatus } from "./call-session.entity";
 
 export class InvalidCallInput extends DomainError {

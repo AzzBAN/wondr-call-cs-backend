@@ -5,7 +5,10 @@
   "private": true,
   "scripts": {
     "dev": "bun --watch src/index.ts",
+    "dev:core": "bun --watch core-sim/index.ts",
+    "dev:all": "trap 'kill 0' INT TERM; bun --watch core-sim/index.ts & bun --watch src/index.ts & wait",
     "start": "bun src/index.ts",
+    "start:core": "bun core-sim/index.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

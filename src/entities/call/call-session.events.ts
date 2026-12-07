@@ -1,4 +1,4 @@
-import type { DomainEvent } from "./aggregate-root";
+import type { DomainEvent } from "../aggregate-root";
 
 // One domain event = one CALL_EVENT row. Values match ck_call_event_event_type / ck_call_event_actor_type.
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CALL_STATUSES, CallSession, CallUuid, canTransition, isFinal, isPriorityReason } from "../../src/entities/call-session.entity";
+import { CALL_STATUSES, CallSession, CallUuid, canTransition, isFinal, isPriorityReason } from "../../src/entities/call/call-session.entity";
 import {
   AgentNotAssigned,
   CallerNotVerified,
@@ -8,7 +8,7 @@ import {
   InvalidCallTransition,
   VerificationLimitReached,
   VerificationNotRequired,
-} from "../../src/entities/call.errors";
+} from "../../src/entities/call/call.errors";
 
 const T0 = new Date("2026-12-02T08:00:00Z");
 const at = (sec: number) => new Date(T0.getTime() + sec * 1000);

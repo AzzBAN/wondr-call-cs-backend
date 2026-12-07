@@ -1,8 +1,14 @@
 import z from "zod";
-import { STAFF_ROLES, type AgentAvailability, type StaffRole, type StaffSummary } from "../entities/staff.entity";
+import {
+  MANUAL_AGENT_AVAILABILITIES,
+  STAFF_ROLES,
+  type AgentAvailability,
+  type StaffRole,
+  type StaffSummary,
+} from "../entities/staff/staff.entity";
 
 // HTTP shapes only: request schemas (zod) and response mappers. Use-case inputs live in use-cases/staff.use-cases.ts.
-// Limits match the Staff entity (entities/staff.entity.ts) and STAFF_USER/AGENT columns.
+// Limits match the Staff entity (entities/staff/staff.entity.ts) and STAFF_USER/AGENT columns.
 
 // ---- Requests
 
@@ -33,6 +39,24 @@ export const CreateStaffBody = z.object({
   employeeCode: z.string().trim().min(1).max(20).optional(),
 });
 export type CreateStaffBody = z.infer<typeof CreateStaffBody>;
+
+export const UpdateStaffBody = z
+  .object({
+    fullName: z.string().trim().min(1).max(100).optional(),
+    email: z.string().trim().toLowerCase().pipe(z.email().max(150)).optional(),
+    password: z.string().min(8).max(72).optional(),
+    employeeCode: z.string().trim().min(1).max(20).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine((b) => Object.values(b).some((v) => v !== undefined), {
+    message: "At least one field must be provided",
+  });
+export type UpdateStaffBody = z.infer<typeof UpdateStaffBody>;
+
+export const SetAvailabilityBody = z.object({
+  availability: z.enum(MANUAL_AGENT_AVAILABILITIES),
+});
+export type SetAvailabilityBody = z.infer<typeof SetAvailabilityBody>;
 
 // ---- Responses
 

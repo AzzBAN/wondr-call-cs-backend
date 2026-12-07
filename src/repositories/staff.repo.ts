@@ -1,9 +1,10 @@
 import oracledb from "oracledb";
 import { likeEscape } from "../database";
-import { Staff, type AgentAvailability, type StaffRole, type StaffSummary } from "../entities/staff.entity";
-import { DuplicateStaff } from "../entities/staff.errors";
+import { Staff, type AgentAvailability, type StaffRole, type StaffSummary } from "../entities/staff/staff.entity";
+import { DuplicateStaff } from "../entities/staff/staff.errors";
 import type { Page, PageParams } from "../shared/page";
 import type { Query, Tx } from "./types";
+import { conflict } from "../shared/app-error";
 
 export type ListStaffParams = PageParams & { role: StaffRole | null };
 
@@ -12,6 +13,8 @@ export interface StaffRepository {
   // ---- Entity (write side): runs inside the caller's transaction `tx`
   findById(tx: Tx, id: number): Promise<Staff | null>;
   /** INSERT STAFF_USER (+ AGENT) when id is null (throws DuplicateStaff on an email clash), otherwise UPDATE both. */
+  /** Longest-idle active AVAILABLE agent (`ORDER BY a.status_changed_at, u.id`). Not locked (ORA-02014): save() checks availabilityWhenLoaded. */
+  findIdlestAvailableAgent(tx: Tx): Promise<Staff | null>;
   save(tx: Tx, staff: Staff): Promise<void>;
 
   // ---- Read side for screens: own pooled connection, plain summaries, no transaction
@@ -95,6 +98,19 @@ export function makeStaffRepository({ query }: { query: Query }): StaffRepositor
       return rows[0] ? toEntity(rows[0]) : null;
     },
 
+
+    async findIdlestAvailableAgent(tx) {
+      const { rows = [] } = await query<StaffRow>(
+        `${SELECT_ALL}
+         WHERE u.is_active = 1 AND a.availability = 'AVAILABLE'
+         ORDER BY a.status_changed_at, u.id
+         FETCH FIRST 1 ROW ONLY`,
+        {},
+        {},
+        tx,
+      );
+      return rows[0] ? toEntity(rows[0]) : null;
+    },
     async save(tx, staff) {
       const s = staff.snapshot();
 
@@ -138,32 +154,45 @@ export function makeStaffRepository({ query }: { query: Query }): StaffRepositor
       }
 
       // role never changes (see Staff), so it is not updated.
-      await query(
-        `UPDATE STAFF_USER
-            SET full_name = :fullName, email = :email, password_hash = :passwordHash, is_active = :isActive,
-                last_login_at = :lastLoginAt, updated_at = :updatedAt
-          WHERE id = :id`,
-        {
-          fullName: s.fullName,
-          email: s.email,
-          passwordHash: s.passwordHash,
-          isActive: s.isActive ? 1 : 0,
-          lastLoginAt: s.lastLoginAt,
-          updatedAt: s.updatedAt,
-          id: s.id,
-        },
-        {},
-        tx,
-      );
-      if (s.agent) {
+      try {
         await query(
-          `UPDATE AGENT SET employee_code = :employeeCode, availability = :availability, status_changed_at = :statusChangedAt
-            WHERE user_id = :id`,
-          { employeeCode: s.agent.employeeCode, availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt, id: s.id },
+          `UPDATE STAFF_USER
+              SET full_name = :fullName, email = :email, password_hash = :passwordHash, is_active = :isActive,
+                  last_login_at = :lastLoginAt, updated_at = :updatedAt
+            WHERE id = :id`,
+          {
+            fullName: s.fullName,
+            email: s.email,
+            passwordHash: s.passwordHash,
+            isActive: s.isActive ? 1 : 0,
+            lastLoginAt: s.lastLoginAt,
+            updatedAt: s.updatedAt,
+            id: s.id,
+          },
           {},
           tx,
         );
+      } catch (err) {
+        if (isUniqueViolation(err)) throw new DuplicateStaff(s.email);
+        throw err;
       }
+      if (s.agent) {
+        const result = await query(
+          `UPDATE AGENT
+            SET employee_code = :employeeCode,
+                availability = :availability,
+                status_changed_at = :statusChangedAt
+          WHERE user_id = :id
+            AND availability = :availabilityWhenLoaded`,
+          { employeeCode: s.agent.employeeCode, availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt, id: s.id, availabilityWhenLoaded: staff.availabilityWhenLoaded },
+          {},
+          tx,
+        );
+        if (result.rowsAffected === 0) {
+          throw conflict("Agent availability was changed by another request; reload and try again");
+        }
+      }
+      staff.markSaved(s.id);
     },
 
     async list({ q, role, page, pageSize }) {
@@ -191,10 +220,7 @@ export function makeStaffRepository({ query }: { query: Query }): StaffRepositor
     },
 
     async findSummaryById(id) {
-      const { rows = [] } = await query<SummaryRow>(
-        `SELECT ${SUMMARY_COLUMNS} FROM STAFF_USER u LEFT JOIN AGENT a ON a.user_id = u.id WHERE u.id = :id`,
-        { id },
-      );
+      const { rows = [] } = await query<SummaryRow>(`SELECT ${SUMMARY_COLUMNS} FROM STAFF_USER u LEFT JOIN AGENT a ON a.user_id = u.id WHERE u.id = :id`, { id });
       return rows[0] ? toSummary(rows[0]) : null;
     },
   };

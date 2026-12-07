@@ -8,13 +8,17 @@ type Deps = {
   guard: RequestHandler;
 };
 
-/** Read-only customer endpoints for the dashboard. Mounted at /api/customers. */
+/** Customer CRUD and call-history endpoints for staff. Mounted at /api/customers. */
 export function makeCustomerRoutes({ controller, guard }: Deps): Router {
   const router = Router();
   router.use(guard);
 
+  router.post("/", makeCallback(controller.createCustomer));
   router.get("/", makeCallback(controller.listCustomers)); // ?q=nadia&page=1&pageSize=20
+  router.get("/:cif/calls", makeCallback(controller.listCustomerCalls)); // ?from=&to=&page=1&pageSize=20
   router.get("/:cif", makeCallback(controller.getCustomer));
+  router.patch("/:cif", makeCallback(controller.updateCustomer));
+  router.delete("/:cif", makeCallback(controller.deleteCustomer));
 
   return router;
 }

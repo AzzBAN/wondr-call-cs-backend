@@ -1,83 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import type { CallSessionRepository } from "../../src/repositories/call-sessions.repo";
 import type { Transaction, Tx } from "../../src/repositories/types";
-import { CallSession, CallUuid, isActive, toCallSessionSummary } from "../../src/entities/call-session.entity";
-import type { CallEvent } from "../../src/entities/call-session.events";
-import { AgentNotAssigned, CallerNotVerified, VerificationLimitReached } from "../../src/entities/call.errors";
+import { CallSession, CallUuid } from "../../src/entities/call/call-session.entity";
+import { AgentNotAssigned, CallerNotVerified, VerificationLimitReached } from "../../src/entities/call/call.errors";
+import { Staff } from "../../src/entities/staff/staff.entity";
 import type { CoreBankingClient, VerifyCustomerResult } from "../../src/gateways/core-banking/core-banking.client";
-import { conflict } from "../../src/shared/app-error";
 import { setupLogger } from "../../src/shared/logger";
 import { makeCallUseCases, type CallerIdentity } from "../../src/use-cases/call.use-cases";
 import { makeCustomerUseCases } from "../../src/use-cases/customer.use-cases";
+import { FakeCallSessionRepository } from "../fakes/call-session-repository.fake";
 import { FakeCustomerRepository } from "../fakes/customer-repository.fake";
+import { FakeStaffRepository } from "../fakes/staff-repository.fake";
 
 setupLogger("silent");
 
 const T0 = new Date("2026-12-02T08:00:00Z");
 const tx = {} as Tx; // fakes ignore it
 const AGENT = 7;
-
-/** In-memory stand-in for the Oracle callSessionRepository, with the same conditional-update semantics. */
-class FakeCallSessionRepository implements CallSessionRepository {
-  rows = new Map<string, { call: CallSession; failed: number }>();
-  events: { callId: number; event: CallEvent }[] = [];
-  nextId = 1;
-
-  async findByUuid(_tx: Tx, uuid: CallUuid) {
-    const row = this.rows.get(uuid.value);
-    return row ? CallSession.restore(row.call.snapshot(), row.failed) : null;
-  }
-  async findNextQueued() {
-    return null;
-  }
-  async findRingingSince() {
-    return [];
-  }
-  async findQueuedSince() {
-    return [];
-  }
-  async hasActiveCall(_tx: Tx, { customerId, deviceId }: { customerId: number | null; deviceId: string }) {
-    return [...this.rows.values()].some(({ call }) => isActive(call.status) && (call.deviceId === deviceId || (customerId !== null && call.customerId === customerId)));
-  }
-  async save(_tx: Tx, call: CallSession) {
-    const loaded = call.loadedVersion;
-    const stored = this.rows.get(call.uuid.value);
-    if (loaded && (stored?.call.status !== loaded.status || stored.call.verificationStatus !== loaded.verificationStatus)) {
-      throw conflict("changed");
-    }
-    const id = call.id ?? this.nextId++;
-    for (const event of call.pullEvents()) this.events.push({ callId: id, event });
-    call.markSaved(id);
-    this.rows.set(call.uuid.value, { call: CallSession.restore(call.snapshot(), call.failedVerificationCount), failed: call.failedVerificationCount });
-  }
-  async list({ page, pageSize }: { page: number; pageSize: number }) {
-    return { items: [], page, pageSize, total: 0 };
-  }
-  async findSummaryByUuid(uuid: string) {
-    const row = this.rows.get(uuid);
-    return row ? toCallSessionSummary(row.call) : null;
-  }
-  async listEvents() {
-    return [];
-  }
-  async queuePosition() {
-    return 3;
-  }
-
-  /** Simulates dispatch: put a stored call in RINGING at `agentId`. */
-  ring(uuid: string, agentId: number) {
-    const row = this.rows.get(uuid)!;
-    row.call.ring(agentId, T0);
-    row.call.pullEvents();
-  }
-  answered(uuid: string, agentId: number) {
-    this.ring(uuid, agentId);
-    this.rows.get(uuid)!.call.answer(agentId, T0);
-  }
-  eventTypes() {
-    return this.events.map((e) => e.event.type);
-  }
-}
 
 class FakeCoreBanking implements CoreBankingClient {
   verifyResults: VerifyCustomerResult[] = [];
@@ -99,15 +37,43 @@ class FakeCoreBanking implements CoreBankingClient {
 }
 
 /** The call use cases built with fakes, the same way use-cases/index.ts builds the real ones. */
-function make() {
+function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedTimeoutMs?: number } = {}) {
   const callSessionRepository = new FakeCallSessionRepository();
   const customerRepository = new FakeCustomerRepository();
+  const staffRepository = new FakeStaffRepository();
   const coreBanking = new FakeCoreBanking();
-  const transaction: Transaction = (fn) => fn(tx);
-  const clock = () => T0;
-  const { upsertCustomer } = makeCustomerUseCases({ customerRepository, clock });
-  const callUseCases = makeCallUseCases({ callSessionRepository, customerRepository, coreBanking, upsertCustomer, transaction, clock });
-  return { repo: callSessionRepository, customerRepository, core: coreBanking, upsertCustomer, ...callUseCases };
+  const transaction: Transaction = async (fn) => {
+    const savedCalls = new Map(
+      [...callSessionRepository.rows.entries()].map(([k, v]) => [
+        k,
+        { call: CallSession.restore(v.call.snapshot(), v.failed), failed: v.failed },
+      ]),
+    );
+    const savedEvents = [...callSessionRepository.events];
+    const savedStaff = new Map([...staffRepository.rows.entries()].map(([k, v]) => [k, Staff.restore(v.snapshot())]));
+    try {
+      return await fn(tx);
+    } catch (err) {
+      callSessionRepository.rows = savedCalls;
+      callSessionRepository.events = savedEvents;
+      staffRepository.rows = savedStaff;
+      throw err;
+    }
+  };
+  const clock = opts.now ?? (() => T0);
+  const { upsertCustomer } = makeCustomerUseCases({ customerRepository, callSessionRepository, transaction, clock });
+  const callUseCases = makeCallUseCases({
+    callSessionRepository,
+    customerRepository,
+    staffRepository,
+    coreBanking,
+    upsertCustomer,
+    transaction,
+    clock,
+    ringTimeoutMs: opts.ringTimeoutMs,
+    missedTimeoutMs: opts.missedTimeoutMs,
+  });
+  return { repo: callSessionRepository, customerRepository, staffRepository, core: coreBanking, upsertCustomer, ...callUseCases };
 }
 
 const NADIA: CallerIdentity = {
@@ -161,7 +127,7 @@ describe("caller actions", () => {
     const call = await startCall({ caller: NADIA, callReason: "GENERAL" });
     await upsertCustomer(tx, { cif: "SIM-CIF-02", fullName: "Andi" });
     await expect(getQueuePosition({ caller: { ...NADIA, cif: "SIM-CIF-02" }, uuid: call.uuid })).rejects.toMatchObject({ status: 404 });
-    expect(await getQueuePosition({ caller: NADIA, uuid: call.uuid })).toEqual({ status: "QUEUED", position: 3 });
+    expect(await getQueuePosition({ caller: NADIA, uuid: call.uuid })).toEqual({ status: "QUEUED", position: 1 });
   });
 
   test("queue position is null once the call left the queue", async () => {
@@ -293,5 +259,125 @@ describe("card actions", () => {
     repo.answered(call.uuid, AGENT);
     await reportFraud({ agentId: AGENT, uuid: call.uuid, summary: "Transfer tidak dikenal" });
     expect(repo.events.at(-1)?.event).toMatchObject({ type: "FRAUD_REPORTED", detail: "Transfer tidak dikenal" });
+  });
+});
+
+describe("dispatchNextCall, agent release (rule #15), and timeout sweeps", () => {
+  async function seedAgent(staffRepository: FakeStaffRepository, email: string, code: string, availableAt: Date | null) {
+    const s = Staff.register({ fullName: code, email, passwordHash: "$2b$10$hash", role: "AGENT", employeeCode: code, now: T0 });
+    if (availableAt) s.setAvailability("AVAILABLE", availableAt);
+    await staffRepository.save(tx, s);
+    return s.id!;
+  }
+
+  test("dispatches priority reasons ahead of older general calls and picks longest-idle AVAILABLE agent", async () => {
+    let now = T0;
+    const { startCall, dispatchNextCall, staffRepository, repo } = make({ now: () => now });
+
+    // Queue two calls while no agents are online yet
+    const general = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    now = new Date(T0.getTime() + 10_000);
+    const urgent = await startCall({ caller: NADIA, callReason: "BLOCK_CARD" });
+
+    // Bring two agents online: agent2 has been idle longer than agent1
+    const agent1 = await seedAgent(staffRepository, "a1@bni.co.id", "EMP-01", new Date(T0.getTime() + 5_000));
+    const agent2 = await seedAgent(staffRepository, "a2@bni.co.id", "EMP-02", new Date(T0.getTime() + 1_000));
+
+    now = new Date(T0.getTime() + 20_000);
+    const first = await dispatchNextCall();
+    expect(first).toMatchObject({ uuid: urgent.uuid, status: "RINGING", agentId: agent2 });
+    expect(staffRepository.rows.get(agent2)!.snapshot().agent?.availability).toBe("BUSY");
+
+    const second = await dispatchNextCall();
+    expect(second).toMatchObject({ uuid: general.uuid, status: "RINGING", agentId: agent1 });
+    expect(staffRepository.rows.get(agent1)!.snapshot().agent?.availability).toBe("BUSY");
+
+    expect(await dispatchNextCall()).toBeNull();
+    expect(repo.events.filter((e) => e.event.type === "RINGING")).toHaveLength(2);
+  });
+
+  test("retries optimistic-lock conflicts during dispatch and rolls back partial writes", async () => {
+    const { startCall, dispatchNextCall, staffRepository, repo } = make();
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    const agentId = await seedAgent(staffRepository, "a1@bni.co.id", "EMP-01", T0);
+
+    // First save fails with 409 conflict; second attempt succeeds cleanly
+    repo.conflictOnNextSave = true;
+    const dispatched = await dispatchNextCall();
+    expect(dispatched).toMatchObject({ uuid: call.uuid, status: "RINGING", agentId });
+    expect(staffRepository.rows.get(agentId)!.snapshot().agent?.availability).toBe("BUSY");
+  });
+
+  test("startCall auto-dispatches when an agent is AVAILABLE; reject/cancel/hangUp/end free the agent and trigger next dispatch", async () => {
+    let now = T0;
+    const { startCall, rejectCall, cancelCall, answerCall, hangUpCall, endCall, getCall, staffRepository } = make({
+      now: () => now,
+    });
+    const agentId = await seedAgent(staffRepository, "a1@bni.co.id", "EMP-01", T0);
+
+    // 1. startCall returns QUEUED from creation and immediately dispatches to RINGING
+    const c1 = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    expect(c1.status).toBe("QUEUED");
+    expect(await getCall({ uuid: c1.uuid })).toMatchObject({ status: "RINGING", agentId });
+    expect(staffRepository.rows.get(agentId)!.snapshot().agent?.availability).toBe("BUSY");
+
+    // Queue a second urgent call while agent is BUSY
+    now = new Date(T0.getTime() + 1_000);
+    const c2 = await startCall({ caller: NADIA, callReason: "FRAUD_REPORT" });
+    expect((await getCall({ uuid: c2.uuid })).status).toBe("QUEUED");
+
+    // 2. rejectCall frees agent, returns c1 to QUEUED, and post-commit dispatches higher-priority c2!
+    now = new Date(T0.getTime() + 2_000);
+    await rejectCall({ agentId, uuid: c1.uuid });
+    expect((await getCall({ uuid: c1.uuid })).status).toBe("QUEUED");
+    expect(await getCall({ uuid: c2.uuid })).toMatchObject({ status: "RINGING", agentId });
+
+    // 3. cancelCall while RINGING frees agent and dispatches waiting c1
+    now = new Date(T0.getTime() + 3_000);
+    await cancelCall({ caller: NADIA, uuid: c2.uuid });
+    expect(await getCall({ uuid: c1.uuid })).toMatchObject({ status: "RINGING", agentId });
+
+    // 4. answerCall + hangUpCall frees agent back to AVAILABLE
+    now = new Date(T0.getTime() + 4_000);
+    await answerCall({ agentId, uuid: c1.uuid });
+    now = new Date(T0.getTime() + 10_000);
+    await hangUpCall({ caller: GUEST, uuid: c1.uuid });
+    expect(staffRepository.rows.get(agentId)!.snapshot().agent?.availability).toBe("AVAILABLE");
+
+    // 5. answerCall + endCall frees agent back to AVAILABLE
+    now = new Date(T0.getTime() + 11_000);
+    const c3 = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    await answerCall({ agentId, uuid: c3.uuid });
+    now = new Date(T0.getTime() + 20_000);
+    await endCall({ agentId, uuid: c3.uuid, notes: "Resolved" });
+    expect(staffRepository.rows.get(agentId)!.snapshot().agent?.availability).toBe("AVAILABLE");
+  });
+
+  test("timeOutRingingCalls returns expired RINGING calls to QUEUED and frees agents; markMissedCalls marks stale QUEUED calls MISSED", async () => {
+    let now = T0;
+    const { startCall, timeOutRingingCalls, markMissedCalls, getCall, staffRepository } = make({
+      now: () => now,
+      ringTimeoutMs: 30_000,
+      missedTimeoutMs: 300_000,
+    });
+    const agentId = await seedAgent(staffRepository, "a1@bni.co.id", "EMP-01", T0);
+
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    expect((await getCall({ uuid: call.uuid })).status).toBe("RINGING");
+
+    // Before 30s cutoff: nothing times out
+    now = new Date(T0.getTime() + 20_000);
+    expect(await timeOutRingingCalls()).toBe(0);
+
+    // Past 30s cutoff: RINGING -> QUEUED and agent -> AVAILABLE
+    now = new Date(T0.getTime() + 31_000);
+    expect(await timeOutRingingCalls()).toBe(1);
+    expect(await getCall({ uuid: call.uuid })).toMatchObject({ status: "QUEUED", agentId: null });
+    expect(staffRepository.rows.get(agentId)!.snapshot().agent?.availability).toBe("AVAILABLE");
+
+    // Past 5m missed cutoff: QUEUED -> MISSED
+    now = new Date(T0.getTime() + 301_000);
+    expect(await markMissedCalls()).toBe(1);
+    expect(await getCall({ uuid: call.uuid })).toMatchObject({ status: "MISSED", endedBy: "SYSTEM" });
   });
 });

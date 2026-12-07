@@ -1,10 +1,10 @@
-// Server entry (Frameworks & Drivers): config, logger, Oracle pool, listen, shutdown.
+// Server entry (Frameworks & Drivers): config, logger, Oracle pool, listen, sweep, shutdown.
 import { createApp } from "./app";
 import { config } from "./config";
 import { closePool, initPool } from "./database";
 import { routes } from "./routes";
 import { logger, setupLogger } from "./shared/logger";
-
+import { callUseCases } from "./use-cases";
 setupLogger(config.logLevel);
 
 // A crash leaves the process in an unknown state: log it and exit so it can be restarted.
@@ -30,12 +30,34 @@ const server = app.listen(config.port, () => {
   logger.info(`Listening on http://localhost:${config.port} (${config.nodeEnv})`);
 });
 
+const MAX_SWEEP_DISPATCHES = 20;
 let shuttingDown = false;
+let sweepRunning = false;
+
+const sweepTimer = setInterval(() => {
+  if (sweepRunning || shuttingDown) return;
+  sweepRunning = true;
+  void (async () => {
+    try {
+      await callUseCases.timeOutRingingCalls();
+      await callUseCases.markMissedCalls();
+      for (let i = 0; i < MAX_SWEEP_DISPATCHES; i++) {
+        if ((await callUseCases.dispatchNextCall()) === null) break;
+      }
+    } catch (err) {
+      logger.error("Call sweep failed", err);
+    } finally {
+      sweepRunning = false;
+    }
+  })();
+}, config.calls.sweepIntervalMs);
+sweepTimer.unref();
+
 async function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
+  clearInterval(sweepTimer);
   logger.info(`${signal} received, shutting down`);
-
   server.close();
   try {
     await closePool();

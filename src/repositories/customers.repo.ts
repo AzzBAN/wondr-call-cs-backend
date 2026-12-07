@@ -1,7 +1,7 @@
 import oracledb from "oracledb";
 import { likeEscape } from "../database";
-import { Cif, Customer, type CustomerSummary } from "../entities/customer.entity";
-import { DuplicateCustomer } from "../entities/customer.errors";
+import { Cif, Customer, type CustomerSummary } from "../entities/customer/customer.entity";
+import { CustomerHasCalls, DuplicateCustomer, DuplicateWondrUserId } from "../entities/customer/customer.errors";
 import type { Page, PageParams } from "../shared/page";
 import type { Query, Tx } from "./types";
 
@@ -12,6 +12,8 @@ export interface CustomerRepository {
   findById(tx: Tx, id: number): Promise<Customer | null>;
   /** INSERT when id is null (throws DuplicateCustomer on a CIF clash), otherwise UPDATE. */
   save(tx: Tx, customer: Customer): Promise<void>;
+  /** DELETE CUSTOMER by id. Throws CustomerHasCalls when referenced by CALL_SESSION (ORA-02292). */
+  remove(tx: Tx, customer: Customer): Promise<void>;
 
   // ---- Read side for screens: own pooled connection, plain summaries, no transaction
   list(params: PageParams): Promise<Page<CustomerSummary>>;
@@ -60,6 +62,17 @@ function isUniqueViolation(err: unknown): boolean {
   return e?.code === "ORA-00001" || e?.errorNum === 1;
 }
 
+function isForeignKeyChildFound(err: unknown): boolean {
+  const e = err as { code?: unknown; errorNum?: unknown } | null;
+  return e?.code === "ORA-02292" || e?.errorNum === 2292;
+}
+
+function mapDuplicateCustomer(err: unknown, cif: string, wondrUserId: string | null): never {
+  const rawMessage = err instanceof Error ? err.message : typeof err === "object" && err !== null && "message" in err ? String(err.message) : "";
+  if (rawMessage.toUpperCase().includes("WONDR")) throw new DuplicateWondrUserId(wondrUserId ?? "");
+  throw new DuplicateCustomer(cif);
+}
+
 export function makeCustomerRepository({ query }: { query: Query }): CustomerRepository {
   const db: CustomerRepository = {
     async findByCif(tx, cif) {
@@ -95,21 +108,37 @@ export function makeCustomerRepository({ query }: { query: Query }): CustomerRep
           );
           customer.markSaved(result.outBinds!.id[0]!);
         } catch (err) {
-          if (isUniqueViolation(err)) throw new DuplicateCustomer(s.cif.value);
+          if (isUniqueViolation(err)) mapDuplicateCustomer(err, s.cif.value, s.wondrUserId);
           throw err;
         }
         return;
       }
 
       // cif_number is the business key and never changes, so it is not updated.
-      await query(
-        `UPDATE CUSTOMER
-            SET wondr_user_id = :wondrUserId, full_name = :fullName, phone = :phone, updated_at = :updatedAt
-          WHERE id = :id`,
-        { wondrUserId: s.wondrUserId, fullName: s.fullName, phone: s.phone, updatedAt: s.updatedAt, id: s.id },
-        {},
-        tx,
-      );
+      try {
+        await query(
+          `UPDATE CUSTOMER
+              SET wondr_user_id = :wondrUserId, full_name = :fullName, phone = :phone, updated_at = :updatedAt
+            WHERE id = :id`,
+          { wondrUserId: s.wondrUserId, fullName: s.fullName, phone: s.phone, updatedAt: s.updatedAt, id: s.id },
+          {},
+          tx,
+        );
+      } catch (err) {
+        if (isUniqueViolation(err)) mapDuplicateCustomer(err, s.cif.value, s.wondrUserId);
+        throw err;
+      }
+    },
+
+    async remove(tx, customer) {
+      const s = customer.snapshot();
+      if (s.id === null) return;
+      try {
+        await query(`DELETE FROM CUSTOMER WHERE id = :id`, { id: s.id }, {}, tx);
+      } catch (err) {
+        if (isForeignKeyChildFound(err)) throw new CustomerHasCalls(s.cif.value);
+        throw err;
+      }
     },
 
     async list({ q, page, pageSize }) {

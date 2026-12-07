@@ -26,8 +26,11 @@ Default to using Bun instead of Node.js.
 | Command | What it does |
 | --- | --- |
 | `bun run dev` | Start with watch mode (`src/index.ts`); needs `.env` (copy `.env.example`) and a running Oracle |
+| `bun run dev:core` | Start Wondr Core Simulator in watch mode (`core-sim/index.ts`, port 4000) |
+| `bun run dev:all` | Start both `core-sim` and CS backend in watch mode |
 | `bun run start` | Start without watch |
-| `bun test` | All tests (`tests/**`, mirrors `src/`); no test needs a DB or `.env` |
+| `bun run start:core` | Start Wondr Core Simulator without watch |
+| `bun test` | All tests (`tests/**`, mirrors `src/` + `core-sim/`); no test needs a DB or `.env` |
 | `bun run typecheck` | `tsc --noEmit`; must pass before finishing a change |
 
 Tests use `bun:test` (`import { test, expect, describe } from "bun:test"`).
@@ -102,13 +105,9 @@ src/
 ├── database.ts                  # [5] initPool (forces TZ=UTC), closePool, query(sql, binds, opts, conn?), withTransaction, likeEscape
 ├── entities/                    # [1] business rules, no framework, no DB
 │   ├── aggregate-root.ts, domain-error.ts
-│   ├── call-session.entity.ts   # CallSession + value objects (CallUuid, CallReason, CallStatus…) + status machine (spec §7) + CallSessionSummary/toCallSessionSummary
-│   ├── call-session.events.ts   # CallEvent (1 event = 1 CALL_EVENT row), Actor, CallEventView
-│   ├── call.errors.ts           # InvalidCallInput, InvalidCallTransition, AgentNotAssigned, CallNotOngoing, Verification…, CallerNotVerified
-│   ├── customer.entity.ts       # Customer + Cif value object + CustomerSummary/toCustomerSummary
-│   ├── customer.errors.ts       # InvalidCustomerInput, DuplicateCustomer
-│   ├── staff.entity.ts          # Staff (STAFF_USER + AGENT profile; roles, availabilities) + StaffSummary/toStaffSummary
-│   └── staff.errors.ts          # InvalidStaffInput, DuplicateStaff
+│   ├── call/                    # call-session.entity.ts, call-session.events.ts, call.errors.ts
+│   ├── customer/                # customer.entity.ts, customer.errors.ts
+│   └── staff/                   # staff.entity.ts, staff.errors.ts
 ├── repositories/                # [1b] Oracle. One file per entity (= its tables)
 │   ├── types.ts                 # Tx (open transaction), Transaction (runner), Query
 │   ├── call-sessions.repo.ts    # interface CallSessionRepository + makeCallSessionRepository({ query }): CALL_SESSION + CALL_EVENT
@@ -126,8 +125,8 @@ src/
 │   │                            #   caller: startCall, getQueuePosition, cancelCall, hangUpCall
 │   │                            #   agent: answerCall, rejectCall, endCall, updateCallNotes, verifyCaller, listCallerCards, blockCard, reportFraud
 │   │                            #   staff reads: listCalls, getCall, listCallEvents
-│   ├── customer.use-cases.ts    # upsertCustomer (takes the caller's tx; used by calls), listCustomers, getCustomer
-│   ├── staff.use-cases.ts       # createStaff (hashes the password outside the transaction), listStaff, getStaff
+│   ├── customer.use-cases.ts    # upsertCustomer (takes the caller's tx; used by calls), createCustomer, listCustomers, getCustomer, updateCustomer, deleteCustomer, listCustomerCalls
+│   ├── staff.use-cases.ts       # createStaff (hashes the password outside the transaction), listStaff, getStaff, updateStaff, deactivateStaff, setMyAvailability
 │   └── index.ts                 # callUseCases, customerUseCases, staffUseCases (calls get customerUseCases.upsertCustomer injected)
 ├── controllers/                 # [3] no Express
 │   ├── http.ts                  # HttpRequest, HttpResponse, Controller, ok()/created(), validateRequest(), staffIdOf(), callerOf()
@@ -136,14 +135,13 @@ src/
 │   └── index.ts                 # callController, customerController, staffController
 ├── policies/                    # [4] auth middleware: sets req.staffId / req.caller or answers 401
 │   ├── express.d.ts             # adds staffId?, caller? to Express Request
-│   ├── dev-auth.ts              # TEMPORARY devStaffAuth (X-Dev-Staff-Id), devCallerAuth (X-Dev-Caller JSON)
-│   └── no-auth-yet.ts           # TEMPORARY open guard for /api/customers
+│   └── dev-auth.ts              # TEMPORARY devStaffAuth (X-Dev-Staff-Id), devCallerAuth (X-Dev-Caller JSON)
 ├── routes/                      # [4]
 │   ├── call.routes.ts, customer.routes.ts, staff.routes.ts   # make…Routes({ controller, policies }): Router
 │   ├── make-callback.ts         # req → HttpRequest → controller → success envelope; errors → next(err)
 │   ├── error-handler.ts         # notFoundHandler, createErrorHandler: the ONLY sender of error bodies
 │   ├── response.ts              # envelope types, serverTime, sendSuccess
-│   └── index.ts                 # `routes`: /api/customers (noAuthYet), /api/calls and /api/staff (dev policies)
+│   └── index.ts                 # `routes`: /api/customers, /api/calls and /api/staff (dev policies)
 └── shared/                      # app-error.ts (AppError + notFound()/conflict()…), logger.ts, page.ts (Page<T>, PageParams), password.ts (PasswordHasher, BCrypt)
 core-sim/                        # simulated Wondr Core Service (/wondr/auth/**, /mb/**)
 tests/                           # mirrors src/: entities/, use-cases/ (fakes, no DB), routes/ (HTTP via createApp), gateways/, fakes/, app.test.ts
@@ -198,12 +196,12 @@ Update this table whenever a piece is written.
 | Entities: `CallSession` (+ events, errors), `Customer`, `Staff` | ✅ Done. Tested: `tests/entities/` |
 | Repositories: `call-sessions.repo.ts`, `customers.repo.ts`, `staff.repo.ts` | ✅ Done; SQL verified against local Oracle (rolled back) |
 | Gateway: core banking (`HttpCoreBankingClient`) | ✅ Done, tested with a fake fetch (`tests/gateways/core-banking/`) |
-| Use cases: `call.use-cases.ts` (15), `customer.use-cases.ts` (`upsertCustomer`, `listCustomers`, `getCustomer`) | ✅ Done. Tested with fakes: `tests/use-cases/` |
-| Controllers + routes: `/api/calls`, `/api/customers`, `/api/staff` | ✅ Done, mounted. Tested: `tests/routes/`. **TEMPORARY auth:** `/api/customers` uses `noAuthYet` (no auth!), `/api/calls` and `/api/staff` use `devStaffAuth`/`devCallerAuth` (trusts headers); `createApp` refuses production. When staff auth exists, add `policies/require-staff.ts` (+ ADMIN check for `/api/staff`, wondr/guest token policy), swap them in `routes/index.ts`, delete `no-auth-yet.ts`, `dev-auth.ts` and the production check |
-| Staff: `createStaff`, `listStaff`, `getStaff`, `POST/GET /api/staff`, `GET /api/staff/:id` | ✅ Done, mounted. Tested: `tests/entities/staff.entity.test.ts`, `tests/use-cases/staff.use-cases.test.ts`, `tests/routes/staff.routes.test.ts`. **TEMPORARY:** guarded by `devStaffAuth` (any staff id, no ADMIN check). Missing: login (JWT, `last_login_at`), update/deactivate, agent availability changes (`AVAILABLE`/`AWAY`/`OFFLINE`, `BUSY` by dispatch) |
-| Calls, still missing | dispatch (QUEUED → RINGING, needs staff: `dispatchNextCall` in `call.use-cases.ts`, with `staffRepository` injected), ring-timeout/missed schedulers, agent BUSY/AVAILABLE (rule #15), guest token (`POST /api/guest/session`) |
+| Use cases: `call.use-cases.ts` (18 incl. dispatch & timeout sweeps), `customer.use-cases.ts` (CRUD + `listCustomerCalls`), `staff.use-cases.ts` (CRUD + `setMyAvailability`) | ✅ Done. Tested with fakes: `tests/use-cases/` |
+| Controllers + routes: `/api/calls`, `/api/customers`, `/api/staff` | ✅ Done, mounted. Tested: `tests/routes/`. **TEMPORARY auth:** `/api/customers`, `/api/calls` and `/api/staff` use `devStaffAuth`/`devCallerAuth` (trusts headers); `createApp` refuses production. When staff auth exists, add `policies/require-staff.ts` (+ ADMIN check for `/api/staff`, wondr/guest token policy), swap them in `routes/index.ts`, delete `dev-auth.ts` and the production check |
+| Staff: `createStaff`, `listStaff`, `getStaff`, `updateStaff`, `deactivateStaff` (`is_active = false`), `setMyAvailability` (`PUT /api/staff/me/availability`) | ✅ Done, mounted. Tested: `tests/entities/staff.entity.test.ts`, `tests/use-cases/staff.use-cases.test.ts`, `tests/routes/staff.routes.test.ts`. **TEMPORARY:** guarded by `devStaffAuth` (any staff id, no ADMIN check). Missing: login (JWT, `last_login_at`) |
+| Calls: dispatch (`dispatchNextCall`: priority + longest-idle AVAILABLE agent in one `tx`), agent release on call finish (rule #15), post-commit dispatch triggers, ring-timeout & missed-call sweeps (`src/index.ts`) | ✅ Done, tested (`tests/use-cases/call.use-cases.test.ts`). Still missing: guest token (`POST /api/guest/session`) |
 | Reporting (dashboard, read-only `CS_LAP_*` views), realtime (TURN credentials, signaling) | ⬜ Not started: `repositories/reports.repo.ts` + `use-cases/reporting.use-cases.ts`; `use-cases/realtime.use-cases.ts` |
-| `core-sim/` | ⬜ Empty |
+| `core-sim/` | ✅ Done, tested (`tests/core-sim/core-sim.test.ts`; `/health`, `/mb/**`, `/wondr/auth/**`, `/wondr/.well-known/jwks.json`, verified against local Oracle) |
 | `shared/jwt.ts`, `policies/rate-limit.ts` | ⬜ With staff auth |
 | Phase 2: `CallFeedback`, `CallQuality`, `CallRecording` | ⬜ Not started (spec §5, `V2__phase2.sql`): new entities, `*.repo.ts`, methods in `call.use-cases.ts` (split into `call-feedback.use-cases.ts` etc. only if the file gets hard to read) |
 

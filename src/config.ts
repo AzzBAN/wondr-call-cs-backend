@@ -30,6 +30,11 @@ const EnvSchema = z.object({
   CORE_BANKING_URL: z.url().default("http://localhost:4000"),
   CORE_BANKING_API_KEY: optional,
   CORE_BANKING_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+
+  // Call dispatch & background timeout sweeps
+  CALL_SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
+  CALL_RING_TIMEOUT_SEC: z.coerce.number().int().positive().default(30),
+  CALL_MISSED_TIMEOUT_MINUTES: z.coerce.number().int().positive().default(5),
 });
 
 function loadConfig() {
@@ -57,6 +62,11 @@ function loadConfig() {
       baseUrl: env.CORE_BANKING_URL,
       apiKey: env.CORE_BANKING_API_KEY,
       timeoutMs: env.CORE_BANKING_TIMEOUT_MS,
+    },
+    calls: {
+      sweepIntervalMs: env.CALL_SWEEP_INTERVAL_MS,
+      ringTimeoutMs: env.CALL_RING_TIMEOUT_SEC * 1000,
+      missedTimeoutMs: env.CALL_MISSED_TIMEOUT_MINUTES * 60_000,
     },
   } as const;
 }

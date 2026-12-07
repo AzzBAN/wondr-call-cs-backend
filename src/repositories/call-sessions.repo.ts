@@ -10,13 +10,20 @@ import {
   type CallStatus,
   type EndedBy,
   type VerificationStatus,
-} from "../entities/call-session.entity";
-import type { CallEvent, CallEventType, CallEventView } from "../entities/call-session.events";
+} from "../entities/call/call-session.entity";
+import type { CallEvent, CallEventType, CallEventView } from "../entities/call/call-session.events";
 import { conflict } from "../shared/app-error";
 import type { Page, PageParams } from "../shared/page";
 import type { Query, Tx } from "./types";
 
 export type ListCallSessionsParams = PageParams & { status: CallStatus | null };
+export type ListCustomerCallsParams = {
+  customerId: number;
+  from: Date | null;
+  to: Date | null;
+  page: number;
+  pageSize: number;
+};
 
 /** Everything use cases can do with CALL_SESSION + CALL_EVENT (one CallSession entity = one row + its events). */
 export interface CallSessionRepository {
@@ -48,6 +55,7 @@ export interface CallSessionRepository {
 
   // ---- Read side for screens: own pooled connection, plain summaries, no transaction
   list(params: ListCallSessionsParams): Promise<Page<CallSessionSummary>>;
+  listByCustomer(params: ListCustomerCallsParams): Promise<Page<CallSessionSummary>>;
   findSummaryByUuid(uuid: string): Promise<CallSessionSummary | null>;
   /** Audit trail of one call, oldest first. */
   listEvents(callId: number): Promise<CallEventView[]>;
@@ -294,6 +302,29 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
           search: q,
           exact: q,
           pattern: q === null ? null : likeEscape(q),
+          offset: (page - 1) * pageSize,
+          pageSize,
+        },
+      );
+      return { items: rows.map((r) => toCallSessionSummary(toEntity(r))), page, pageSize, total: rows[0]?.TOTAL ?? 0 };
+    },
+
+    async listByCustomer({ customerId, from, to, page, pageSize }) {
+      const { rows = [] } = await query<CallSessionRow & { TOTAL: number }>(
+        `SELECT p.*, (SELECT COUNT(*) FROM CALL_EVENT e
+                       WHERE e.call_id = p.id AND e.event_type = 'VERIFICATION_FAILED') AS failed_verifications
+           FROM (SELECT ${COLUMNS}, COUNT(*) OVER () AS total
+                   FROM CALL_SESSION cs
+                  WHERE cs.customer_id = :customerId
+                    AND (:fromDate IS NULL OR cs.queued_at >= :fromDate)
+                    AND (:toDate IS NULL OR cs.queued_at < :toDate)
+                  ORDER BY cs.queued_at DESC, cs.id DESC
+                 OFFSET :offset ROWS FETCH NEXT :pageSize ROWS ONLY) p
+          ORDER BY p.queued_at DESC, p.id DESC`,
+        {
+          customerId,
+          fromDate: from,
+          toDate: to,
           offset: (page - 1) * pageSize,
           pageSize,
         },

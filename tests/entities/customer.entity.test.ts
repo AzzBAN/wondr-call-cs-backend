@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Cif, Customer } from "../../src/entities/customer.entity";
-import { InvalidCustomerInput } from "../../src/entities/customer.errors";
+import { Cif, Customer } from "../../src/entities/customer/customer.entity";
+import { InvalidCustomerInput } from "../../src/entities/customer/customer.errors";
 
 const T0 = new Date("2026-12-02T08:00:00Z");
 const T1 = new Date("2026-12-02T09:00:00Z");
@@ -46,5 +46,16 @@ describe("Customer", () => {
     c.markSaved(7);
     expect(c.id).toBe(7);
     expect(Customer.restore(c.snapshot()).snapshot()).toEqual(c.snapshot());
+  });
+  test("updateProfile updates provided fields, clears optional fields on null/blank, and preserves omitted ones", () => {
+    const c = Customer.register({ cif: Cif.of("C1"), wondrUserId: "U-1", fullName: "Andi", phone: "0811", now: T0 });
+    c.updateProfile({ fullName: "Andi" }, T1);
+    expect(c.snapshot().updatedAt).toBe(T0);
+
+    c.updateProfile({ fullName: " Andi P. ", phone: null }, T1);
+    expect(c.snapshot()).toMatchObject({ fullName: "Andi P.", phone: null, wondrUserId: "U-1", updatedAt: T1 });
+
+    c.updateProfile({ wondrUserId: "   " }, T1);
+    expect(c.snapshot().wondrUserId).toBeNull();
   });
 });

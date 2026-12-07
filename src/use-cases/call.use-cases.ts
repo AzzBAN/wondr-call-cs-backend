@@ -1,11 +1,12 @@
 import type { CallSessionRepository, ListCallSessionsParams } from "../repositories/call-sessions.repo";
 import type { CustomerRepository } from "../repositories/customers.repo";
+import type { StaffRepository } from "../repositories/staff.repo";
 import type { Transaction, Tx } from "../repositories/types";
-import { CallSession, CallUuid, MAX_VERIFICATION_ATTEMPTS, toCallSessionSummary, type CallReason, type CallSessionSummary, type CallStatus, type ProtectiveAction, type VerificationStatus } from "../entities/call-session.entity";
-import type { CallEventView } from "../entities/call-session.events";
-import { Cif } from "../entities/customer.entity";
+import { CallSession, CallUuid, MAX_VERIFICATION_ATTEMPTS, toCallSessionSummary, type CallReason, type CallSessionSummary, type CallStatus, type ProtectiveAction, type VerificationStatus } from "../entities/call/call-session.entity";
+import type { CallEventView } from "../entities/call/call-session.events";
+import { Cif } from "../entities/customer/customer.entity";
 import type { CardBlockReason, CardSummary, CoreBankingClient } from "../gateways/core-banking/core-banking.client";
-import { conflict, notFound } from "../shared/app-error";
+import { AppError, conflict, notFound } from "../shared/app-error";
 import { logger } from "../shared/logger";
 import type { Page } from "../shared/page";
 import type { CustomerUseCases } from "./customer.use-cases";
@@ -95,16 +96,41 @@ export interface CallUseCases {
   getCall(input: { uuid: string }): Promise<CallSessionSummary>;
   /** Audit trail of one call, oldest first. Throws 404 when the call is unknown. */
   listCallEvents(input: { uuid: string }): Promise<CallEventView[]>;
+
+  // ---- internal dispatch & background sweeps (not exposed as HTTP routes)
+  /** Pairs the highest-priority oldest QUEUED call with the longest-idle AVAILABLE agent in one transaction. */
+  dispatchNextCall(): Promise<CallSessionSummary | null>;
+  /** Returns RINGING calls older than `ringTimeoutMs` to QUEUED and frees their ringing agents. */
+  timeOutRingingCalls(): Promise<number>;
+  /** Marks QUEUED calls older than `missedTimeoutMs` as MISSED. */
+  markMissedCalls(): Promise<number>;
 }
 
 export type CallUseCaseDeps = {
   callSessionRepository: CallSessionRepository;
   customerRepository: CustomerRepository;
+  staffRepository: StaffRepository;
   coreBanking: CoreBankingClient;
   upsertCustomer: CustomerUseCases["upsertCustomer"];
   transaction: Transaction;
   clock: () => Date;
+  ringTimeoutMs?: number;
+  missedTimeoutMs?: number;
 };
+
+const MAX_DISPATCH_ATTEMPTS = 3;
+const DEFAULT_RING_TIMEOUT_MS = 30_000;
+const DEFAULT_MISSED_TIMEOUT_MS = 300_000;
+
+function isRetryableConflict(err: unknown): boolean {
+  if (err instanceof AppError && err.code === "CONFLICT") return true;
+  if (typeof err === "object" && err !== null) {
+    const code = "code" in err ? err.code : undefined;
+    const errorNum = "errorNum" in err ? err.errorNum : undefined;
+    if (code === "ORA-00001" || errorNum === 1) return true;
+  }
+  return false;
+}
 
 // =============================================================================
 // Use cases
@@ -115,7 +141,17 @@ export type CallUseCaseDeps = {
  * core banking OUTSIDE the DB transaction (spec §10): check in one transaction (readCall), call core
  * banking, then record the result in a second one (changeCall).
  */
-export function makeCallUseCases({ callSessionRepository, customerRepository, coreBanking, upsertCustomer, transaction, clock }: CallUseCaseDeps): CallUseCases {
+export function makeCallUseCases({
+  callSessionRepository,
+  customerRepository,
+  staffRepository,
+  coreBanking,
+  upsertCustomer,
+  transaction,
+  clock,
+  ringTimeoutMs = DEFAULT_RING_TIMEOUT_MS,
+  missedTimeoutMs = DEFAULT_MISSED_TIMEOUT_MS,
+}: CallUseCaseDeps): CallUseCases {
   // ---------------------------------------------------------------- shared steps
 
   async function loadCall(tx: Tx, uuid: string): Promise<CallSession> {
@@ -169,13 +205,33 @@ export function makeCallUseCases({ callSessionRepository, customerRepository, co
     return call;
   }
 
+  /** Spec rule #15: free the assigned/ringing agent in the same transaction when a call leaves them. */
+  async function releaseAgent(tx: Tx, agentId: number | null, now: Date): Promise<void> {
+    if (agentId === null) return;
+    const staff = await staffRepository.findById(tx, agentId);
+    if (!staff) return;
+    staff.releaseFromCall(now);
+    if (staff.snapshot().agent?.availability !== staff.availabilityWhenLoaded) {
+      await staffRepository.save(tx, staff);
+    }
+  }
+
+  /** Best-effort post-commit dispatch trigger; never fails the caller's or agent's request. */
+  async function tryDispatch(): Promise<void> {
+    try {
+      await useCases.dispatchNextCall();
+    } catch (err) {
+      logger.error("Dispatch after call change failed", err);
+    }
+  }
+
   // ---------------------------------------------------------------- use cases
 
   const useCases: CallUseCases = {
     // ---- caller (wondr app)
 
-    startCall({ caller, callReason }) {
-      return transaction(async (tx) => {
+    async startCall({ caller, callReason }) {
+      const summary = await transaction(async (tx) => {
         const now = clock();
         let call: CallSession;
 
@@ -202,6 +258,8 @@ export function makeCallUseCases({ callSessionRepository, customerRepository, co
         await callSessionRepository.save(tx, call);
         return toCallSessionSummary(call);
       });
+      await tryDispatch();
+      return summary;
     },
 
     getQueuePosition({ caller, uuid }) {
@@ -213,18 +271,28 @@ export function makeCallUseCases({ callSessionRepository, customerRepository, co
       });
     },
 
-    cancelCall({ caller, uuid }) {
-      return changeCall(uuid, async (call, tx) => {
+    async cancelCall({ caller, uuid }) {
+      let releasedAgent: number | null = null;
+      const summary = await changeCall(uuid, async (call, tx) => {
         await assertOwnedBy(tx, call, caller);
-        call.cancelByCaller(clock());
+        const now = clock();
+        releasedAgent = call.cancelByCaller(now);
+        await releaseAgent(tx, releasedAgent, now);
       });
+      if (releasedAgent !== null) await tryDispatch();
+      return summary;
     },
 
-    hangUpCall({ caller, uuid }) {
-      return changeCall(uuid, async (call, tx) => {
+    async hangUpCall({ caller, uuid }) {
+      const summary = await changeCall(uuid, async (call, tx) => {
         await assertOwnedBy(tx, call, caller);
-        call.endByCaller(clock());
+        const now = clock();
+        const assignedAgent = call.agentId;
+        call.endByCaller(now);
+        await releaseAgent(tx, assignedAgent, now);
       });
+      await tryDispatch();
+      return summary;
     },
 
     // ---- agent (dashboard)
@@ -233,12 +301,24 @@ export function makeCallUseCases({ callSessionRepository, customerRepository, co
       return changeCall(uuid, (call) => call.answer(agentId, clock()));
     },
 
-    rejectCall({ agentId, uuid }) {
-      return changeCall(uuid, (call) => call.reject(agentId, clock()));
+    async rejectCall({ agentId, uuid }) {
+      const summary = await changeCall(uuid, async (call, tx) => {
+        const now = clock();
+        call.reject(agentId, now);
+        await releaseAgent(tx, agentId, now);
+      });
+      await tryDispatch();
+      return summary;
     },
 
-    endCall({ agentId, uuid, notes }) {
-      return changeCall(uuid, (call) => call.endByAgent(agentId, clock(), notes));
+    async endCall({ agentId, uuid, notes }) {
+      const summary = await changeCall(uuid, async (call, tx) => {
+        const now = clock();
+        call.endByAgent(agentId, now, notes);
+        await releaseAgent(tx, agentId, now);
+      });
+      await tryDispatch();
+      return summary;
     },
 
     updateCallNotes({ agentId, uuid, notes }) {
@@ -317,6 +397,72 @@ export function makeCallUseCases({ callSessionRepository, customerRepository, co
     async listCallEvents({ uuid }) {
       const call = await getCall({ uuid });
       return callSessionRepository.listEvents(call.id);
+    },
+
+    // ---- internal dispatch & background sweeps
+
+    async dispatchNextCall() {
+      for (let attempt = 0; attempt < MAX_DISPATCH_ATTEMPTS; attempt++) {
+        try {
+          return await transaction(async (tx) => {
+            const call = await callSessionRepository.findNextQueued(tx);
+            if (!call) return null;
+            const agent = await staffRepository.findIdlestAvailableAgent(tx);
+            if (!agent) return null;
+
+            const now = clock();
+            call.ring(agent.id!, now);
+            agent.claimForCall(now);
+            await staffRepository.save(tx, agent);
+            await callSessionRepository.save(tx, call);
+            return toCallSessionSummary(call);
+          });
+        } catch (err) {
+          if (isRetryableConflict(err)) continue;
+          throw err;
+        }
+      }
+      return null;
+    },
+
+    async timeOutRingingCalls() {
+      const cutoff = new Date(clock().getTime() - ringTimeoutMs);
+      const candidates = await transaction((tx) => callSessionRepository.findRingingSince(tx, cutoff));
+      let count = 0;
+      for (const call of candidates) {
+        try {
+          await transaction(async (tx) => {
+            const now = clock();
+            const timedOutAgent = call.ringTimeout(now);
+            await releaseAgent(tx, timedOutAgent, now);
+            await callSessionRepository.save(tx, call);
+          });
+          count++;
+        } catch (err) {
+          if (isRetryableConflict(err)) continue;
+          throw err;
+        }
+      }
+      return count;
+    },
+
+    async markMissedCalls() {
+      const cutoff = new Date(clock().getTime() - missedTimeoutMs);
+      const candidates = await transaction((tx) => callSessionRepository.findQueuedSince(tx, cutoff));
+      let count = 0;
+      for (const call of candidates) {
+        try {
+          await transaction(async (tx) => {
+            call.markMissed(clock());
+            await callSessionRepository.save(tx, call);
+          });
+          count++;
+        } catch (err) {
+          if (isRetryableConflict(err)) continue;
+          throw err;
+        }
+      }
+      return count;
     },
   };
   return Object.freeze(useCases);
