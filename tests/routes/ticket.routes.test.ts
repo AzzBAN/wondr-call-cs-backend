@@ -217,6 +217,10 @@ describe("staff ticket routes (/api/tickets)", () => {
     expect((await req("POST", "/api/tickets", { as: "supervisor", body: payload })).status).toBe(201);
     expect(seen.at(-1)).toMatchObject(["createTicket", { actor: { staffId: supervisorId, role: "SUPERVISOR" } }]);
 
+    expect((await req("POST", "/api/tickets", { as: "agent", body: { ...payload, contactPhone: " 0812-7777-8888 " } })).status).toBe(201);
+    expect(seen.at(-1)).toMatchObject(["createTicket", { contactPhone: "0812-7777-8888" }]);
+    expect((await req("POST", "/api/tickets", { as: "agent", body: { ...payload, contactPhone: "0".repeat(21) } })).status).toBe(400);
+
     // ADMIN is read-only (403); non-staff get 401.
     expect((await req("POST", "/api/tickets", { as: "admin", body: payload })).status).toBe(403);
     expect((await req("POST", "/api/tickets", { as: "customer", body: payload })).status).toBe(401);

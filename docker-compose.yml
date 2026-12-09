@@ -7,7 +7,7 @@
 #   3. sfu       (Surrounding)— mediasoup WebRTC Audio SFU (sfu/Dockerfile)
 #   4. coturn    (Surrounding)— STUN/TURN NAT Relay (coturn/Dockerfile)
 #   5. oracle    (Surrounding)— Oracle Free 23ai/26ai (official prebuilt image)
-#   +  migrate   (Init Job)   — Applies db/migrations/V1..V4 before backend starts
+#   +  migrate   (Init Job)   — Applies db/migrations/V1..V5 before backend starts
 # ==============================================================================
 
 name: wondr-cs
@@ -43,7 +43,7 @@ services:
     restart: unless-stopped
 
   # ----------------------------------------------------------------------------
-  # [Init] Schema Migrator (V1..V4) — reuses the Main App image
+  # [Init] Schema Migrator (V1..V5) — reuses the Main App image
   # ----------------------------------------------------------------------------
   migrate:
     image: ${IMAGE_PREFIX:-ghcr.io/azzban/wondr-cs}-backend:${IMAGE_TAG:-latest}

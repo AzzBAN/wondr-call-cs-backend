@@ -174,16 +174,14 @@ The Mobile module focuses on **frictionless call initiation**, **transparent que
 
 #### A. Guest Mode (Pre-Login Initiation)
 - **Trigger:** **"Pusat Bantuan / Hubungi CS"** button accessible directly on the wondr Login / Welcome screen and Forgot Password error modals.
-- **Input Form:**
-  - `guest_name` (Required, max 100 chars — displayed to Agent as unverified name).
-  - `guest_phone` (Optional/Recommended, max 20 chars — used by CS to call back if connection drops or call is missed).
-  - `call_reason` selector tailored for emergencies and login blockers:
-    - `LOGIN_ISSUE` (*Kendala Login / Akun Terkunci*)
-    - `BLOCK_CARD` (*Blokir Kartu Hilang/Tertelan* — **Priority Queue**)
-    - `FRAUD_REPORT` (*Laporan Indikasi Penipuan/Fraud* — **Priority Queue**)
-    - `GENERAL` (*Pertanyaan Umum*)
+- **One Tap, No Form:** The guest types nothing before the call. Each `call_reason` is its own button, and tapping it starts the call:
+  - `LOGIN_ISSUE` (*Kendala Login / Akun Terkunci*)
+  - `BLOCK_CARD` (*Blokir Kartu Hilang/Tertelan* — **Priority Queue**)
+  - `FRAUD_REPORT` (*Laporan Indikasi Penipuan/Fraud* — **Priority Queue**)
+  - `GENERAL` (*Pertanyaan Umum*)
 - **Security & Session Flow:**
-  - App sends `device_id`, `guest_name`, `guest_phone`, and `call_reason` to `POST /api/guest/session`.
+  - App sends only `device_id` to `POST /api/guest/session`, then `call_reason` to `POST /api/calls`. `guest_name` (max 100 chars) and `guest_phone` (max 20 chars) are still accepted but optional; without a name the Agent sees *"Tamu"*.
+  - A phone number is asked for only when it is needed: by the app on **"Minta Dihubungi Kembali"**, or by the Agent during the call, who enters it as `contactPhone` on the follow-up ticket.
   - Backend enforces strict rate limiting per `device_id` and IP (plus Play Integrity / App Attest in production) and issues a **15-minute single-call `GUEST` JWT**.
   - `CALL_SESSION` starts with `caller_type = 'GUEST'`, `verification_status = 'UNVERIFIED'`, `customer_id = NULL`.
 
@@ -214,7 +212,7 @@ The Mobile module focuses on **frictionless call initiation**, **transparent que
 - **Caller Cancellation:** Customer can tap **"Batalkan Panggilan"** anytime before pickup (`POST /api/calls/{uuid}/cancel` → `status = 'CANCELLED'`, `ended_by = 'CALLER'`).
 - **Queue Timeout Recovery (`MISSED`):** If wait time exceeds **3 min (Emergency)** or **5 min (Standard)** without an available agent, status transitions to `MISSED` and the app offers:
   1. **"Coba Hubungi Lagi"** (one-tap retry), or
-  2. **"Minta Dihubungi Kembali"** (creates a callback request / follow-up ticket using `CUSTOMER.phone` or `guest_phone`).
+  2. **"Minta Dihubungi Kembali"** (creates a callback request / follow-up ticket using `CUSTOMER.phone` or `guest_phone`; the app asks for a number when neither is known).
 
 ### 4.4 Active In-Call VoIP, "Tombol 1" Recording Consent & Reconnect Matrix (`ONGOING`)
 
@@ -298,7 +296,7 @@ The Web App is a unified single-page application (HTTPS required for Browser Web
 - **For `AUTHENTICATED` Calls (`verification_status = 'LOGGED_IN'`):**
   - Displays green **Verified via Wondr Login** banner with `full_name`, `cif_number`, `phone`, previous `CALL_SESSION` history, and open `TICKET`s immediately.
 - **For `GUEST` Calls (`verification_status = 'UNVERIFIED'`):**
-  - Displays unverified `guest_name` and `guest_phone` with an amber warning banner: *"Identitas Tamu Belum Terverifikasi — Dilarang memberikan informasi rekening atau melakukan blokir sebelum verifikasi cocok."*
+  - Displays unverified `guest_name` and `guest_phone` (*"Tamu"* when no name was given) with an amber warning banner: *"Identitas Tamu Belum Terverifikasi — Dilarang memberikan informasi rekening atau melakukan blokir sebelum verifikasi cocok."*
   - **Verification Form (`POST /api/calls/{uuid}/verify`):** Agent inputs caller's spoken `phone`, `birthDate`, and `motherMaidenName`.
   - Backend calls Core Banking `POST /mb/customers/verify` outside the DB transaction:
     - **Match (`true`):** Upserts `CUSTOMER` by `cif_number`, sets `verification_status = 'VERIFIED'`, `verified_by = agentId`, `verified_at = now`, logs `VERIFIED`, and immediately unlocks Protective Actions + loads customer's prior calls & tickets!
@@ -447,7 +445,7 @@ erDiagram
 | `ticket_number` | `VARCHAR2(30)` | Yes | Public reference shown to customer, unique (e.g., `TKT-20261207-0001`) |
 | `call_id` | `NUMBER(19)` | Conditional | FK to `CALL_SESSION.id`. Links ticket to originating voice call. |
 | `customer_id` | `NUMBER(19)` | Conditional | FK to `CUSTOMER.id`. Populated for all `AUTHENTICATED` and `VERIFIED` guest calls. |
-| `contact_phone` | `VARCHAR2(20)` | No | Snapshot of callback/lookup phone (`CUSTOMER.phone` or `guest_phone`). |
+| `contact_phone` | `VARCHAR2(20)` | No | Snapshot of callback/lookup phone (`CUSTOMER.phone`, else the number the Agent entered, else `guest_phone`). |
 | `category` | `VARCHAR2(30)` | Yes | `LOGIN_ISSUE`, `CARD_REPLACEMENT`, `FRAUD_INVESTIGATION`, `TRANSACTION_DISPUTE`, `GENERAL` |
 | `priority` | `VARCHAR2(15)` | Yes | `LOW`, `MEDIUM`, `HIGH`, `URGENT` (Default `HIGH` for Fraud/Card, `MEDIUM` otherwise) |
 | `subject` | `VARCHAR2(150)` | Yes | Short customer-friendly title (shown in wondr app tracker) |

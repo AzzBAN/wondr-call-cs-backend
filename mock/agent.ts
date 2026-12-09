@@ -811,7 +811,7 @@ function showIncomingModal(incoming: IncomingCallDto): void {
   typeBadge.className = call.callerType === "AUTHENTICATED" ? "badge badge-green" : "badge badge-amber";
 
   byId("incCallUuid").textContent = call.uuid;
-  byId("incCallerName").textContent = customer?.fullName ?? call.guestName ?? "Unknown Caller";
+  byId("incCallerName").textContent = customer?.fullName ?? call.guestName ?? "Tamu";
   byId("incCallerPhone").textContent = customer?.phone ?? call.guestPhone ?? "—";
   byId("incCallerCif").textContent = customer?.cif ?? "Unverified Guest";
 
@@ -1076,7 +1076,7 @@ function renderCustomer360Panel(call: CallDto): void {
         ? "badge badge-red"
         : "badge badge-amber";
 
-  byId("c360Name").textContent = state.activeCustomer?.fullName ?? call.guestName ?? "—";
+  byId("c360Name").textContent = state.activeCustomer?.fullName ?? call.guestName ?? (call.callerType === "GUEST" ? "Tamu" : "—");
   byId("c360Phone").textContent = state.activeCustomer?.phone ?? call.guestPhone ?? "—";
   byId("c360Cif").textContent =
     state.activeCustomer?.cif ?? (call.customerId !== null ? `Customer #${call.customerId}` : "Unlinked Guest");
@@ -1127,6 +1127,7 @@ function prefillTicketDrawerForCall(call: CallDto): void {
   byId<HTMLInputElement>("ticketCallUuid").value = call.uuid;
   byId<HTMLSelectElement>("ticketCategory").value = cat;
   byId<HTMLSelectElement>("ticketPriority").value = pri;
+  byId<HTMLInputElement>("ticketContactPhone").value = call.guestPhone ?? "";
 }
 
 async function handleEndCall(): Promise<void> {
@@ -1407,6 +1408,7 @@ async function handleCreateMiniTicket(ev: Event): Promise<void> {
   const priority = byId<HTMLSelectElement>("ticketPriority").value as TicketPriority;
   const subject = byId<HTMLInputElement>("ticketSubject").value.trim();
   const description = byId<HTMLTextAreaElement>("ticketDescription").value.trim();
+  const contactPhone = byId<HTMLInputElement>("ticketContactPhone").value.trim();
   const fb = byId("createTicketFeedback");
   const btn = byId<HTMLButtonElement>("createTicketBtn");
 
@@ -1416,7 +1418,7 @@ async function handleCreateMiniTicket(ev: Event): Promise<void> {
   try {
     const created = await staffApi<StaffTicketDetailDto>("/api/tickets", {
       method: "POST",
-      body: { callUuid, category, priority, subject, description },
+      body: { callUuid, category, priority, subject, description, ...(contactPhone ? { contactPhone } : {}) },
     });
     fb.className = "alert-box alert-success";
     fb.innerHTML = `Created <strong class="mono">${escapeHtml(created.ticketNumber)}</strong> · SLA due ${escapeHtml(fmtDateTime(created.slaDueAt))}
@@ -1970,7 +1972,7 @@ async function fetchCallbacks(): Promise<void> {
           <td class="mono">${escapeHtml(cb.uuid)}</td>
           <td><span class="badge badge-red">${escapeHtml(cb.status)}</span></td>
           <td>${escapeHtml(cb.callReason)}</td>
-          <td>${escapeHtml(cb.callerName ?? "—")}</td>
+          <td>${escapeHtml(cb.callerName ?? "Tamu")}</td>
           <td class="mono small">${escapeHtml(cb.callbackPhone ?? "—")}${cb.cif ? ` / ${escapeHtml(cb.cif)}` : ""}</td>
           <td class="mono small">${escapeHtml(fmtTime(cb.endedAt))}</td>
           <td>${ticketCell}</td>
@@ -1992,7 +1994,8 @@ function openCallbackTicketModal(info: { uuid: string; reason: CallReason; statu
   byId<HTMLSelectElement>("cbTicketPriority").value = pri;
   byId<HTMLInputElement>("cbTicketSubject").value = `Callback follow-up (${info.status} ${info.reason}) - ${info.caller || info.phone || info.uuid}`;
   byId<HTMLTextAreaElement>("cbTicketDescription").value =
-    `Automated wallboard callback follow-up for ${info.status} call ${info.uuid}. Caller: ${info.caller || "Unknown"}, Phone: ${info.phone || "N/A"}.`;
+    `Automated wallboard callback follow-up for ${info.status} call ${info.uuid}. Caller: ${info.caller || "Tamu"}, Phone: ${info.phone || "N/A"}.`;
+  byId<HTMLInputElement>("cbTicketContactPhone").value = info.phone;
 
   byId("callbackTicketModal").classList.remove("hidden");
 }
@@ -2004,11 +2007,12 @@ async function handleSubmitCallbackTicket(ev: Event): Promise<void> {
   const priority = byId<HTMLSelectElement>("cbTicketPriority").value as TicketPriority;
   const subject = byId<HTMLInputElement>("cbTicketSubject").value.trim();
   const description = byId<HTMLTextAreaElement>("cbTicketDescription").value.trim();
+  const contactPhone = byId<HTMLInputElement>("cbTicketContactPhone").value.trim();
 
   try {
     const created = await staffApi<StaffTicketDetailDto>("/api/tickets", {
       method: "POST",
-      body: { callUuid, category, priority, subject, description },
+      body: { callUuid, category, priority, subject, description, ...(contactPhone ? { contactPhone } : {}) },
     });
     byId("callbackTicketModal").classList.add("hidden");
     addLog("Callback ticket opened", { ticketNumber: created.ticketNumber, callUuid });

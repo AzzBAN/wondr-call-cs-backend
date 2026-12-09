@@ -17,19 +17,24 @@ export const StaffLoginBody = z.object({
 });
 export type StaffLoginBody = z.infer<typeof StaffLoginBody>;
 
+/** Absent, null and blank all mean "not given". */
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .nullish()
+    .transform((value) => value || null);
+
 /**
- * POST /api/guest/session. Limits are the CALL_SESSION column limits. Unverified input (spec §17).
- * Unknown keys, such as the `callReason` the app sends with the same form, are stripped.
+ * POST /api/guest/session. The app has one button per call reason and no form, so only the device is required.
+ * Limits are the CALL_SESSION column limits. Unverified input (spec §17). Unknown keys, such as `callReason`
+ * (it belongs to POST /api/calls), are stripped.
  */
 export const GuestSessionBody = z.object({
   deviceId: z.string().trim().min(1).max(64),
-  guestName: z.string().trim().min(1).max(100),
-  guestPhone: z
-    .string()
-    .trim()
-    .max(20)
-    .nullish()
-    .transform((phone) => phone || null),
+  guestName: optionalText(100),
+  guestPhone: optionalText(20),
 });
 export type GuestSessionBody = z.infer<typeof GuestSessionBody>;
 

@@ -153,7 +153,7 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 | --- | --- | --- | --- | --- | --- |
 | `POST` | `/api/auth/staff/login` | Public *(rate-limited)* | `200` | `{ email, password }` | `StaffSessionResponse` |
 | `GET` | `/api/auth/staff/me` | Staff (any role) | `200` | — | `Staff` |
-| `POST` | `/api/guest/session` | Public *(rate-limited)* | `201` | `{ deviceId, guestName, guestPhone? }` | `GuestSessionResponse` |
+| `POST` | `/api/guest/session` | Public *(rate-limited)* | `201` | `{ deviceId, guestName?, guestPhone? }` | `GuestSessionResponse` |
 
 ### 4.3 Calls — Caller (wondr Mobile App)
 
@@ -202,7 +202,7 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 
 | Method | Path | Auth | Status | Query / Body | Response `data` |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/tickets` | `AGENT`, `SUPERVISOR` | `201` | `{ callUuid, category?, priority?, subject, description }` | `StaffTicketDetail` |
+| `POST` | `/api/tickets` | `AGENT`, `SUPERVISOR` | `201` | `{ callUuid, category?, priority?, subject, description, contactPhone? }` | `StaffTicketDetail` |
 | `GET` | `/api/tickets` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | `?status=&category=&priority=&assignedTo=&unassigned=&overdue=&dueWithinHours=&cif=&callUuid=&q=&page=1&pageSize=20` | `Page<StaffTicket>` |
 | `GET` | `/api/tickets/:ticketNo` | `AGENT`, `SUPERVISOR`, `ADMIN` | `200` | — | `StaffTicketDetail` |
 | `PATCH` | `/api/tickets/:ticketNo` | `AGENT`, `SUPERVISOR` | `200` | `{ status?, assignedTo?, priority?, message?, resolutionNotes? }` | `StaffTicketDetail` |

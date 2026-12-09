@@ -206,6 +206,25 @@ describe("createTicket", () => {
     expect(await t.create(AGENT2, failed.uuid)).toMatchObject({ customer: null, contactPhone: "0813-0000-0000" });
   });
 
+  test("the phone the agent asked for makes an anonymous guest's ticket reachable", async () => {
+    const t = await make();
+    const anonymous = await t.seedCall("ONGOING");
+    const ticket = await t.create(AGENT1, anonymous.uuid, { contactPhone: " 0812-7777-8888 " });
+    expect(ticket).toMatchObject({ customer: null, contactPhone: "0812-7777-8888" });
+    expect(await t.lookupGuestTicket({ ticketNumber: ticket.ticketNumber, phone: "+62 81277778888" })).toMatchObject({ ticketNumber: ticket.ticketNumber });
+
+    // It replaces what the guest typed, never the phone of a customer we know.
+    const typed = await t.seedCall("ENDED", { guestPhone: "0811-0000-0000" });
+    expect(await t.create(AGENT1, typed.uuid, { contactPhone: "0812-7777-8888" })).toMatchObject({ contactPhone: "0812-7777-8888" });
+    const logged = await t.seedCall("ENDED", { auth: t.customer });
+    expect(await t.create(AGENT1, logged.uuid, { contactPhone: "0812-7777-8888" })).toMatchObject({ contactPhone: "+62 812-1111-2222" });
+
+    // Still optional: a guest may refuse. But a number nobody can call or look up is a typo.
+    const refused = await t.seedCall("ENDED");
+    expect(await t.create(AGENT1, refused.uuid)).toMatchObject({ contactPhone: null });
+    expect((await reject(t.create(AGENT1, refused.uuid, { contactPhone: "abc" })))?.status).toBe(400);
+  });
+
   test("an agent needs the call to be theirs and answered; a supervisor may use any call; an admin only reads", async () => {
     const t = await make();
     const mine = await t.seedCall("ONGOING");

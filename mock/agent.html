@@ -434,6 +434,10 @@
                   <label for="ticketDescription">Description</label>
                   <textarea id="ticketDescription" maxlength="1000" placeholder="Detailed internal handoff notes for back-office follow-up..." required></textarea>
                 </div>
+                <div class="field">
+                  <label for="ticketContactPhone">Contact phone (ask the guest; needed for callback and ticket lookup)</label>
+                  <input id="ticketContactPhone" type="tel" maxlength="20" placeholder="08xxxxxxxxxx · a verified customer's own number is used instead" />
+                </div>
                 <div id="createTicketFeedback" class="alert-box hidden"></div>
                 <div class="row" style="justify-content:flex-end;">
                   <button id="createTicketBtn" type="submit" class="btn btn-sm">Create Mini-Ticket</button>
@@ -1139,6 +1143,10 @@
         <div class="field">
           <label for="cbTicketDescription">Description</label>
           <textarea id="cbTicketDescription" maxlength="1000" required></textarea>
+        </div>
+        <div class="field">
+          <label for="cbTicketContactPhone">Contact phone</label>
+          <input id="cbTicketContactPhone" type="tel" maxlength="20" placeholder="08xxxxxxxxxx" />
         </div>
         <div class="row" style="justify-content:flex-end;">
           <button id="cbModalCancelBtn" type="button" class="btn btn-secondary btn-sm">Cancel</button>

@@ -295,7 +295,7 @@ Emitted when a call starts `RINGING` for this agent (and immediately on connect 
   "ringExpiresAt": "2026-12-07T05:00:30.000Z"
 }
 ```
-- `customer` is `null` for an unverified `GUEST` call (show `call.guestName` / `call.guestPhone` with the unverified warning banner).
+- `customer` is `null` for an unverified `GUEST` call (show `call.guestName` / `call.guestPhone` with the unverified warning banner; both are usually `null`, show "Tamu").
 - `priority` is `true` for `BLOCK_CARD` and `FRAUD_REPORT`.
 
 #### `call_state`

@@ -19,7 +19,7 @@ export type StaffSession = IssuedToken & { staff: StaffSummary };
 
 export type AuthenticatedStaff = { staff: StaffSummary; expiresAt: Date };
 
-export type GuestSessionInput = { deviceId: string; guestName: string; guestPhone: string | null };
+export type GuestSessionInput = { deviceId: string; guestName: string | null; guestPhone: string | null };
 
 /** `callUuid` is the id the guest's one call will get (decision 1). */
 export type GuestSession = IssuedToken & { callUuid: string };

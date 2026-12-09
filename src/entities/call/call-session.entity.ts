@@ -264,10 +264,10 @@ export class CallSession extends AggregateRoot<CallEvent> {
   }
 
   /**
-   * Caller who cannot log in. Unverified until an agent verifies them. Spec §8, rule #3.
+   * Caller who cannot log in. Unverified until an agent verifies them; name and phone are optional. Spec §8, rule #3.
    * `uuid` is the id the guest token was issued for (one token, one call); omit it to generate one.
    */
-  static startGuest(input: { uuid?: string; deviceId: string; guestName: string; guestPhone?: string | null; callReason: CallReason; now: Date }): CallSession {
+  static startGuest(input: { uuid?: string; deviceId: string; guestName?: string | null; guestPhone?: string | null; callReason: CallReason; now: Date }): CallSession {
     const call = new CallSession(
       {
         ...CallSession.blank(input.now),
@@ -275,7 +275,7 @@ export class CallSession extends AggregateRoot<CallEvent> {
         callerType: "GUEST",
         customerId: null,
         deviceId: boundedText(input.deviceId, 64, "deviceId"),
-        guestName: boundedText(input.guestName, 100, "guestName"),
+        guestName: optionalBoundedText(input.guestName, 100, "guestName"),
         guestPhone: optionalBoundedText(input.guestPhone, 20, "guestPhone"),
         callReason: input.callReason,
         verificationStatus: "UNVERIFIED",

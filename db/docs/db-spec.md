@@ -154,7 +154,7 @@ Tabel ini **tidak menyimpan** password, tanggal lahir, nama ibu kandung, atau da
 | caller_type | VARCHAR2(20) | Ya | `AUTHENTICATED` (token Wondr), `GUEST` (guest token). Tidak berubah setelah dibuat. |
 | customer_id | NUMBER(19) | Kondisional | FK ke `CUSTOMER`. NULL untuk tamu yang belum diverifikasi. |
 | device_id | VARCHAR2(64) | Ya | Untuk `AUTHENTICATED` diambil dari token Wondr. Untuk `GUEST` dikirim app dan tidak terverifikasi. |
-| guest_name | VARCHAR2(100) | Kondisional | Wajib untuk tamu. Diisi tamu, belum terverifikasi. |
+| guest_name | VARCHAR2(100) | Tidak | Opsional. Diisi tamu, belum terverifikasi. |
 | guest_phone | VARCHAR2(20) | Tidak | Untuk telepon balik jika panggilan putus |
 | call_reason | VARCHAR2(30) | Ya | `GENERAL`, `LOGIN_ISSUE`, `BLOCK_CARD`, `FRAUD_REPORT` |
 | verification_status | VARCHAR2(20) | Ya | `LOGGED_IN`, `UNVERIFIED`, `VERIFIED`, `FAILED` |
@@ -310,7 +310,7 @@ sequenceDiagram
   A->>B: Blokir kartu (diteruskan ke C)
 ```
 
-1. Wondr memanggil `POST /api/guest/session` dengan `device_id`, nama, no HP, dan alasan. Backend CS menerapkan rate limit per device dan per IP, lalu menerbitkan JWT role `GUEST` (berlaku 15 menit, khusus 1 panggilan).
+1. Wondr memanggil `POST /api/guest/session` dengan `device_id` (nama dan no HP opsional); alasan dikirim di `POST /api/calls` sesuai tombol yang ditekan. Backend CS menerapkan rate limit per device dan per IP, lalu menerbitkan JWT role `GUEST` (berlaku 15 menit, khusus 1 panggilan).
 2. `CALL_SESSION` dibuat dengan `caller_type = 'GUEST'`, `verification_status = 'UNVERIFIED'`, `customer_id = NULL`.
 3. Agent mengetik jawaban penelepon. Backend CS meneruskannya ke core banking, yang hanya membalas cocok/tidak cocok.
 4. Jika cocok: *upsert* `CUSTOMER` berdasarkan CIF, isi `customer_id`, `verified_by`, `verified_at`, ubah status ke `VERIFIED`, catat event `VERIFIED`.
@@ -341,7 +341,7 @@ Bagian ini menentukan data apa yang mengalir antar schema.
 |---|---|---|
 | 1 | 1 customer, 1 device, dan 1 agent masing-masing maksimal punya 1 panggilan aktif | DB (unique index) |
 | 2 | Panggilan `AUTHENTICATED` wajib punya `customer_id` dan berstatus `LOGGED_IN` | DB (CHECK) |
-| 3 | Tamu wajib mengisi `guest_name`. Tamu yang `VERIFIED` wajib sudah ditautkan ke `CUSTOMER`. | DB (CHECK) |
+| 3 | Tamu boleh menelepon tanpa `guest_name` dan `guest_phone`. Tamu yang `VERIFIED` wajib sudah ditautkan ke `CUSTOMER`. | DB (CHECK) |
 | 4 | Status `RINGING` dan seterusnya wajib punya agent. Status final wajib punya `ended_at` dan `ended_by`. | DB (CHECK) |
 | 5 | Token Wondr divalidasi (signature, `iss`, `aud`, `exp`) sebelum panggilan `AUTHENTICATED` dibuat | Backend CS (Spring Security Resource Server) |
 | 6 | Maksimal 3 kali `VERIFICATION_FAILED` per panggilan, setelah itu `verification_status` menjadi `FAILED` | Backend CS (hitung `CALL_EVENT`) |
@@ -448,8 +448,7 @@ CREATE TABLE call_session (
     (caller_type = 'AUTHENTICATED' AND customer_id IS NOT NULL
                                    AND verification_status = 'LOGGED_IN')
     OR
-    (caller_type = 'GUEST' AND guest_name IS NOT NULL
-                           AND verification_status IN ('UNVERIFIED','VERIFIED','FAILED'))
+    (caller_type = 'GUEST' AND verification_status IN ('UNVERIFIED','VERIFIED','FAILED'))
   ),
   CONSTRAINT ck_call_verified    CHECK (
     verification_status <> 'VERIFIED'

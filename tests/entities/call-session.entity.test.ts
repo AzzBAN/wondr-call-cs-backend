@@ -50,10 +50,10 @@ describe("creation", () => {
     expect(call.customerId).toBeNull();
   });
 
-  test("guest name is required and length-checked (spec rule #3)", () => {
-    expect(() =>
-      CallSession.startGuest({ deviceId: "d", guestName: "  ", callReason: "GENERAL", now: T0 }),
-    ).toThrow(InvalidCallInput);
+  test("guest name is optional, blank means none, and it is length-checked (spec rule #3)", () => {
+    expect(CallSession.startGuest({ deviceId: "d", callReason: "GENERAL", now: T0 }).snapshot()).toMatchObject({ guestName: null, guestPhone: null });
+    expect(CallSession.startGuest({ deviceId: "d", guestName: "  ", callReason: "GENERAL", now: T0 }).snapshot().guestName).toBeNull();
+    expect(CallSession.startGuest({ deviceId: "d", guestName: " Budi ", callReason: "GENERAL", now: T0 }).snapshot().guestName).toBe("Budi");
     expect(() =>
       CallSession.startGuest({ deviceId: "d", guestName: "x".repeat(101), callReason: "GENERAL", now: T0 }),
     ).toThrow(InvalidCallInput);

@@ -21,7 +21,7 @@ Langkah cepat (setelah Oracle `CS_APP @ FREEPDB1` jalan):
 # 1. Salin env dan isi DB_*, JWT_SECRET, TURN_SECRET, SFU_API_KEY
 cp .env.example .env
 
-# 2. Terapkan migrasi schema V1–V4 (otomatis baseline bila 00-run-all.sql sudah dijalankan)
+# 2. Terapkan migrasi schema V1–V5 (otomatis baseline bila 00-run-all.sql sudah dijalankan)
 bun run db:migrate
 bun run db:status
 
@@ -100,7 +100,7 @@ Integrasi disimulasikan di database group dengan data `SIM`, tanpa API atau data
 
 1. **Staff login** dengan role `AGENT` dan `ADMIN` (`STAFF_USER`).
 2. **Authenticated call:** nasabah yang login di wondr menelepon dengan token wondr (`CB_CUSTOMER`, `CB_REFRESH_TOKEN`, `CUSTOMER`, `CALL_SESSION`).
-3. **Guest call:** nasabah yang belum login menelepon lewat guest session; `guest_name` wajib (`CALL_SESSION`).
+3. **Guest call:** nasabah yang belum login menelepon lewat guest session dengan satu tombol per alasan panggilan; `guest_name` dan `guest_phone` opsional (`CALL_SESSION`).
 4. **Antrean panggilan:** urut `queued_at`, panggilan `BLOCK_CARD` dan `FRAUD_REPORT` didahulukan (`CALL_SESSION`).
 5. **Manajemen agent:** akun agent dan status `OFFLINE`, `AVAILABLE`, `BUSY`, `AWAY` (`STAFF_USER`, `AGENT`).
 6. **Distribusi otomatis:** panggilan diberikan ke agent `AVAILABLE` yang paling lama idle (`AGENT.status_changed_at`).

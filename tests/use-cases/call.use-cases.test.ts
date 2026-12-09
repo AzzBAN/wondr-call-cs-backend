@@ -127,6 +127,12 @@ describe("startCall", () => {
     expect(repo.rows.size).toBe(0);
   });
 
+  test("a guest without a name or phone can call", async () => {
+    const { startCall } = make();
+    const call = await startCall({ caller: { ...GUEST, guestName: null }, callReason: "BLOCK_CARD" });
+    expect(call).toMatchObject({ callerType: "GUEST", guestName: null, guestPhone: null, callReason: "BLOCK_CARD", status: "QUEUED" });
+  });
+
   test("a guest's call gets the uuid its token carries; the token cannot be used for a second call", async () => {
     const { startCall, cancelCall } = make();
     const first = await startCall({ caller: GUEST, callReason: "GENERAL" });

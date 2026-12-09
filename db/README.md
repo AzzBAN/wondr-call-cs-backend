@@ -17,7 +17,7 @@ Semua perintah memakai `DB_USER`, `DB_PASSWORD`, `DB_CONNECT_STRING` dari `.env`
 ## Database baru (kosong)
 
 ```sh
-bun run db:migrate    # V1 membuat skema dasar, V2..V4 menambah sisanya
+bun run db:migrate    # V1 membuat skema dasar, V2..V5 menambah sisanya
 ```
 
 Skema dasar dibuat tanpa data simulasi. Untuk data simulasi, jalankan `00-run-all.sql` dulu (database existing di bawah).

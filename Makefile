@@ -206,13 +206,13 @@ logs-mock: ## Tail logs from Interactive Mockup UI
 	$(COMPOSE) logs -f mock
 
 ##@ Database Migrations & Seeding (via Docker)
-db-migrate: ## Apply pending V1..V4 SQL migrations against Oracle container
+db-migrate: ## Apply pending V1..V5 SQL migrations against Oracle container
 	$(COMPOSE) run --rm migrate
 
 db-status: ## Show migration status (APPLIED / BASELINE / PENDING)
 	$(COMPOSE) run --rm migrate bun scripts/migrate.ts --status
 
-db-seed: ## Load full SIM + UJI dataset (db/00-run-all.sql) and re-apply V1..V4 migrations
+db-seed: ## Load full SIM + UJI dataset (db/00-run-all.sql) and re-apply V1..V5 migrations
 	$(COMPOSE) run --rm migrate bun scripts/run-sql.ts db/00-run-all.sql
 	$(COMPOSE) run --rm migrate
 

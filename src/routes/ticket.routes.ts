@@ -14,7 +14,7 @@ export function makeTicketRoutes({ controller, policies }: StaffDeps): Router {
   const readers = policies.requireStaff("AGENT", "SUPERVISOR", "ADMIN");
   const writers = policies.requireStaff("AGENT", "SUPERVISOR");
 
-  router.post("/", writers, makeCallback(controller.createTicket)); // { callUuid, category?, priority?, subject, description }
+  router.post("/", writers, makeCallback(controller.createTicket)); // { callUuid, category?, priority?, subject, description, contactPhone? }
   router.get("/", readers, makeCallback(controller.listTickets)); // ?status=&category=&priority=&assignedTo=&unassigned=&overdue=&dueWithinHours=&cif=&callUuid=&q=&page=&pageSize=
   router.get("/:ticketNo", readers, makeCallback(controller.getTicket));
   router.patch("/:ticketNo", writers, makeCallback(controller.updateTicket)); // { status?, assignedTo?, priority?, message?, resolutionNotes? }

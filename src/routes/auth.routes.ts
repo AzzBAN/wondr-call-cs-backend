@@ -22,7 +22,7 @@ export function makeAuthRoutes({ controller, policies }: Deps): Router {
 
   router.post("/auth/staff/login", noStore, ...policies.limitStaffLogin, makeCallback(controller.loginStaff)); // { email, password }
   router.get("/auth/staff/me", noStore, policies.requireStaff(), makeCallback(controller.getStaffMe));
-  router.post("/guest/session", noStore, ...policies.limitGuestSession, makeCallback(controller.startGuestSession)); // { deviceId, guestName, guestPhone? }
+  router.post("/guest/session", noStore, ...policies.limitGuestSession, makeCallback(controller.startGuestSession)); // { deviceId, guestName?, guestPhone? }
 
   return router;
 }

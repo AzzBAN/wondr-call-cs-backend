@@ -47,10 +47,10 @@ export type CustomerIdentity = {
 
 /**
  * Someone who cannot log in, from a guest token. The token is good for exactly one call: it carries the
- * `callUuid` that call will get, so a second call fails and no other guest can own it. Name and phone are
+ * `callUuid` that call will get, so a second call fails and no other guest can own it. Name and phone are optional,
  * unverified input (spec §17) until the call is VERIFIED.
  */
-export type GuestIdentity = { type: "GUEST"; callUuid: string; deviceId: string; guestName: string; guestPhone: string | null };
+export type GuestIdentity = { type: "GUEST"; callUuid: string; deviceId: string; guestName: string | null; guestPhone: string | null };
 
 /** The caller of one call, from its call token. Outlives the 15-minute guest token; can act on that call only. */
 export type CallTokenIdentity = { type: "CALL_TOKEN"; callUuid: string; deviceId: string };

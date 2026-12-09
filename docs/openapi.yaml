@@ -178,7 +178,7 @@ paths:
       summary: Start an unauthenticated guest caller session
       description: |
         Issues a short-lived guest Bearer token bound to one reserved `callUuid` so a caller who
-        cannot log in can place a single VoIP call. Rate-limited per IP and per `deviceId`.
+        cannot log in can place a single VoIP call. Only `deviceId` is required. Rate-limited per IP and per `deviceId`.
         Response sets `Cache-Control: no-store`.
       requestBody:
         required: true
@@ -2266,10 +2266,10 @@ components:
 
     GuestSessionRequest:
       type: object
-      required: [deviceId, guestName]
+      required: [deviceId]
       properties:
         deviceId: { type: string, minLength: 1, maxLength: 64, example: "ios-device-98f3a1" }
-        guestName: { type: string, minLength: 1, maxLength: 100, example: "Rina Wijaya" }
+        guestName: { type: string, maxLength: 100, nullable: true, example: "Rina Wijaya" }
         guestPhone: { type: string, maxLength: 20, nullable: true, example: "081234567890" }
 
     GuestSessionResponse:
@@ -2571,6 +2571,14 @@ components:
         priority: { $ref: "#/components/schemas/TicketPriority" }
         subject: { type: string, minLength: 1, maxLength: 150 }
         description: { type: string, minLength: 1, maxLength: 1000 }
+        contactPhone:
+          type: string
+          minLength: 1
+          maxLength: 20
+          example: "081234567890"
+          description: |
+            Number the guest gave the agent. Replaces the guest's `guestPhone`; a logged-in or verified
+            customer's own phone is used instead when there is one. Not a phone number: `400`.
 
     UpdateTicketRequest:
       type: object

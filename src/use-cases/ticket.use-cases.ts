@@ -46,6 +46,8 @@ export type CreateTicketInput = {
   priority?: TicketPriority;
   subject: string;
   description: string;
+  /** The number a guest gave the agent. Replaces the one the guest typed; a known customer's own phone wins over both. */
+  contactPhone?: string;
 };
 
 export type ListTicketsInput = Omit<ListTicketsParams, "now" | "order">;
@@ -96,7 +98,8 @@ export interface TicketUseCases {
   /**
    * PRD 6.4: writes the ticket, its CREATED event and the call's TICKET_CREATED event in one transaction. An agent
    * needs a call assigned to them that is ONGOING, ENDED or FAILED (403 / 409), a supervisor may use any; an admin
-   * only reads. The customer is linked only when the call is LOGGED_IN or VERIFIED.
+   * only reads. The customer is linked only when the call is LOGGED_IN or VERIFIED; without `contactPhone` a guest
+   * who gave no number can be neither called back nor look the ticket up.
    */
   createTicket(input: CreateTicketInput): Promise<StaffTicketDetail>;
   /** Most urgent first: open before closed, then by SLA date. */
@@ -238,11 +241,11 @@ export function makeTicketUseCases({
   }
 
   /** A caller whose call is verified (or logged in) is a known customer; anyone else is only a phone number. */
-  async function contactOf(tx: Tx, call: CallSession): Promise<{ customerId: number | null; phones: (string | null)[] }> {
+  async function contactOf(tx: Tx, call: CallSession): Promise<{ customerId: number | null; customerPhone: string | null; guestPhone: string | null }> {
     const known = call.verificationStatus === "LOGGED_IN" || call.verificationStatus === "VERIFIED";
     const customerId = known ? call.customerId : null;
     const customer = customerId === null ? null : await customerRepository.findById(tx, customerId);
-    return { customerId, phones: [customer?.snapshot().phone ?? null, call.snapshot().guestPhone] };
+    return { customerId, customerPhone: customer?.snapshot().phone ?? null, guestPhone: call.snapshot().guestPhone };
   }
 
   /**
@@ -288,8 +291,9 @@ export function makeTicketUseCases({
   const useCases: TicketUseCases = {
     // ---- staff
 
-    async createTicket({ actor, callUuid, category, priority, subject, description }) {
+    async createTicket({ actor, callUuid, category, priority, subject, description, contactPhone }) {
       if (actor.role === "ADMIN") throw forbidden("Admins can only read tickets");
+      if (contactPhone !== undefined && normalizePhone(contactPhone) === null) throw badRequest("contactPhone is not a valid phone number");
       const by = staffActor(actor.role, actor.staffId);
 
       const ticketNumber = await withFreshNumber(() =>
@@ -301,7 +305,7 @@ export function makeTicketUseCases({
             if (!(AGENT_TICKET_STATUSES as readonly string[]).includes(call.status)) throw conflict("A ticket can be created once the call is answered");
           }
           const now = clock();
-          const { customerId, phones } = await contactOf(tx, call);
+          const { customerId, customerPhone, guestPhone } = await contactOf(tx, call);
           const ticket = await openForCall(tx, unit, call, {
             by,
             customerId,
@@ -309,7 +313,7 @@ export function makeTicketUseCases({
             priority,
             subject,
             description,
-            phone: phones.find((p) => p !== null && p.trim() !== "") ?? null,
+            phone: [customerPhone, contactPhone, guestPhone].find((p) => p != null && p.trim() !== "") ?? null,
             now,
           });
           await ticketRepository.save(tx, ticket);
@@ -425,8 +429,8 @@ export function makeTicketUseCases({
           const status = call.status;
           if (!(CALLBACK_STATUSES as readonly string[]).includes(status)) throw conflict("A callback can only be requested for a call that did not connect");
 
-          const { customerId, phones } = await contactOf(tx, call);
-          const contactPhone = [...phones, phone ?? null].find((p) => normalizePhone(p) !== null) ?? null;
+          const { customerId, customerPhone, guestPhone } = await contactOf(tx, call);
+          const contactPhone = [customerPhone, guestPhone, phone].find((p) => normalizePhone(p) !== null) ?? null;
           if (contactPhone === null) throw badRequest("A phone number is needed to call you back");
 
           const now = clock();

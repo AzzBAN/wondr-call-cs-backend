@@ -198,7 +198,7 @@ const state: {
   authMode: AuthMode;
   activeTab: ActiveTab;
   wondr: WondrSessionState | null;
-  guest: { token: string; callUuid: string; name: string; phone: string | null } | null;
+  guest: { token: string; callUuid: string } | null;
   activeCall: CallerCallResponse | null;
   activeSession: RealtimeSession | null;
   queuePosition: number | null;
@@ -392,9 +392,7 @@ function getActiveCallAuthToken(): string | undefined {
 
 function getKnownCallerPhone(): string | null {
   if (state.authMode === "AUTH" && state.wondr?.claims.phone) return state.wondr.claims.phone;
-  if (state.guest?.phone) return state.guest.phone;
-  const guestInput = byId<HTMLInputElement>("guestPhone").value.trim();
-  return guestInput || null;
+  return null;
 }
 
 // =============================================================================
@@ -431,8 +429,7 @@ function renderIdentityHeader(): void {
   } else if (state.authMode === "AUTH") {
     pill.innerHTML = `Wondr Auth<small>Belum Login</small>`;
   } else {
-    const gName = state.guest?.name || byId<HTMLInputElement>("guestName").value.trim() || "Guest";
-    pill.innerHTML = `Guest Mode<small>${escapeHtml(gName)}</small>`;
+    pill.innerHTML = `Guest Mode<small>Tanpa Login</small>`;
   }
 
   byId("btnModeGuest").classList.toggle("active", state.authMode === "GUEST");
@@ -440,9 +437,6 @@ function renderIdentityHeader(): void {
 }
 
 function renderPriorityHints(): void {
-  const gReason = byId<HTMLSelectElement>("guestReason").value as CallReason;
-  byId("guestPriorityHint").classList.toggle("hidden", !isPriorityReason(gReason));
-
   const aReason = byId<HTMLSelectElement>("authReason").value as CallReason;
   byId("authPriorityHint").classList.toggle("hidden", !isPriorityReason(aReason));
 }
@@ -1170,36 +1164,18 @@ async function handleWondrLogout(): Promise<void> {
 // Call Actions (Start, 409 Rejoin, Queue, Cancel, Callback, Consent, Hang-Up)
 // =============================================================================
 
-async function handleStartGuestCall(): Promise<void> {
-  const guestName = byId<HTMLInputElement>("guestName").value.trim();
-  const guestPhoneRaw = byId<HTMLInputElement>("guestPhone").value.trim();
-  const callReason = byId<HTMLSelectElement>("guestReason").value as CallReason;
-
-  if (!guestName) {
-    toast("Nama lengkap wajib diisi", "warn");
-    return;
-  }
-
-  const btn = byId<HTMLButtonElement>("btnStartGuestCall");
-  btn.disabled = true;
+/** One tap on a reason button: guest session, then the call. */
+async function handleStartGuestCall(callReason: CallReason): Promise<void> {
+  const buttons = document.querySelectorAll<HTMLButtonElement>("[data-guest-reason]");
+  buttons.forEach((b) => (b.disabled = true));
   state.conflictCallUuid = null;
 
   try {
     const guestSession = await backendFetch<GuestSessionResponse>("/api/guest/session", {
       method: "POST",
-      body: {
-        deviceId: state.deviceId,
-        guestName,
-        guestPhone: guestPhoneRaw || null,
-      },
+      body: { deviceId: state.deviceId },
     });
-    state.guest = {
-      token: guestSession.token,
-      callUuid: guestSession.callUuid,
-      name: guestName,
-      phone: guestPhoneRaw || null,
-    };
-    if (guestPhoneRaw) byId<HTMLInputElement>("lookupPhone").value = guestPhoneRaw;
+    state.guest = { token: guestSession.token, callUuid: guestSession.callUuid };
     logEvent("Guest session issued", { callUuid: guestSession.callUuid });
     renderIdentityHeader();
 
@@ -1214,7 +1190,7 @@ async function handleStartGuestCall(): Promise<void> {
   } catch (err) {
     handleStartCallError(err);
   } finally {
-    btn.disabled = false;
+    buttons.forEach((b) => (b.disabled = false));
   }
 }
 
@@ -1917,9 +1893,6 @@ function init(): void {
     }
   });
 
-  // Guest name live update in header pill
-  byId<HTMLInputElement>("guestName").addEventListener("input", () => renderIdentityHeader());
-  byId<HTMLSelectElement>("guestReason").addEventListener("change", () => renderPriorityHints());
   byId<HTMLSelectElement>("authReason").addEventListener("change", () => renderPriorityHints());
 
   // Context toggle & presets
@@ -1940,7 +1913,9 @@ function init(): void {
   byId("btnWondrLogout").addEventListener("click", () => void handleWondrLogout());
 
   // Call start & 409 recovery
-  byId("btnStartGuestCall").addEventListener("click", () => void handleStartGuestCall());
+  document.querySelectorAll<HTMLButtonElement>("[data-guest-reason]").forEach((btn) => {
+    btn.addEventListener("click", () => void handleStartGuestCall(btn.dataset.guestReason as CallReason));
+  });
   byId("btnStartAuthCall").addEventListener("click", () => void handleStartAuthCall());
   byId("btnRejoinActive").addEventListener("click", () => void handleRejoinActiveCall());
   byId("btnDismissConflict").addEventListener("click", () => {

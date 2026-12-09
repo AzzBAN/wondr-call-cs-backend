@@ -138,19 +138,23 @@ describe("POST /api/guest/session", () => {
     expect(Object.keys(data).sort()).toEqual(["callUuid", "expiresAt", "token", "tokenType"]);
   });
 
-  test("phone is optional; blank means none; limits match the call columns", async () => {
+  test("only the device is needed: name and phone are optional and blank means none", async () => {
     const { kit, base } = await start();
-    const res = await send(base, "POST", "/api/guest/session", { body: { deviceId: "d", guestName: "B", guestPhone: "  " } });
-    expect(res.status).toBe(201);
-    expect((await kit.tokens.verifyGuestToken((res.body.data as { token: string }).token))?.guestPhone).toBeNull();
+    for (const body of [{ deviceId: "d1" }, { deviceId: "d2", guestName: null, guestPhone: null }, { deviceId: "d3", guestName: "   ", guestPhone: "  " }]) {
+      const res = await send(base, "POST", "/api/guest/session", { body });
+      expect(res.status).toBe(201);
+      expect(await kit.tokens.verifyGuestToken((res.body.data as { token: string }).token)).toMatchObject({ deviceId: body.deviceId, guestName: null, guestPhone: null });
+    }
+  });
+
+  test("limits match the call columns", async () => {
+    const { base } = await start();
 
     for (const bad of [
       { guestName: "B" },
-      { deviceId: "d1" },
       { deviceId: "d".repeat(65), guestName: "B" },
       { deviceId: "d2", guestName: "B".repeat(101) },
       { deviceId: "d3", guestName: "B", guestPhone: "0".repeat(21) },
-      { deviceId: "d4", guestName: "   " },
     ]) {
       expect((await send(base, "POST", "/api/guest/session", { body: bad })).status).toBe(400);
     }

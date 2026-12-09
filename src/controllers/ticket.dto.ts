@@ -45,6 +45,7 @@ export const CreateTicketBody = z.object({
   priority: z.enum(TICKET_PRIORITIES).optional(),
   subject: z.string().trim().min(1).max(150),
   description: z.string().trim().min(1).max(1000),
+  contactPhone: z.string().trim().min(1).max(20).optional(),
 });
 export type CreateTicketBody = z.infer<typeof CreateTicketBody>;
 

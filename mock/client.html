@@ -581,31 +581,22 @@
                 <span class="badge badge-amber">Unverified</span>
               </div>
               <div class="small muted">
-                Cocok untuk kendala login atau kondisi darurat sebelum masuk ke aplikasi wondr.
+                Pilih keperluan Anda untuk langsung terhubung dengan CS.
               </div>
-              <div class="field">
-                <label for="guestName">Nama Lengkap</label>
-                <input id="guestName" type="text" value="Budi Santoso" placeholder="Nama Anda" />
+              <div id="guestReasonButtons" class="stack" style="gap:8px;">
+                <button class="btn btn-danger" type="button" data-guest-reason="BLOCK_CARD" style="width:100%;padding:11px;">
+                  💳 Blokir Kartu · Prioritas
+                </button>
+                <button class="btn btn-danger" type="button" data-guest-reason="FRAUD_REPORT" style="width:100%;padding:11px;">
+                  🚨 Lapor Penipuan · Prioritas
+                </button>
+                <button class="btn btn-orange" type="button" data-guest-reason="LOGIN_ISSUE" style="width:100%;padding:11px;">
+                  🔐 Kendala Login wondr
+                </button>
+                <button class="btn btn-orange" type="button" data-guest-reason="GENERAL" style="width:100%;padding:11px;">
+                  💬 Pertanyaan Umum
+                </button>
               </div>
-              <div class="field">
-                <label for="guestPhone">Nomor HP</label>
-                <input id="guestPhone" type="tel" value="080000000003" placeholder="08xxxxxxxxxx" />
-              </div>
-              <div class="field">
-                <label for="guestReason">Alasan Panggilan</label>
-                <select id="guestReason">
-                  <option value="BLOCK_CARD">Blokir Kartu (Darurat · Prioritas)</option>
-                  <option value="FRAUD_REPORT">Lapor Penipuan (Darurat · Prioritas)</option>
-                  <option value="LOGIN_ISSUE">Kendala Login wondr</option>
-                  <option value="GENERAL">Pertanyaan Umum</option>
-                </select>
-              </div>
-              <div id="guestPriorityHint" class="alert-box alert-danger small">
-                ⚡ <strong>Jalur Prioritas Darurat:</strong> Panggilan Anda akan diprioritaskan ke antrean terdepan.
-              </div>
-              <button id="btnStartGuestCall" class="btn btn-orange" type="button" style="width:100%;padding:11px;">
-                📞 Hubungi CS (Guest)
-              </button>
             </div>
 
             <!-- Logged-In (Wondr Auth) Section -->
@@ -736,7 +727,7 @@
               </div>
             </div>
 
-            <!-- Optional phone input for callback if guest left phone empty -->
+            <!-- Phone for the callback: guests start a call without giving one -->
             <div id="waitCallbackPhoneWrap" class="mobile-card hidden">
               <div class="field">
                 <label for="waitCallbackPhone">Nomor HP untuk Dihubungi Kembali</label>

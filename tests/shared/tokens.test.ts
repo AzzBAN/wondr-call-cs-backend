@@ -54,6 +54,8 @@ describe("makeTokenService", () => {
     expect(await tokens.verifyGuestToken(issued.token)).toEqual({ ...GUEST, expiresAt: issued.expiresAt });
     const noPhone = await tokens.issueGuestToken({ ...GUEST, guestPhone: null });
     expect((await tokens.verifyGuestToken(noPhone.token))?.guestPhone).toBeNull();
+    const anonymous = await tokens.issueGuestToken({ ...GUEST, guestName: null, guestPhone: null });
+    expect(await tokens.verifyGuestToken(anonymous.token)).toEqual({ ...GUEST, guestName: null, guestPhone: null, expiresAt: anonymous.expiresAt });
   });
 
   test("call token round trip for both sides", async () => {

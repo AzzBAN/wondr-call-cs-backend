@@ -7,7 +7,7 @@ import { z } from "zod";
 
 export type IssuedToken = { token: string; expiresAt: Date };
 export type CallRole = "CALLER" | "AGENT";
-export type GuestClaims = { callUuid: string; deviceId: string; guestName: string; guestPhone: string | null };
+export type GuestClaims = { callUuid: string; deviceId: string; guestName: string | null; guestPhone: string | null };
 /** Bound to one call, one side, one device. `staffId` is set for AGENT only; an agent's deviceId is `staff-<id>`. */
 export type CallClaims = { callUuid: string; role: CallRole; deviceId: string; staffId: number | null };
 
@@ -41,8 +41,8 @@ const StaffSub = z.string().regex(/^[1-9]\d{0,14}$/).transform(Number);
 const GuestPayload = z.object({
   call: text(26),
   dev: text(64),
-  gn: text(100),
-  gp: z.string().min(1).max(20).nullable(),
+  gn: text(100).nullable(),
+  gp: text(20).nullable(),
 });
 const CallPayload = z
   .object({
