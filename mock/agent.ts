@@ -2555,7 +2555,7 @@ async function inspectRecording(callUuid: string): Promise<void> {
           .map((e) => {
             // Events inside the recording are seek points for the player (SUPERVISOR).
             const seekable = e.offsetSec >= 0 && e.offsetSec <= r.durationSec;
-            return `<div class="timeline-item"${seekable ? ` data-seek="${e.offsetSec}" style="cursor:pointer;" title="Play from here"` : ""}>
+            return `<div class="timeline-item"${seekable ? ` data-seek="${escapeHtml(String(e.offsetSec))}" style="cursor:pointer;" title="Play from here"` : ""}>
               <div class="row" style="justify-content:space-between;">
                 <div class="row" style="gap:6px;">
                   <span class="${timelineBadgeClass(e.type)}">${escapeHtml(e.type)}</span>
