@@ -1,7 +1,7 @@
 import { query } from "./database";
 
-/** Newest migration in `db/migrations/` this code needs (V5 = a guest may call without a name). */
-export const REQUIRED_SCHEMA_VERSION = 5;
+/** Newest migration in `db/migrations/` this code needs (V6 = recording access audit + retention columns). */
+export const REQUIRED_SCHEMA_VERSION = 6;
 
 type QueryFn = (sql: string) => Promise<{ rows?: { NEWEST: number | null }[] }>;
 

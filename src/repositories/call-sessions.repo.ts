@@ -87,6 +87,11 @@ export interface CallSessionRepository {
   listQueuePositions(): Promise<{ uuid: string; position: number }[]>;
   /** ONGOING calls whose audio connected at least once (candidate_type is set), for restart recovery. */
   listOngoingWithMedia(): Promise<{ uuid: string; agentId: number }[]>;
+  /**
+   * Whether the SFU is recording this call: the newest of its RECORDING_STARTED / RECORDING_STOPPED events decides.
+   * `startedAt` is that RECORDING_STARTED time while active, otherwise null. Used when a socket rejoins.
+   */
+  findRecordingFlag(callUuid: string): Promise<{ active: boolean; startedAt: Date | null }>;
 }
 
 // Tables CALL_SESSION + CALL_EVENT (db/01-ddl.sql). Oracle returns column names in UPPERCASE.
@@ -408,6 +413,18 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         detail: r.DETAIL,
         occurredAt: r.CREATED_AT,
       }));
+    },
+
+    async findRecordingFlag(callUuid) {
+      const { rows = [] } = await query<{ EVENT_TYPE: string; CREATED_AT: Date }>(
+        `SELECT e.event_type, e.created_at
+           FROM CALL_EVENT e JOIN CALL_SESSION cs ON cs.id = e.call_id
+          WHERE cs.call_uuid = :callUuid AND e.event_type IN ('RECORDING_STARTED', 'RECORDING_STOPPED')
+          ORDER BY e.created_at DESC, e.id DESC FETCH FIRST 1 ROW ONLY`,
+        { callUuid },
+      );
+      const latest = rows[0];
+      return latest?.EVENT_TYPE === "RECORDING_STARTED" ? { active: true, startedAt: latest.CREATED_AT } : { active: false, startedAt: null };
     },
 
     async queuePosition(callId) {

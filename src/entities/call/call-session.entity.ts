@@ -446,6 +446,21 @@ export class CallSession extends AggregateRoot<CallEvent> {
     this.emit(decision === "GIVEN" ? "RECORDING_CONSENT_GIVEN" : "RECORDING_CONSENT_DECLINED", CALLER, now, `textVersion=${boundedText(textVersion, 20, "textVersion")}`);
   }
 
+  /** The SFU began recording this call (the caller gave consent). Only while the call is ongoing. */
+  recordRecordingStarted(now: Date): void {
+    if (this.state.status !== "ONGOING") throw new CallNotOngoing();
+    this.emit("RECORDING_STARTED", SYSTEM, now);
+  }
+
+  /**
+   * The recording ended: STORED (saved), EMPTY (no audio) or FAILED. Allowed in every status, because the file
+   * arrives after the call ended. `detail` is cut to fit CALL_EVENT.detail.
+   */
+  recordRecordingStopped(result: "STORED" | "FAILED" | "EMPTY", detail: string | null, now: Date): void {
+    const text = detail?.trim().slice(0, 200);
+    this.emit("RECORDING_STOPPED", SYSTEM, now, text ? `result=${result};${text}` : `result=${result}`);
+  }
+
   /**
    * Staff write a ticket about a conversation only for a known customer, so the ticket always names one: once the call
    * was answered, the caller must be LOGGED_IN or VERIFIED. A call nobody answered (a callback) had nobody to verify.

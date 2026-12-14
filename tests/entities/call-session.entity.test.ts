@@ -439,3 +439,31 @@ describe("changed columns (what the repository may UPDATE)", () => {
     expect(call.changedColumns()).toEqual([]);
   });
 });
+
+describe("recording events", () => {
+  test("recordRecordingStarted on an ongoing call records RECORDING_STARTED by SYSTEM", () => {
+    const call = ongoingGuest();
+    call.recordRecordingStarted(at(10));
+    expect(call.pullEvents()).toEqual([{ type: "RECORDING_STARTED", actor: { type: "SYSTEM" }, detail: null, occurredAt: at(10) }]);
+  });
+
+  test("recordRecordingStarted is refused unless the call is ONGOING", () => {
+    expect(() => authCall().recordRecordingStarted(at(1))).toThrow(CallNotOngoing);
+    const ended = ongoingGuest();
+    ended.endByAgent(AGENT, at(20));
+    expect(() => ended.recordRecordingStarted(at(21))).toThrow(CallNotOngoing);
+  });
+
+  test("recordRecordingStopped records the result and a bounded detail, in any status", () => {
+    const call = ongoingGuest();
+    call.endByAgent(AGENT, at(20));
+    call.pullEvents();
+    call.recordRecordingStopped("STORED", "  ok  ", at(25));
+    call.recordRecordingStopped("FAILED", "x".repeat(500), at(26));
+    call.recordRecordingStopped("EMPTY", null, at(27));
+    const [stored, failed, empty] = call.pullEvents();
+    expect(stored).toMatchObject({ type: "RECORDING_STOPPED", actor: { type: "SYSTEM" }, detail: "result=STORED;ok" });
+    expect(failed!.detail).toBe(`result=FAILED;${"x".repeat(200)}`);
+    expect(empty!.detail).toBe("result=EMPTY");
+  });
+});

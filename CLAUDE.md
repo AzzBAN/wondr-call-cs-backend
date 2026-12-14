@@ -30,7 +30,7 @@ Default to using Bun instead of Node.js.
 | `bun run dev:sfu` | Start mediasoup SFU in watch mode (`sfu/index.ts`, port 4100) |
 | `bun run dev:all` | Start `core-sim`, `sfu`, and CS backend together in watch mode |
 | `bun run start` / `start:core` / `start:sfu` | Start each service without watch |
-| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V5`) or show status |
+| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V6`) or show status |
 | `bun run db:run <file.sql>` | Run an Oracle SQL script against the configured DB |
 | `DEV_STAFF_PASSWORD=... bun run db:seed-dev-staff` | Create/update loginable dev staff (`agent1`, `agent2`, `supervisor`, `admin`@`dev.local`) |
 | `bun run turn:up` / `turn:down` | Start/stop local `coturn` Docker container using `TURN_SECRET` from `.env` |
@@ -107,16 +107,18 @@ src/
 ├── app.ts                       # [5] createApp: trust proxy → cors → json → /health → /health/db → routes → 404 → error handler. No listen()
 ├── config.ts                    # [5] reads + validates ALL env vars once; typed `config`. Nothing else reads process.env
 ├── database.ts                  # [5] initPool (forces TZ=UTC), closePool, query(sql, binds, opts, conn?), withTransaction, likeEscape
-├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V5) are missing
+├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V6) are missing
 ├── entities/                    # [1] business rules, no framework, no DB
 │   ├── aggregate-root.ts, domain-error.ts
 │   ├── call/                    # call-session.entity.ts, call-session.events.ts, call.errors.ts
 │   ├── consent/                 # recording-consent.entity.ts, consent.errors.ts
 │   ├── customer/                # customer.entity.ts, customer.errors.ts
+│   ├── recording/               # call-recording.entity.ts, recording.errors.ts
 │   ├── staff/                   # staff.entity.ts, staff.errors.ts
 │   └── ticket/                  # ticket.entity.ts, ticket.events.ts, ticket.errors.ts
 ├── repositories/                # [1b] Oracle. One file per entity (+ dashboard read queries)
 │   ├── types.ts                 # Tx (open transaction), Transaction (runner), Query
+│   ├── call-recordings.repo.ts  # CALL_RECORDING + RECORDING_ACCESS (audit, retention purge)
 │   ├── call-sessions.repo.ts    # CALL_SESSION + CALL_EVENT
 │   ├── customers.repo.ts        # CUSTOMER
 │   ├── dashboard.repo.ts        # Read-only wallboard + callbacks queries (index-backed on IX_CALL_STATUS)
@@ -200,7 +202,7 @@ Update this table whenever a piece is written.
 | Area | Status |
 | --- | --- |
 | Frameworks & drivers: `index.ts`, `app.ts`, `config.ts`, `database.ts`, `schema-version.ts`; routes glue (`make-callback`, `make-stream-callback`, `error-handler`, `response`); `controllers/http.ts`; `shared/` | ✅ Done, tested (`tests/app.test.ts`, `tests/shared/`) |
-| Database migrations (`db/migrations/V1..V5`), CLI (`db:migrate`, `db:status`, `db:run`, `db:seed-dev-staff`), local `coturn` (`turn:up`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle |
+| Database migrations (`db/migrations/V1..V6`), CLI (`db:migrate`, `db:status`, `db:run`, `db:seed-dev-staff`), local `coturn` (`turn:up`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle |
 | Auth & RBAC: HS256 staff/guest/call tokens (`shared/tokens.ts`), Wondr RS256 JWKS (`gateways/wondr-auth/`), `policies/policies.ts`, `policies/rate-limit.ts`, `/api/auth/staff/*`, `/api/guest/session` | ✅ Done, tested (`tests/routes/rbac.test.ts` — full route × actor matrix, `tests/routes/auth.routes.test.ts`, `tests/gateways/wondr-auth/`) |
 | Entities & Repositories: `CallSession`, `Customer`, `Staff` (`SUPERVISOR`, `WRAP_UP`, `AGENT_STATUS_LOG`), `RecordingConsent`, `Ticket` (+ `TICKET_EVENT`), `DashboardRepository` | ✅ Done, tested (`tests/entities/`) + SQL/EXPLAIN PLAN verified on Oracle |
 | Gateways: Core Banking (`HttpCoreBankingClient`), Media Server (`HttpMediaServerClient`), Wondr Auth (`JwksWondrTokenVerifier`) | ✅ Done, tested (`tests/gateways/`) |

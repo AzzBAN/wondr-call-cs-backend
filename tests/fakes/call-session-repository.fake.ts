@@ -246,6 +246,12 @@ export class FakeCallSessionRepository implements CallSessionRepository {
       .map(({ call }) => ({ uuid: call.uuid.value, agentId: call.agentId! }));
   }
 
+  async findRecordingFlag(callUuid: string) {
+    const id = this.rows.get(callUuid)?.call.id;
+    const latest = this.events.filter((e) => e.callId === id && (e.event.type === "RECORDING_STARTED" || e.event.type === "RECORDING_STOPPED")).at(-1);
+    return latest?.event.type === "RECORDING_STARTED" ? { active: true, startedAt: latest.event.occurredAt } : { active: false, startedAt: null };
+  }
+
   /** Simulates dispatch in isolated call tests without recording RINGING in `events`. */
   ring(uuid: string, agentId: number, at = DEFAULT_T0) {
     const row = this.rows.get(uuid)!;
