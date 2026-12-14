@@ -97,6 +97,8 @@ export interface CallSessionRepository {
    * yet (arming failed or never ran), oldest consent first, at most `limit`. For the re-arm sweep.
    */
   listUnarmedRecordings(params: { consentBefore: Date; limit: number }): Promise<string[]>;
+  /** The call_uuid of a call id (primary key), for log lines that only have the id. null when unknown. */
+  findUuidById(callId: number): Promise<string | null>;
 }
 
 // Tables CALL_SESSION + CALL_EVENT (db/01-ddl.sql). Oracle returns column names in UPPERCASE.
@@ -445,6 +447,11 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         { consentBefore, limit },
       );
       return rows.map((r) => r.CALL_UUID);
+    },
+
+    async findUuidById(callId) {
+      const { rows = [] } = await query<{ CALL_UUID: string }>(`SELECT call_uuid FROM CALL_SESSION WHERE id = :callId`, { callId });
+      return rows[0]?.CALL_UUID ?? null;
     },
 
     async queuePosition(callId) {

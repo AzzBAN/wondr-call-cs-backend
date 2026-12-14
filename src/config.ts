@@ -62,6 +62,8 @@ const EnvSchema = z.object({
   S3_REGION: z.string().min(1).default("us-east-1"),
   S3_ACCESS_KEY_ID: optional,
   S3_SECRET_ACCESS_KEY: optional,
+  // Deadline of one storage operation (put/get/delete/ping); no answer in time = 502, and the sweep moves on.
+  S3_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   // "k2026a:<base64 of 32 random bytes>,k2025b:<...>"; objects carry the id of the key that sealed them.
   RECORDING_ENCRYPTION_KEYS: optional,
   RECORDING_ACTIVE_KEY_ID: optional,
@@ -186,6 +188,7 @@ function loadConfig() {
       activeKeyId: env.RECORDING_ACTIVE_KEY_ID ?? "",
       urlTtlSec: env.RECORDING_URL_TTL_SEC,
       maxBytes: env.RECORDING_MAX_BYTES,
+      storageTimeoutMs: env.S3_TIMEOUT_MS,
       retentionDays: env.RECORDING_RETENTION_DAYS,
       webhookKey: env.SFU_WEBHOOK_KEY ?? "",
     },

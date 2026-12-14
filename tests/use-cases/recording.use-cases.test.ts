@@ -29,7 +29,7 @@ const AUDIO = new TextEncoder().encode("OggS fake opus audio");
 
 const failure = async (p: Promise<unknown>) => (await p.then(() => null, (e: unknown) => e)) as AppError | null;
 
-function make(over: { enabled?: boolean; retentionDays?: number; maxBytes?: number } = {}) {
+function make(over: { enabled?: boolean; retentionDays?: number; maxBytes?: number; purgeStorage?: "same" | "none" } = {}) {
   const calls = new FakeCallSessionRepository();
   const consents = new FakeRecordingConsentRepository();
   const recordings = new FakeCallRecordingRepository();
@@ -50,6 +50,7 @@ function make(over: { enabled?: boolean; retentionDays?: number; maxBytes?: numb
     recordingConsentRepository: consents,
     mediaServer: media,
     storage,
+    purgeStorage: over.purgeStorage === "none" ? null : storage,
     tokens,
     transaction,
     clock,
@@ -126,6 +127,7 @@ function make(over: { enabled?: boolean; retentionDays?: number; maxBytes?: numb
     published,
     bus,
     setNow: (d: Date) => void (now = d),
+    now: () => now,
     seedCall,
     answer,
     endCall,
@@ -135,6 +137,25 @@ function make(over: { enabled?: boolean; retentionDays?: number; maxBytes?: numb
     stoppedEvents,
     causes,
   };
+}
+
+/** The same fakes behind use cases built with other settings. */
+function makeRecordingUseCasesLike(t: ReturnType<typeof make>, over: { enabled: boolean; purgeStorage: FakeRecordingStorage | null }) {
+  return makeRecordingUseCases({
+    callSessionRepository: t.calls,
+    callRecordingRepository: t.recordings,
+    recordingConsentRepository: t.consents,
+    mediaServer: t.media,
+    storage: t.storage,
+    purgeStorage: over.purgeStorage,
+    tokens: t.tokens,
+    transaction: t.transaction,
+    clock: t.now,
+    bus: t.bus,
+    enabled: over.enabled,
+    retentionDays: 1,
+    maxBytes: 1024,
+  });
 }
 
 // =============================================================================
@@ -232,6 +253,50 @@ describe("armRecording", () => {
     await t.armRecording({ callUuid: c.uuid });
     expect(t.media.rooms.get(c.uuid)).toBe(consentId);
     expect(t.startedEvents(c.id)).toHaveLength(1);
+  });
+
+  test("a down SFU stops the re-arm sweep at the first failure (one SFU timeout per tick, not twenty)", async () => {
+    const t = make();
+    for (let i = 0; i < 3; i++) {
+      const c = await t.seedCall();
+      await t.answer(c.id);
+    }
+    t.media.down = true;
+    t.setNow(at(REARM_AFTER_MS));
+    expect(await t.rearmStuckRecordings()).toBe(1);
+    expect(t.media.calls).toHaveLength(1);
+    t.media.down = false;
+    expect(await t.rearmStuckRecordings()).toBe(3);
+    expect(t.calls.eventTypes().filter((e) => e === "RECORDING_STARTED")).toHaveLength(3);
+  });
+
+  test("commit fails and the status cannot be read: the call is treated as ongoing (no disarm)", async () => {
+    const t = make();
+    const c = await t.seedCall();
+    await t.answer(c.id);
+    t.calls.conflictOnNextSave = true;
+    const realRead = t.calls.findSummaryByUuid.bind(t.calls);
+    let reads = 0;
+    t.calls.findSummaryByUuid = async (uuid) => {
+      if (++reads === 2) throw new Error("ORA-03113");
+      return realRead(uuid);
+    };
+    await t.armRecording({ callUuid: c.uuid });
+    expect(t.media.calls).not.toContain(`stop:${c.uuid}`);
+    expect(t.media.rooms.get(c.uuid)).not.toBeNull();
+  });
+
+  test("a call whose recording is already stored is not armed again", async () => {
+    const t = make();
+    const c = await t.seedCall();
+    const consentId = await t.answer(c.id);
+    await t.ingestRecording(t.ingestInput(c.uuid, consentId));
+    t.recordings.summaries.push({
+      callId: c.id, callUuid: c.uuid, agentId: c.agentId, agentName: "A", consentTextVersion: "v1.0", mimeType: "audio/ogg;codecs=opus",
+      sizeBytes: 1, durationSec: 60, startedAt: at(5_000), stoppedAt: at(65_000), retainUntil: at(DAY), purgedAt: null,
+    });
+    await t.armRecording({ callUuid: c.uuid });
+    expect(t.media.calls).toEqual([]);
   });
 
   test("the sweep is a no-op while disabled", async () => {
@@ -357,8 +422,16 @@ describe("ingestRecording", () => {
     const t = make();
     const c = await t.seedCall();
     const consentId = await t.answer(c.id);
-    t.calls.conflictOnNextSave = true;
-    expect((await failure(t.ingestRecording(t.ingestInput(c.uuid, consentId))))?.code).toBe("CONFLICT");
+    const realSave = t.calls.save.bind(t.calls);
+    let failOnce = true;
+    t.calls.save = async (tx, call) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("ORA-03113: end-of-file on communication channel");
+      }
+      return realSave(tx, call);
+    };
+    expect((await failure(t.ingestRecording(t.ingestInput(c.uuid, consentId))))?.message).toContain("ORA-03113");
     expect(t.storage.calls).toEqual(["put", "delete"]);
     expect(t.storage.objects.size).toBe(0);
     expect(t.recordings.rows.size).toBe(0);
@@ -366,6 +439,31 @@ describe("ingestRecording", () => {
 
     // The retry succeeds.
     expect((await t.ingestRecording(t.ingestInput(c.uuid, consentId))).created).toBe(true);
+  });
+
+  test("the call changed meanwhile (status conflict): reloaded and saved on the second try, never a 409", async () => {
+    const t = make();
+    const c = await t.seedCall();
+    const consentId = await t.answer(c.id);
+    t.calls.conflictOnNextSave = true;
+    const result = await t.ingestRecording(t.ingestInput(c.uuid, consentId));
+    expect(result.created).toBe(true);
+    expect(t.recordings.rows.size).toBe(1);
+    expect(t.stoppedEvents(c.id)).toHaveLength(1);
+    expect(t.storage.calls).toEqual(["put"]);
+  });
+
+  test("a call that keeps changing: 503 (the SFU retries), the object is removed, nothing is saved", async () => {
+    const t = make();
+    const c = await t.seedCall();
+    const consentId = await t.answer(c.id);
+    t.calls.save = async () => {
+      throw (await import("../../src/shared/app-error")).conflict("changed");
+    };
+    const err = await failure(t.ingestRecording(t.ingestInput(c.uuid, consentId)));
+    expect(err?.status).toBe(503);
+    expect(t.storage.calls).toEqual(["put", "delete"]);
+    expect(t.recordings.rows.size).toBe(0);
   });
 
   test("two deliveries racing: the loser keeps the winner's object (same path) and answers created=false", async () => {
@@ -537,6 +635,16 @@ describe("issuePlaybackUrl / streamRecording", () => {
     expect(t.recordings.accesses).toEqual([]);
   });
 
+  test("recording disabled: playback is a 503 before any ISSUED or STREAMED row", async () => {
+    const t = make();
+    const s = await t.stored();
+    t.recordings.summaries.push(summaryOf(t, s));
+    const off = makeRecordingUseCasesLike(t, { enabled: false, purgeStorage: null });
+    expect((await failure(off.issuePlaybackUrl({ callUuid: s.uuid, ...who })))?.status).toBe(503);
+    expect((await failure(off.streamRecording({ callUuid: s.uuid, tokenId: "tok-a", ...who })))?.status).toBe(503);
+    expect(t.recordings.accesses).toEqual([]);
+  });
+
   test("404 when there is no recording", async () => {
     const t = make();
     expect((await failure(t.issuePlaybackUrl({ callUuid: "CALL-X", ...who })))?.code).toBe("NOT_FOUND");
@@ -611,7 +719,7 @@ describe("purgeExpiredRecordings", () => {
     expect(t.recordings.rows.get(s.id)!.isPurged).toBe(true);
   });
 
-  test("at most `limit` per tick, and nothing while recording is disabled", async () => {
+  test("at most `limit` per tick", async () => {
     const t = make({ retentionDays: 1 });
     await t.stored();
     await t.stored();
@@ -620,7 +728,44 @@ describe("purgeExpiredRecordings", () => {
     expect(await t.purgeExpiredRecordings({ limit: 1 })).toBe(1);
     expect(await t.purgeExpiredRecordings({ limit: 1 })).toBe(0);
 
-    const disabled = make({ enabled: false });
-    expect(await disabled.purgeExpiredRecordings({ limit: 20 })).toBe(0);
+  });
+
+  test("a storage failure stops the tick: one delete attempt, the rest wait for the next tick", async () => {
+    const t = make({ retentionDays: 1 });
+    await t.stored();
+    await t.stored();
+    t.setNow(at(65_000 + DAY));
+    t.storage.failNext = "delete";
+    expect(await t.purgeExpiredRecordings({ limit: 20 })).toBe(0);
+    expect(t.storage.calls.filter((c) => c === "delete")).toHaveLength(1);
+    expect(await t.purgeExpiredRecordings({ limit: 20 })).toBe(2);
+  });
+
+  test("retention keeps running while recording is disabled (purge-only storage); without S3 it warns and waits", async () => {
+    const t = make({ retentionDays: 1 });
+    const s = await t.stored();
+    t.setNow(at(65_000 + DAY));
+    // Same data, now with recording switched off: the purge-only storage still deletes.
+    const off = makeRecordingUseCasesLike(t, { enabled: false, purgeStorage: t.storage });
+    const infos = spyOn(logger, "info").mockImplementation(() => {});
+    try {
+      expect(await off.purgeExpiredRecordings({ limit: 20 })).toBe(1);
+      expect(String(infos.mock.calls[0]![0])).toContain(s.uuid); // the log names call uuids
+    } finally {
+      infos.mockRestore();
+    }
+
+    const u = make({ retentionDays: 1 });
+    await u.stored();
+    u.setNow(at(65_000 + DAY));
+    const noS3 = makeRecordingUseCasesLike(u, { enabled: false, purgeStorage: null });
+    const warns = spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      expect(await noS3.purgeExpiredRecordings({ limit: 20 })).toBe(0);
+      expect(warns).toHaveBeenCalledTimes(1);
+      expect(u.storage.calls).not.toContain("delete");
+    } finally {
+      warns.mockRestore();
+    }
   });
 });

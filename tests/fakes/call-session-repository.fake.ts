@@ -271,6 +271,10 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     return uuids.slice(0, limit);
   }
 
+  async findUuidById(callId: number) {
+    return [...this.rows.values()].find(({ call }) => call.id === callId)?.call.uuid.value ?? null;
+  }
+
   /** Simulates dispatch in isolated call tests without recording RINGING in `events`. */
   ring(uuid: string, agentId: number, at = DEFAULT_T0) {
     const row = this.rows.get(uuid)!;

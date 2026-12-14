@@ -93,8 +93,6 @@ let sweepRunning = false;
 
 // Order matters: ring timeouts put calls back in the queue and free agents, wrap-ups end, calls that waited
 // too long are missed, expired waiting tickets close, and only then are the calls that are left handed to free agents.
-// Recording comes last: consented calls the SFU is not recording yet are armed again, then expired audio is purged
-// (both no-ops while RECORDING_ENABLED=false).
 const sweepSteps = [
   { name: "ring timeouts", run: () => callUseCases.timeOutRingingCalls() },
   { name: "wrap-ups", run: () => staffUseCases.finishWrapUps() },
@@ -108,9 +106,16 @@ const sweepSteps = [
       }
     },
   },
+];
+
+// Recording housekeeping runs on its own timer and single-flight flag: a slow SFU or S3 (each call bounded by
+// SFU_TIMEOUT_MS / S3_TIMEOUT_MS) must never delay ring timeouts, missed calls or dispatch. Consented calls the SFU
+// is not recording yet are armed again, then expired audio is purged (R2).
+const recordingSweepSteps = [
   { name: "recording re-arm", run: () => recordingUseCases.rearmStuckRecordings() },
   { name: "recording retention", run: () => recordingUseCases.purgeExpiredRecordings({ limit: MAX_SWEEP_PURGES }) },
 ];
+let recordingSweepRunning = false;
 
 const sweepTimer = setInterval(() => {
   if (sweepRunning || shuttingDown) return;
@@ -120,6 +125,15 @@ const sweepTimer = setInterval(() => {
   });
 }, config.calls.sweepIntervalMs);
 sweepTimer.unref();
+
+const recordingSweepTimer = setInterval(() => {
+  if (recordingSweepRunning || shuttingDown) return;
+  recordingSweepRunning = true;
+  void runSweep(recordingSweepSteps).finally(() => {
+    recordingSweepRunning = false;
+  });
+}, config.calls.sweepIntervalMs);
+recordingSweepTimer.unref();
 
 // After a restart no browser is connected yet: give agents one grace period to reconnect, then take the
 // AVAILABLE/WRAP_UP ones that did not come back OFFLINE, so calls are not routed to dead browsers.
@@ -132,6 +146,7 @@ async function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(sweepTimer);
+  clearInterval(recordingSweepTimer);
   clearTimeout(absentAgentsTimer);
   logger.info(`${signal} received, shutting down`);
   dashboardUseCases.close();

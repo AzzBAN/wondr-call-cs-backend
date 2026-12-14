@@ -4,7 +4,7 @@ import { AppError, conflict } from "../../src/shared/app-error";
 /**
  * In-memory SFU control API: rooms and the consent each room records for. `calls` lists every request in order
  * ("open:<uuid>", "start:<uuid>:<consentId>", "stop:<uuid>", "close:<uuid>"). `failNext` makes the next call of
- * that operation throw SERVICE_UNAVAILABLE (an SFU 5xx or timeout); `onStart` runs inside startRecording, so a test
+ * that operation throw SERVICE_UNAVAILABLE (`down` makes every call throw) (an SFU 5xx or timeout); `onStart` runs inside startRecording, so a test
  * can change the world between the SFU arm and the commit.
  */
 export class FakeMediaServer implements MediaServerClient {
@@ -15,7 +15,11 @@ export class FakeMediaServer implements MediaServerClient {
   onStart: ((callUuid: string, consentId: number) => void | Promise<void>) | null = null;
   now = () => new Date("2026-12-02T08:00:00Z");
 
+  /** Every call fails (SFU down) until set back to false. */
+  down = false;
+
   private maybeFail(op: "open" | "start" | "stop") {
+    if (this.down) throw new AppError("SERVICE_UNAVAILABLE", "Media server is unavailable");
     if (this.failNext === op) {
       this.failNext = null;
       throw new AppError("SERVICE_UNAVAILABLE", "Media server is unavailable");

@@ -98,23 +98,37 @@ export interface RecordingUseCases {
   issuePlaybackUrl(input: { callUuid: string; staffId: number; clientIp: string | null; userAgent: string | null }): Promise<{ url: string; expiresAt: Date }>;
   /** Token already verified by the policy: logs STREAMED once per token, returns the decrypted bytes and the checksum check. 410 when purged. */
   streamRecording(input: { callUuid: string; staffId: number; tokenId: string; clientIp: string | null; userAgent: string | null }): Promise<{ bytes: Uint8Array; mimeType: string }>;
-  /** Sweep: ONGOING calls with GIVEN consent but no RECORDING_STARTED for > 10 s → armRecording again (bounded per tick). */
+  /**
+   * Sweep: ONGOING calls with GIVEN consent but no RECORDING_STARTED for > 10 s → armRecording again (bounded per
+   * tick; the tick stops at the first SFU failure, so a down SFU costs one timeout per tick). Returns the calls tried.
+   */
   rearmStuckRecordings(): Promise<number>;
-  /** Sweep (R2): deletes objects whose retain_until has passed, then marks them purged. At most `limit` per tick. */
+  /**
+   * Sweep (R2): deletes objects whose retain_until has passed, then marks them purged. At most `limit` per tick; the
+   * tick stops at the first storage failure. Runs whenever S3 is configured, even with RECORDING_ENABLED=false.
+   */
   purgeExpiredRecordings(input: { limit: number }): Promise<number>;
 }
 
 export type RecordingUseCaseDeps = {
-  callSessionRepository: Pick<CallSessionRepository, "findByUuid" | "save" | "findSummaryByUuid" | "listEvents" | "findRecordingFlag" | "listUnarmedRecordings">;
+  callSessionRepository: Pick<
+    CallSessionRepository,
+    "findByUuid" | "save" | "findSummaryByUuid" | "listEvents" | "findRecordingFlag" | "listUnarmedRecordings" | "findUuidById"
+  >;
   callRecordingRepository: CallRecordingRepository;
   recordingConsentRepository: Pick<RecordingConsentRepository, "findGivenConsent" | "findConsentProof">;
   mediaServer: Pick<MediaServerClient, "openRoom" | "startRecording" | "stopRecording">;
   storage: Pick<RecordingStorage, "put" | "get" | "delete">;
+  /**
+   * Deletes expired objects for the retention sweep. Present whenever S3 is configured, also while recording is
+   * disabled (retention must keep running for what was recorded before). null: no S3 configuration at all.
+   */
+  purgeStorage: Pick<RecordingStorage, "delete"> | null;
   tokens: Pick<TokenService, "issueRecordingToken">;
   transaction: Transaction;
   clock: () => Date;
   bus: AppEventBus;
-  /** RECORDING_ENABLED. false: arming and the sweeps do nothing (consent is still stored). */
+  /** RECORDING_ENABLED. false: no arming, no re-arm sweep, no playback (503); consent is still stored, retention still runs. */
   enabled: boolean;
   /** RECORDING_RETENTION_DAYS (1–3650): retain_until = stopped_at + this, fixed when stored. */
   retentionDays: number;
@@ -130,6 +144,12 @@ export const REARM_AFTER_MS = 10_000;
 export const REARM_BATCH = 20;
 /** Where the browser fetches the audio (`<audio src>` cannot send a header, so the token rides in the query). */
 export const playbackPath = (callUuid: string, token: string) => `/api/recordings/${encodeURIComponent(callUuid)}/audio?token=${encodeURIComponent(token)}`;
+
+/** What one arming attempt did: SFU_FAILED stops the re-arm sweep for this tick. */
+type ArmOutcome = "DONE" | "SKIPPED" | "SFU_FAILED" | "FAILED";
+
+/** The call row changed while the recording was being saved: transient, never a 409 to the SFU. */
+class CallChangedMeanwhile extends Error {}
 
 const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
@@ -163,6 +183,7 @@ export function makeRecordingUseCases({
   clock,
   bus,
   enabled,
+  purgeStorage,
   retentionDays,
   maxBytes,
   newTokenId = randomUUID,
@@ -173,14 +194,16 @@ export function makeRecordingUseCases({
    * One arming at a time per call in this process: the consent hook, a recreated room and the sweep can ask at
    * once, and RECORDING_STARTED must be written once.
    */
-  const arming = new Map<string, Promise<void>>();
+  const arming = new Map<string, Promise<ArmOutcome>>();
 
-  async function arm(callUuid: string): Promise<void> {
+  async function arm(callUuid: string): Promise<ArmOutcome> {
     // 1. Read: still ONGOING, and the caller said GIVEN (the SFU is told which consent it records for).
     const call = await callSessionRepository.findSummaryByUuid(callUuid);
-    if (!call || call.status !== "ONGOING") return;
+    if (!call || call.status !== "ONGOING") return "SKIPPED";
     const consent = await recordingConsentRepository.findGivenConsent(null, call.id);
-    if (!consent) return;
+    if (!consent) return "SKIPPED";
+    // A file is already stored for this call: arming again would only produce a second one (pk_call_recording).
+    if (await callRecordingRepository.findSummaryByCallUuid(callUuid)) return "SKIPPED";
 
     // 2. The SFU, outside any transaction. openRoom is idempotent; the room may not exist yet.
     try {
@@ -188,7 +211,7 @@ export function makeRecordingUseCases({
       await mediaServer.startRecording(callUuid, consent.id);
     } catch (err) {
       logger.warn(`Arming the recording of call ${callUuid} failed, the sweep retries (${describe(err)})`);
-      return;
+      return "SFU_FAILED";
     }
 
     // 3. Commit RECORDING_STARTED, but only while the call is still ONGOING and not already marked as recording.
@@ -205,7 +228,12 @@ export function makeRecordingUseCases({
     } catch (err) {
       logger.warn(`Recording RECORDING_STARTED for call ${callUuid} failed (${describe(err)})`);
       // Still ONGOING: the sweep finds it without RECORDING_STARTED and arms again (the SFU keeps recording meanwhile).
-      ongoing = (await callSessionRepository.findSummaryByUuid(callUuid).catch(() => null))?.status === "ONGOING";
+      // Unknown (the read fails too): keep recording. Disarming a live call would split it into two files.
+      const latest = await callSessionRepository.findSummaryByUuid(callUuid).then(
+        (summary) => ({ known: true as const, summary }),
+        () => ({ known: false as const, summary: null }),
+      );
+      ongoing = !latest.known || latest.summary?.status === "ONGOING";
     }
 
     // The call ended between the SFU arm and the commit: disarm, so no file exists without RECORDING_STARTED.
@@ -216,18 +244,29 @@ export function makeRecordingUseCases({
         logger.warn(`Disarming the recording of ended call ${callUuid} failed (${describe(err)})`);
       }
     }
+    return "DONE";
+  }
+
+  /** Never rejects. */
+  async function serialArm(callUuid: string): Promise<ArmOutcome> {
+    const previous = arming.get(callUuid) ?? Promise.resolve<ArmOutcome>("SKIPPED");
+    const run = previous
+      .then(() => arm(callUuid))
+      .catch((err: unknown): ArmOutcome => {
+        logger.warn(`Arming the recording of call ${callUuid} failed (${describe(err)})`);
+        return "FAILED";
+      });
+    arming.set(callUuid, run);
+    try {
+      return await run;
+    } finally {
+      if (arming.get(callUuid) === run) arming.delete(callUuid);
+    }
   }
 
   async function armRecording({ callUuid }: { callUuid: string }): Promise<void> {
     if (!enabled) return;
-    const previous = arming.get(callUuid) ?? Promise.resolve();
-    const run = previous.then(() => arm(callUuid)).catch((err: unknown) => logger.warn(`Arming the recording of call ${callUuid} failed (${describe(err)})`));
-    arming.set(callUuid, run);
-    try {
-      await run;
-    } finally {
-      if (arming.get(callUuid) === run) arming.delete(callUuid);
-    }
+    await serialArm(callUuid);
   }
 
   /** The recording row and its call id, after checking the call and that `consentId` is its GIVEN consent. */
@@ -284,8 +323,8 @@ export function makeRecordingUseCases({
       const { storagePath } = await storage.put({ callUuid, startedAt, plain: body });
 
       // 5. CALL_RECORDING + RECORDING_STOPPED in one transaction.
-      try {
-        const recording = await unitOfWork.run(async (tx, unit) => {
+      const commit = () =>
+        unitOfWork.run(async (tx, unit) => {
           const call = await callSessionRepository.findByUuid(tx, CallUuid.of(callUuid));
           if (!call) throw notFound("Call not found");
           const consent = await recordingConsentRepository.findGivenConsent(tx, call.id!);
@@ -305,9 +344,24 @@ export function makeRecordingUseCases({
           // Never a path or key here: CALL_EVENT.detail is shown to staff.
           call.recordRecordingStopped("STORED", `durationSec=${durationSec}${truncated ? ";truncated=1" : ""}`, clock());
           await callRecordingRepository.save(tx, created);
-          await saveCall(tx, unit, callSessionRepository, call);
+          try {
+            await saveCall(tx, unit, callSessionRepository, call);
+          } catch (err) {
+            // The call row changed under us (e.g. the agent ended it just now): transient, see below.
+            if (isConflictError(err)) throw new CallChangedMeanwhile();
+            throw err;
+          }
           return created;
         });
+      try {
+        let recording: CallRecording;
+        try {
+          recording = await commit();
+        } catch (err) {
+          // RECORDING_STOPPED is allowed in every status: reload the call and try once more.
+          if (!(err instanceof CallChangedMeanwhile)) throw err;
+          recording = await commit();
+        }
         return { recording: toStored(callUuid, recording), created: true };
       } catch (err) {
         // Another delivery of the same recording may have committed meanwhile, with the same deterministic path:
@@ -317,7 +371,7 @@ export function makeRecordingUseCases({
           () => ({ ok: false as const, recording: null }),
         );
         if (kept.recording && kept.recording.snapshot().storagePath === storagePath) {
-          if (isConflictError(err)) return duplicateOf(callUuid, kept.recording, checksum);
+          if (isConflictError(err) || err instanceof CallChangedMeanwhile) return duplicateOf(callUuid, kept.recording, checksum);
           throw err;
         }
         if (kept.ok) {
@@ -325,6 +379,8 @@ export function makeRecordingUseCases({
         } else {
           logger.warn(`Recording of call ${callUuid} not saved; its object was kept because the database could not be checked`);
         }
+        // Never a 409 for a transient conflict: the SFU treats 409 as final and would drop the audio. 503 = retry.
+        if (err instanceof CallChangedMeanwhile) throw new AppError("SERVICE_UNAVAILABLE", "The call changed while the recording was saved, retry");
         throw err;
       }
     },
@@ -375,6 +431,8 @@ export function makeRecordingUseCases({
     listRecordingAccess: ({ callUuid, page, pageSize }) => callRecordingRepository.listAccess(CallUuid.of(callUuid).value, { page, pageSize }),
 
     async issuePlaybackUrl({ callUuid, staffId, clientIp, userAgent }) {
+      // No storage to stream from: refuse before an ISSUED row says a token was handed out.
+      if (!enabled) throw new AppError("SERVICE_UNAVAILABLE", "Call recording is disabled");
       const recording = await loadSummary(callUuid);
       if (recording.purgedAt !== null) throw gone("This recording was deleted at the end of its retention period");
       // Audit first: no token leaves the backend without its ISSUED row.
@@ -385,6 +443,7 @@ export function makeRecordingUseCases({
     },
 
     async streamRecording({ callUuid, staffId, tokenId, clientIp, userAgent }) {
+      if (!enabled) throw new AppError("SERVICE_UNAVAILABLE", "Call recording is disabled");
       const summary = await loadSummary(callUuid);
       if (summary.purgedAt !== null) throw gone("This recording was deleted at the end of its retention period");
       const recording = await transaction(async (tx) => {
@@ -407,25 +466,35 @@ export function makeRecordingUseCases({
     async rearmStuckRecordings() {
       if (!enabled) return 0;
       const uuids = await callSessionRepository.listUnarmedRecordings({ consentBefore: new Date(clock().getTime() - REARM_AFTER_MS), limit: REARM_BATCH });
-      for (const callUuid of uuids) await armRecording({ callUuid });
-      if (uuids.length > 0) logger.info(`Re-armed the recording of ${uuids.length} call(s) without RECORDING_STARTED`);
-      return uuids.length;
+      let tried = 0;
+      for (const callUuid of uuids) {
+        tried++;
+        // The SFU is down (or timing out): one failure per tick is enough, the rest waits for the next tick.
+        if ((await serialArm(callUuid)) === "SFU_FAILED") break;
+      }
+      if (tried > 0) logger.info(`Re-armed the recording of ${tried} call(s) without RECORDING_STARTED`);
+      return tried;
     },
 
     async purgeExpiredRecordings({ limit }) {
-      // Storage is not configured while disabled; expired rows wait until it is enabled again.
-      if (!enabled) return 0;
       const now = clock();
       // (1) A short transaction picks the batch (SKIP LOCKED: two instances pick different rows).
       const expired = await transaction(async (tx) => (await callRecordingRepository.findExpired(tx, now, limit)).map((r) => r.snapshot()));
-      const purgedIds: number[] = [];
+      if (expired.length === 0) return 0;
+      if (!purgeStorage) {
+        logger.warn(`${expired.length} recording(s) passed their retention but cannot be purged: no S3 storage is configured`);
+        return 0;
+      }
+      const uuidOf = async (callId: number) => (await callSessionRepository.findUuidById(callId).catch(() => null)) ?? `id ${callId}`;
+      const purged: string[] = [];
       for (const { callId, storagePath } of expired) {
         // (2) Outside any transaction: delete the object first (idempotent), so a row never says "purged" while audio exists.
         try {
-          await storage.delete(storagePath);
+          await purgeStorage.delete(storagePath);
         } catch (err) {
-          logger.warn(`Purging the recording object of call id ${callId} failed, retried next tick (${describe(err)})`);
-          continue;
+          // Storage is down or slow: stop this tick (each call may wait for the storage deadline), retry next tick.
+          logger.warn(`Purging the recording object of call ${await uuidOf(callId)} failed, retried next tick (${describe(err)})`);
+          break;
         }
         // (3) Mark it. If this fails, the next tick deletes again (a no-op) and marks it.
         try {
@@ -436,13 +505,13 @@ export function makeRecordingUseCases({
             await callRecordingRepository.save(tx, recording);
             return true;
           });
-          if (marked) purgedIds.push(callId);
+          if (marked) purged.push(await uuidOf(callId));
         } catch (err) {
-          if (!isConflictError(err)) logger.warn(`Marking the recording of call id ${callId} purged failed, retried next tick (${describe(err)})`);
+          if (!isConflictError(err)) logger.warn(`Marking the recording of call ${await uuidOf(callId)} purged failed, retried next tick (${describe(err)})`);
         }
       }
-      if (purgedIds.length > 0) logger.info(`Purged ${purgedIds.length} expired recording(s) (call ids ${purgedIds.join(", ")})`);
-      return purgedIds.length;
+      if (purged.length > 0) logger.info(`Purged ${purged.length} expired recording(s): ${purged.join(", ")}`);
+      return purged.length;
     },
   };
   return Object.freeze(useCases);

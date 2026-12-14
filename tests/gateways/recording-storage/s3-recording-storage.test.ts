@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { makeRecordingCipher, parseRecordingKeys } from "../../../src/gateways/recording-storage/recording-cipher";
-import { makeS3Client, makeS3RecordingStorage } from "../../../src/gateways/recording-storage/s3-recording-storage";
+import { makeS3Client, makeS3RecordingDeleter, makeS3RecordingStorage } from "../../../src/gateways/recording-storage/s3-recording-storage";
 import { logger, setupLogger } from "../../../src/shared/logger";
 
 setupLogger("silent");
@@ -9,6 +9,8 @@ const BUCKET = "call-recordings";
 const objects = new Map<string, Uint8Array>();
 const seen: string[] = [];
 let failWith: number | null = null;
+/** The server never answers (a hung bucket). */
+let hang = false;
 let server: ReturnType<typeof Bun.serve>;
 
 beforeAll(() => {
@@ -18,6 +20,7 @@ beforeAll(() => {
     async fetch(req) {
       const url = new URL(req.url);
       seen.push(`${req.method} ${url.pathname}`);
+      if (hang) return new Promise<Response>(() => {});
       if (failWith !== null) return new Response("<Error><Code>InternalError</Code></Error>", { status: failWith });
       const prefix = `/${BUCKET}/`;
       if (url.pathname !== `/${BUCKET}` && !url.pathname.startsWith(prefix)) return new Response("<Error><Code>NoSuchBucket</Code></Error>", { status: 404 });
@@ -52,20 +55,19 @@ beforeEach(() => {
   objects.clear();
   seen.length = 0;
   failWith = null;
+  hang = false;
 });
 
 const keys = parseRecordingKeys(`k1:${Buffer.alloc(32, 7).toString("base64")}`, "k1");
-const storage = () =>
-  makeS3RecordingStorage({
-    s3: makeS3Client({
-      endpoint: `http://localhost:${server.port}`,
-      bucket: BUCKET,
-      region: "us-east-1",
-      accessKeyId: "test-access-key-123",
-      secretAccessKey: "test-secret-key-1234567890",
-    }),
-    cipher: makeRecordingCipher(keys),
+const s3 = () =>
+  makeS3Client({
+    endpoint: `http://localhost:${server.port}`,
+    bucket: BUCKET,
+    region: "us-east-1",
+    accessKeyId: "test-access-key-123",
+    secretAccessKey: "test-secret-key-1234567890",
   });
+const storage = (timeoutMs?: number) => makeS3RecordingStorage({ s3: s3(), cipher: makeRecordingCipher(keys), timeoutMs });
 
 const plain = new TextEncoder().encode("OggS opus audio");
 const startedAt = new Date("2026-12-07T08:15:00Z");
@@ -150,5 +152,33 @@ describe("S3 recording storage", () => {
     expect(Bun.inspect(del)).not.toContain("recordings/");
     expect(Bun.inspect(del)).not.toContain("CALL-SECRET");
     warn.mockRestore();
+  });
+});
+
+describe("storage deadline (S3_TIMEOUT_MS)", () => {
+  test("a bucket that never answers: every operation fails with UPSTREAM_ERROR after the deadline", async () => {
+    const s = storage(60);
+    hang = true;
+    const started = Date.now();
+    for (const op of [
+      () => s.put({ callUuid: "CALL-1", startedAt, plain }),
+      () => s.get({ callUuid: "CALL-1", storagePath: "recordings/2026/12/CALL-1-1.ogg.enc" }),
+      () => s.delete("recordings/2026/12/CALL-1-1.ogg.enc"),
+      () => s.ping(),
+    ]) {
+      await expect(op()).rejects.toMatchObject({ code: "UPSTREAM_ERROR", status: 502 });
+    }
+    // Four operations, each bounded by 60 ms (generous margin for a slow CI box).
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  test("the purge-only deleter deletes, ignores a missing object, and is bounded by the deadline too", async () => {
+    const { storagePath } = await storage().put({ callUuid: "CALL-2", startedAt, plain });
+    const deleter = makeS3RecordingDeleter({ s3: s3(), timeoutMs: 60 });
+    await deleter.delete(storagePath);
+    expect(objects.size).toBe(0);
+    await deleter.delete(storagePath);
+    hang = true;
+    await expect(deleter.delete(storagePath)).rejects.toMatchObject({ code: "UPSTREAM_ERROR" });
   });
 });

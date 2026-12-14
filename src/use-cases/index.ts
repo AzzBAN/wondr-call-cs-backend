@@ -2,7 +2,7 @@
 import { config } from "../config";
 import { coreBanking } from "../gateways/core-banking";
 import { mediaServer } from "../gateways/media-server";
-import { recordingStorage } from "../gateways/recording-storage";
+import { recordingPurgeStorage, recordingStorage } from "../gateways/recording-storage";
 import { wondrTokenVerifier } from "../gateways/wondr-auth";
 import {
   callRecordingRepository,
@@ -75,13 +75,14 @@ export const staffUseCases = makeStaffUseCases({
 /** Signs and verifies our own tokens (staff, guest, call, recording). Signaling uses it for call tokens. */
 export const tokenService = makeTokenService(config.tokens);
 
-/** Consent-gated call recording (Phase 2). With RECORDING_ENABLED=false arming and the sweeps do nothing. */
+/** Consent-gated call recording (Phase 2). With RECORDING_ENABLED=false nothing is armed; retention still runs when S3 is set. */
 export const recordingUseCases = makeRecordingUseCases({
   callSessionRepository,
   callRecordingRepository,
   recordingConsentRepository,
   mediaServer,
   storage: recordingStorage,
+  purgeStorage: recordingPurgeStorage,
   tokens: tokenService,
   transaction,
   clock,
