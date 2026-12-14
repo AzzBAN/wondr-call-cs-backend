@@ -179,7 +179,9 @@ up-coturn: ## [4] Start only Coturn STUN/TURN surrounding
 	$(COMPOSE) up -d coturn
 
 up-rustfs: ## [7] Start RustFS recording storage + create the bucket (rustfs-init)
-	$(COMPOSE) up -d rustfs
+	# rustfs-init needs rustfs healthy first: --wait blocks until its healthcheck passes
+	# (rustfs-init's depends_on: service_healthy enforces the same if run on its own).
+	$(COMPOSE) up -d --wait rustfs
 	$(COMPOSE) run --rm rustfs-init
 
 up-backend: ## [1] Start Main CS Backend (+ its dependencies)
