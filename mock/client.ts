@@ -136,6 +136,9 @@ type PeerConnectionEvent = {
   media: "UNKNOWN" | "CONNECTED" | "DISCONNECTED";
 };
 
+/** `recording_state`: on join while ONGOING and after RECORDING_STARTED / RECORDING_STOPPED (docs/realtime-api.md). */
+type RecordingStateEvent = { active: true; startedAt: string } | { active: false };
+
 // =============================================================================
 // Constants & Labels
 // =============================================================================
@@ -209,6 +212,8 @@ const state: {
   conflictCallUuid: string | null;
   consentPrompt: ConsentPromptEvent | null;
   consentDecision: "GIVEN" | "DECLINED" | null;
+  /** Last `recording_state` (drives the REC pill: the SFU is really recording, not just consent). */
+  recording: RecordingStateEvent;
   cardBlocks: CardBlockedEvent[];
   ticketsCreated: TicketCreatedEvent[];
   callbackTicket: CustomerTicketDetailResponse | null;
@@ -239,6 +244,7 @@ const state: {
   conflictCallUuid: null,
   consentPrompt: null,
   consentDecision: null,
+  recording: { active: false },
   cardBlocks: [],
   ticketsCreated: [],
   callbackTicket: null,
@@ -661,13 +667,31 @@ function renderConsentUi(): void {
   const card = byId("consentCard");
   const doneBanner = byId("consentDoneBanner");
 
-  if (state.consentDecision === "GIVEN") {
+  // The pill says "Direkam" only while `recording_state` is active; consent alone is not a recording.
+  const rec = state.recording;
+  if (rec.active) {
     recPill.className = "rec-pill recording";
     recText.textContent = "REC · Direkam";
+    recPill.title = `Direkam sejak ${fmtTime(rec.startedAt)}`;
+  } else {
+    recPill.title = "";
+  }
+
+  if (state.consentDecision === "GIVEN") {
+    if (!rec.active) {
+      recPill.className = "rec-pill";
+      recText.textContent = "Disetujui · Belum Direkam";
+    }
     card.classList.add("hidden");
     doneBanner.className = "alert-box alert-success small";
-    doneBanner.textContent = "✅ Persetujuan rekaman diterima (Tombol 1). Panggilan sedang direkam.";
+    doneBanner.textContent = rec.active
+      ? "✅ Persetujuan rekaman diterima (Tombol 1). Panggilan sedang direkam."
+      : "✅ Persetujuan rekaman diterima (Tombol 1). Indikator REC menyala saat perekaman dimulai.";
     doneBanner.classList.remove("hidden");
+  } else if (rec.active) {
+    // Rejoin before consent_recorded arrives: recording_state is the truth for the pill.
+    card.classList.add("hidden");
+    doneBanner.classList.add("hidden");
   } else if (state.consentDecision === "DECLINED") {
     recPill.className = "rec-pill";
     recText.textContent = "Tanpa Rekam";
@@ -1010,6 +1034,8 @@ async function applyCallState(next: CallerCallResponse): Promise<void> {
     const sessionForLinger = state.activeSession;
     stopCallTimer();
     voice.stopAll();
+    // The call socket is closed now, so the closing recording_state cannot arrive: recording ends with the call.
+    state.recording = { active: false };
     setSocketStatus("Idle");
     renderCallView();
 
@@ -1035,6 +1061,7 @@ async function attachCallSocketAndEnter(call: CallerCallResponse, session: Realt
   state.queuePosition = null;
   state.consentPrompt = null;
   state.consentDecision = null;
+  state.recording = { active: false };
   state.cardBlocks = [];
   state.ticketsCreated = [];
   state.callbackTicket = null;
@@ -1074,6 +1101,12 @@ async function attachCallSocketAndEnter(call: CallerCallResponse, session: Realt
       s.on("consent_recorded", (payload: { decision: "GIVEN" | "DECLINED" }) => {
         logEvent("Event: consent_recorded", payload);
         state.consentDecision = payload.decision;
+        renderConsentUi();
+      });
+
+      s.on("recording_state", (payload: RecordingStateEvent) => {
+        logEvent("Event: recording_state", payload);
+        state.recording = payload;
         renderConsentUi();
       });
 
@@ -1526,6 +1559,7 @@ function handleCallAgain(): void {
   state.queuePosition = null;
   state.consentPrompt = null;
   state.consentDecision = null;
+  state.recording = { active: false };
   state.cardBlocks = [];
   state.ticketsCreated = [];
   state.callbackTicket = null;

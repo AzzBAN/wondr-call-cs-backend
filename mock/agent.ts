@@ -5,6 +5,7 @@ import {
   apiFetch,
   byId,
   escapeHtml,
+  fmtDate,
   fmtDateTime,
   fmtDuration,
   fmtTime,
@@ -222,7 +223,44 @@ type CallbackDto = {
   ticketNumber: string | null;
 };
 
-type TabId = "softphone" | "tickets" | "wallboard" | "directory";
+/** `recording_state` signaling event: drives the REC badge (the SFU is really recording, not just consent). */
+type RecordingStateEvent = { active: true; startedAt: string } | { active: false };
+
+/** GET /api/recordings item (src/controllers/recording.dto.ts RecordingResponse). */
+type RecordingDto = {
+  callUuid: string;
+  agentId: number | null;
+  agentName: string | null;
+  callReason: CallReason;
+  verificationStatus: VerificationStatus;
+  consentTextVersion: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSec: number;
+  startedAt: string;
+  stoppedAt: string;
+  retainUntil: string;
+  purgedAt: string | null;
+};
+
+/** GET /api/calls/:uuid/recording */
+type RecordingDetailDto = {
+  recording: RecordingDto;
+  consent: { textVersion: string; textHash: string; decidedAt: string };
+  timeline: { type: string; actorType: string; offsetSec: number; detail: string | null }[];
+};
+
+/** GET /api/calls/:uuid/recording/access item */
+type RecordingAccessDto = {
+  action: "ISSUED" | "STREAMED";
+  staffId: number;
+  staffName: string;
+  clientIp: string | null;
+  userAgent: string | null;
+  createdAt: string;
+};
+
+type TabId = "softphone" | "tickets" | "wallboard" | "directory" | "recordings";
 
 // =============================================================================
 // Application State
@@ -240,6 +278,8 @@ const state = {
   activeCustomer: null as { cif: string; fullName: string; phone: string | null } | null,
   activeContext: {} as CallContextDto,
   activeConsent: null as ConsentDecision | null,
+  /** Last `recording_state` of the active call (REC badge). */
+  activeRecording: { active: false } as RecordingStateEvent,
   activeCards: [] as CardDto[],
   callElapsedTimer: null as ReturnType<typeof setInterval> | null,
 
@@ -250,6 +290,9 @@ const state = {
   sseConnected: false,
   latestSnapshot: null as DashboardSnapshotDto | null,
   alerts: [] as DashboardAlertDto[],
+
+  recordingsPage: 1,
+  selectedRecordingUuid: null as string | null,
 
   logCount: 0,
   logOpen: false,
@@ -494,28 +537,50 @@ const voice = new VoiceEngine({
   },
 });
 
-function updateRecBadge(decision: ConsentDecision | null): void {
+/** The caller's Button-1 decision (`consent_recorded`). Consent alone does not mean the SFU is recording. */
+function updateConsentBadge(decision: ConsentDecision | null): void {
   state.activeConsent = decision;
-  const hdrBadge = byId("hdrRecBadge");
-  const hdrText = byId("hdrRecText");
   const callBadge = byId("callConsentBadge");
 
   if (decision === "GIVEN") {
-    hdrBadge.classList.add("active");
-    hdrText.textContent = "REC ON";
-    callBadge.className = "badge badge-red badge-pulse";
-    callBadge.textContent = "● REC Consent: GIVEN";
+    callBadge.className = "badge badge-green";
+    callBadge.textContent = "Consent: GIVEN";
   } else if (decision === "DECLINED") {
-    hdrBadge.classList.remove("active");
-    hdrText.textContent = "REC DECLINED";
     callBadge.className = "badge badge-amber";
     callBadge.textContent = "Consent: DECLINED";
   } else {
-    hdrBadge.classList.remove("active");
-    hdrText.textContent = "REC OFF";
     callBadge.className = "badge";
     callBadge.textContent = "Consent: Pending";
   }
+  renderRecBadge();
+}
+
+/** The REC badge follows `recording_state` only: lit after RECORDING_STARTED, off after RECORDING_STOPPED. */
+function updateRecBadge(rec: RecordingStateEvent): void {
+  state.activeRecording = rec;
+  renderRecBadge();
+}
+
+function renderRecBadge(): void {
+  const hdrBadge = byId("hdrRecBadge");
+  const hdrText = byId("hdrRecText");
+  const rec = state.activeRecording;
+  hdrBadge.classList.toggle("active", rec.active);
+  if (rec.active) {
+    hdrText.textContent = `REC · since ${fmtTime(rec.startedAt)}`;
+    hdrBadge.title = `Recording since ${rec.startedAt} (recording_state)`;
+  } else {
+    // Not recording. With consent GIVEN the backend arms the SFU and sends active=true once it records
+    // (never when RECORDING_ENABLED=false), so the badge stays off until then.
+    hdrText.textContent = state.activeConsent === "DECLINED" ? "REC DECLINED" : "REC OFF";
+    hdrBadge.title = "Not recording (recording_state active=false)";
+  }
+}
+
+/** Clears both badges (new call, logout, call cleared). */
+function resetRecordingUi(): void {
+  state.activeRecording = { active: false };
+  updateConsentBadge(null);
 }
 
 // =============================================================================
@@ -691,12 +756,16 @@ function renderHeaderForStaff(staff: StaffDto): void {
   byId("ticketsReadOnlyBadge").classList.toggle("hidden", !isAdmin);
   byId("staffDirectorySection").classList.toggle("hidden", !isSupOrAdmin);
   byId("adminCreateStaffCard").classList.toggle("hidden", !isAdmin);
+  byId("recordingsRoleNotice").classList.toggle("hidden", isSupOrAdmin);
+  // Playback links are SUPERVISOR-only (an ADMIN gets 403 on recording-url): no player for ADMIN.
+  byId("recPlayerAdminNotice").classList.toggle("hidden", !isAdmin);
 
   // Role-based tab visibility (keep clean & clear)
   document.querySelectorAll<HTMLButtonElement>(".nav-tab").forEach((btn) => {
     const tab = btn.dataset.tab as TabId | undefined;
     if (tab === "softphone") btn.classList.toggle("hidden", !isAgent);
     if (tab === "wallboard") btn.classList.toggle("hidden", !isSupOrAdmin);
+    if (tab === "recordings") btn.classList.toggle("hidden", !isSupOrAdmin);
   });
 
   if (staff.agent) {
@@ -727,8 +796,11 @@ function handleLogout(reason?: string): void {
   state.selectedTicket = null;
   state.latestSnapshot = null;
   state.alerts = [];
+  state.recordingsPage = 1;
+  state.selectedRecordingUuid = null;
+  stopRecordingPlayer();
 
-  updateRecBadge(null);
+  resetRecordingUi();
   renderActiveCallPanel();
 
   byId("workspaceView").classList.add("hidden");
@@ -754,6 +826,7 @@ function switchTab(tab: TabId): void {
     void loadCallsDirectory();
     if (state.staff && state.staff.role !== "AGENT") void loadStaffDirectory();
   }
+  if (tab === "recordings" && state.staff && state.staff.role !== "AGENT") void loadRecordings();
 }
 
 // =============================================================================
@@ -890,6 +963,8 @@ async function recoverOngoingAgentCall(): Promise<void> {
       state.activeCustomer = null;
       state.activeContext = {};
       state.activeCards = [];
+      // The REC badge comes back with the recording_state the server sends when "Rejoin Voice" joins the call.
+      resetRecordingUi();
       renderActiveCallPanel();
       prefillTicketDrawerForCall(mine);
       await refreshActiveCallEvents();
@@ -982,7 +1057,7 @@ async function handleAnswerIncoming(): Promise<void> {
     state.activeCustomer = inc.customer;
     state.activeContext = inc.context ?? {};
     state.activeCards = [];
-    updateRecBadge(null);
+    resetRecordingUi();
 
     switchTab("softphone");
     renderActiveCallPanel();
@@ -1036,11 +1111,21 @@ async function attachVoiceToCall(session: RealtimeSession): Promise<void> {
 
       s.on("consent_recorded", (payload: { decision: ConsentDecision }) => {
         addLog("Event: consent_recorded", payload);
-        updateRecBadge(payload.decision);
+        updateConsentBadge(payload.decision);
         showToast(
-          payload.decision === "GIVEN" ? "● Recording Consent GIVEN (REC ON)" : "Caller DECLINED recording consent",
+          payload.decision === "GIVEN" ? "Caller GAVE recording consent (REC lights up when the SFU records)" : "Caller DECLINED recording consent",
           payload.decision === "GIVEN" ? "info" : "warn",
         );
+        void refreshActiveCallEvents();
+      });
+
+      // Sent on join while ONGOING and after RECORDING_STARTED / RECORDING_STOPPED (docs/realtime-api.md).
+      s.on("recording_state", (payload: RecordingStateEvent) => {
+        addLog("Event: recording_state", payload);
+        const wasActive = state.activeRecording.active;
+        updateRecBadge(payload);
+        if (payload.active && !wasActive) showToast("● Recording started (REC ON)");
+        if (!payload.active && wasActive) showToast("Recording stopped (REC OFF)");
         void refreshActiveCallEvents();
       });
 
@@ -1076,8 +1161,10 @@ function applyCallStateUpdate(call: CallDto): void {
 
   if (isFinalCallStatus(call.status)) {
     if (prevStatus && !isFinalCallStatus(prevStatus)) {
+      // stopAll() closes the call socket, so the closing recording_state {active:false} cannot arrive here:
+      // the SFU stops recording when the call ends, turn the badge off now.
       voice.stopAll();
-      updateRecBadge(state.activeConsent);
+      updateRecBadge({ active: false });
       showToast(`Call ${call.uuid} ${call.status} (WRAP_UP active — save notes or create a ticket)`, "info");
     }
   }
@@ -1507,9 +1594,9 @@ async function refreshActiveCallEvents(): Promise<void> {
         }
       }
       if (e.type === "RECORDING_CONSENT_GIVEN" && state.activeConsent !== "GIVEN") {
-        updateRecBadge("GIVEN");
+        updateConsentBadge("GIVEN");
       } else if (e.type === "RECORDING_CONSENT_DECLINED" && state.activeConsent !== "DECLINED") {
-        updateRecBadge("DECLINED");
+        updateConsentBadge("DECLINED");
       }
     }
     renderCallEventsInto(byId("callEventsList"), events);
@@ -2346,6 +2433,204 @@ async function handleDeactivateStaff(staffId: number): Promise<void> {
 }
 
 // =============================================================================
+// Tab 5: Call Recordings (SUPERVISOR + ADMIN list/detail/access log; SUPERVISOR-only player)
+// =============================================================================
+
+const RECORDINGS_PAGE_SIZE = 20;
+
+function isPlaybackAllowed(): boolean {
+  return state.staff?.role === "SUPERVISOR";
+}
+
+/** Stops the audio element and drops its token URL (a playback link is valid for one call, ~5 minutes). */
+function stopRecordingPlayer(): void {
+  const audio = byId<HTMLAudioElement>("recAudio");
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  byId("recPlayerWrap").classList.add("hidden");
+  byId("recPlayerInfo").textContent = "";
+}
+
+async function loadRecordings(): Promise<void> {
+  if (!state.staff || state.staff.role === "AGENT") return;
+  const params = new URLSearchParams();
+  params.set("page", String(state.recordingsPage));
+  params.set("pageSize", String(RECORDINGS_PAGE_SIZE));
+  const from = byId<HTMLInputElement>("fltRecFrom").value;
+  const to = byId<HTMLInputElement>("fltRecTo").value;
+  const agentId = byId<HTMLInputElement>("fltRecAgent").value.trim();
+  // Date inputs are local days; send instants: [from 00:00, to 24:00) local time.
+  if (from) params.set("from", new Date(`${from}T00:00:00`).toISOString());
+  if (to) params.set("to", new Date(new Date(`${to}T00:00:00`).getTime() + 86_400_000).toISOString());
+  if (agentId) params.set("agentId", agentId);
+  if (byId<HTMLInputElement>("fltRecPurged").checked) params.set("includePurged", "true");
+
+  const tbody = byId("recTbody");
+  try {
+    const res = await staffApi<PageDto<RecordingDto>>(`/api/recordings?${params.toString()}`);
+    const pages = Math.max(1, Math.ceil(res.total / res.pageSize));
+    byId("recCount").textContent = `${res.total} recording${res.total === 1 ? "" : "s"}`;
+    byId("recPageInfo").textContent = `Page ${res.page} / ${pages}`;
+    byId<HTMLButtonElement>("recPrevBtn").disabled = res.page <= 1;
+    byId<HTMLButtonElement>("recNextBtn").disabled = res.page >= pages;
+    if (res.items.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted">No recordings match. Recordings appear after a call with consent GIVEN ends.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = res.items
+      .map((r) => {
+        const retention = r.purgedAt
+          ? `<span class="badge badge-red" title="Deleted from storage ${escapeHtml(r.purgedAt)}">Purged</span>`
+          : `<span class="small mono" title="Deleted after this instant (RECORDING_RETENTION_DAYS)">${escapeHtml(fmtDate(r.retainUntil))}</span>`;
+        const selected = r.callUuid === state.selectedRecordingUuid ? ' class="row-selected"' : "";
+        return `<tr${selected} style="cursor:pointer;" data-inspect-recording="${escapeHtml(r.callUuid)}">
+          <td class="mono" style="font-weight:600;">${escapeHtml(r.callUuid)}</td>
+          <td>${r.agentId !== null ? `${escapeHtml(r.agentName ?? "")} <span class="muted mono">#${r.agentId}</span>` : "—"}</td>
+          <td>${escapeHtml(r.callReason)} <span class="badge">${escapeHtml(r.verificationStatus)}</span></td>
+          <td class="mono small">${fmtDuration(r.durationSec)} · ${formatBytes(r.sizeBytes)}</td>
+          <td class="mono small">${escapeHtml(fmtDateTime(r.startedAt))}</td>
+          <td class="mono small">${escapeHtml(r.consentTextVersion)}</td>
+          <td>${retention}</td>
+        </tr>`;
+      })
+      .join("");
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="7" style="color:var(--red);">${escapeHtml(errorMessage(err))}</td></tr>`;
+  }
+}
+
+function timelineBadgeClass(type: string): string {
+  if (type.startsWith("RECORDING_")) return "badge badge-red";
+  if (type.includes("FAILED") || type === "FRAUD_REPORTED" || type === "CARD_BLOCKED") return "badge badge-amber";
+  if (type === "VERIFIED" || type === "ANSWERED") return "badge badge-green";
+  return "badge badge-teal";
+}
+
+/** Signed offset from the recording start, e.g. -00:12 for events before it. */
+function fmtOffset(sec: number): string {
+  return sec < 0 ? `-${fmtDuration(-sec)}` : fmtDuration(sec);
+}
+
+async function inspectRecording(callUuid: string): Promise<void> {
+  state.selectedRecordingUuid = callUuid;
+  stopRecordingPlayer();
+  document.querySelectorAll<HTMLTableRowElement>("#recTbody tr[data-inspect-recording]").forEach((tr) => {
+    tr.classList.toggle("row-selected", tr.dataset.inspectRecording === callUuid);
+  });
+  byId("recInspUuid").textContent = callUuid;
+  const metaEl = byId("recInspMeta");
+  const timelineEl = byId("recInspTimeline");
+  const accessEl = byId("recAccessTbody");
+  const playBtn = byId<HTMLButtonElement>("recPlayBtn");
+  metaEl.textContent = "Loading...";
+  timelineEl.innerHTML = "";
+  accessEl.innerHTML = `<tr><td colspan="4" class="muted">Loading...</td></tr>`;
+  byId("recDetailBody").classList.remove("hidden");
+  playBtn.classList.toggle("hidden", !isPlaybackAllowed());
+  playBtn.disabled = true;
+
+  const uuidPath = encodeURIComponent(callUuid);
+  try {
+    const detail = await staffApi<RecordingDetailDto>(`/api/calls/${uuidPath}/recording`);
+    if (state.selectedRecordingUuid !== callUuid) return;
+    const r = detail.recording;
+    metaEl.innerHTML = `
+      <div class="row" style="margin-bottom:8px;">
+        <span class="badge">${escapeHtml(r.callReason)}</span>
+        <span class="badge">${escapeHtml(r.verificationStatus)}</span>
+        <span class="badge badge-teal">${escapeHtml(r.mimeType)}</span>
+        ${r.purgedAt ? `<span class="badge badge-red">Purged ${escapeHtml(fmtDateTime(r.purgedAt))}</span>` : ""}
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><span class="k">Agent</span><span class="v">${r.agentId !== null ? `${escapeHtml(r.agentName ?? "")} #${r.agentId}` : "—"}</span></div>
+        <div class="kv"><span class="k">Duration / size</span><span class="v mono">${fmtDuration(r.durationSec)} · ${formatBytes(r.sizeBytes)}</span></div>
+        <div class="kv"><span class="k">Recorded</span><span class="v mono">${escapeHtml(fmtTime(r.startedAt))} → ${escapeHtml(fmtTime(r.stoppedAt))}</span></div>
+        <div class="kv"><span class="k">Retain until</span><span class="v mono" title="${escapeHtml(r.retainUntil)}">${escapeHtml(fmtDate(r.retainUntil))}</span></div>
+        <div class="kv"><span class="k">Consent</span><span class="v mono">${escapeHtml(detail.consent.textVersion)} · ${escapeHtml(fmtTime(detail.consent.decidedAt))}</span></div>
+        <div class="kv"><span class="k">Consent text hash</span><span class="v mono small" title="${escapeHtml(detail.consent.textHash)}">${escapeHtml(detail.consent.textHash.slice(0, 16))}…</span></div>
+      </div>`;
+    timelineEl.innerHTML = detail.timeline.length
+      ? detail.timeline
+          .map((e) => {
+            // Events inside the recording are seek points for the player (SUPERVISOR).
+            const seekable = e.offsetSec >= 0 && e.offsetSec <= r.durationSec;
+            return `<div class="timeline-item"${seekable ? ` data-seek="${e.offsetSec}" style="cursor:pointer;" title="Play from here"` : ""}>
+              <div class="row" style="justify-content:space-between;">
+                <div class="row" style="gap:6px;">
+                  <span class="${timelineBadgeClass(e.type)}">${escapeHtml(e.type)}</span>
+                  <span class="small muted">${escapeHtml(e.actorType)}</span>
+                </div>
+                <span class="small mono ${seekable ? "" : "muted"}">${fmtOffset(e.offsetSec)}</span>
+              </div>
+              ${e.detail ? `<div class="small mono" style="color:var(--ink-2);word-break:break-word;">${escapeHtml(e.detail)}</div>` : ""}
+            </div>`;
+          })
+          .join("")
+      : `<div class="small muted">No events.</div>`;
+    playBtn.disabled = r.purgedAt !== null;
+    playBtn.title = r.purgedAt ? "Purged at the end of its retention period (410)" : "GET /api/calls/:uuid/recording-url";
+  } catch (err) {
+    metaEl.textContent = errorMessage(err);
+  }
+  await loadRecordingAccess(callUuid);
+}
+
+async function loadRecordingAccess(callUuid: string): Promise<void> {
+  const tbody = byId("recAccessTbody");
+  try {
+    const page = await staffApi<PageDto<RecordingAccessDto>>(`/api/calls/${encodeURIComponent(callUuid)}/recording/access?pageSize=50`);
+    if (state.selectedRecordingUuid !== callUuid) return;
+    tbody.innerHTML = page.items.length
+      ? page.items
+          .map(
+            (a) => `<tr>
+              <td><span class="badge ${a.action === "STREAMED" ? "badge-blue" : ""}">${escapeHtml(a.action)}</span></td>
+              <td>${escapeHtml(a.staffName)} <span class="muted mono">#${a.staffId}</span></td>
+              <td class="mono small" title="${escapeHtml(a.userAgent ?? "")}">${escapeHtml(a.clientIp ?? "—")}</td>
+              <td class="mono small">${escapeHtml(fmtDateTime(a.createdAt))}</td>
+            </tr>`,
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted">Nobody has opened this recording yet.</td></tr>`;
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--red);">${escapeHtml(errorMessage(err))}</td></tr>`;
+  }
+}
+
+/** SUPERVISOR: audited playback link (RECORDING_ACCESS ISSUED), then the <audio> element streams it (STREAMED, Range). */
+async function handlePlayRecording(seekSec?: number): Promise<void> {
+  const callUuid = state.selectedRecordingUuid;
+  if (!callUuid || !isPlaybackAllowed()) return;
+  const audio = byId<HTMLAudioElement>("recAudio");
+  const info = byId("recPlayerInfo");
+  try {
+    const link = await staffApi<{ url: string; expiresAt: string }>(`/api/calls/${encodeURIComponent(callUuid)}/recording-url`);
+    if (state.selectedRecordingUuid !== callUuid) return;
+    // `url` is relative to the backend (the token rides in ?token=, an <audio> element cannot send a header).
+    audio.src = `${backendUrl()}${link.url}`;
+    byId("recPlayerWrap").classList.remove("hidden");
+    info.textContent = `Link valid until ${fmtTime(link.expiresAt)}. Every link and stream is written to the access log.`;
+    addLog("Recording playback link issued", { callUuid, expiresAt: link.expiresAt });
+    if (seekSec !== undefined) {
+      const startAt: number = seekSec;
+      audio.addEventListener(
+        "loadedmetadata",
+        () => {
+          audio.currentTime = startAt;
+        },
+        { once: true },
+      );
+    }
+    await audio.play().catch(() => undefined); // autoplay may be blocked: the controls are there
+    void loadRecordingAccess(callUuid);
+  } catch (err) {
+    showToast(`Playback failed: ${errorMessage(err)}`, "danger");
+    addLog("Recording playback failed", { callUuid, error: errorMessage(err) });
+  }
+}
+
+// =============================================================================
 // Event Wiring
 // =============================================================================
 
@@ -2409,7 +2694,7 @@ function wireEvents(): void {
     state.activeCustomer = null;
     state.activeContext = {};
     state.activeCards = [];
-    updateRecBadge(null);
+    resetRecordingUi();
     byId<HTMLTextAreaElement>("agentNotesInput").value = "";
     byId("cardBlockBanner").classList.add("hidden");
     renderActiveCallPanel();
@@ -2535,6 +2820,53 @@ function wireEvents(): void {
       const id = Number(deactBtn.dataset.deactivateStaff);
       if (Number.isInteger(id) && id > 0) void handleDeactivateStaff(id);
     }
+  });
+
+  // Tab 5: Call Recordings
+  const reloadRecordingsFromFirstPage = () => {
+    state.recordingsPage = 1;
+    void loadRecordings();
+  };
+  byId("refreshRecordingsBtn").addEventListener("click", reloadRecordingsFromFirstPage);
+  byId("fltRecPurged").addEventListener("change", reloadRecordingsFromFirstPage);
+  byId("recPrevBtn").addEventListener("click", () => {
+    state.recordingsPage = Math.max(1, state.recordingsPage - 1);
+    void loadRecordings();
+  });
+  byId("recNextBtn").addEventListener("click", () => {
+    state.recordingsPage += 1;
+    void loadRecordings();
+  });
+  byId("recTbody").addEventListener("click", (ev) => {
+    const row = (ev.target as HTMLElement).closest<HTMLTableRowElement>("[data-inspect-recording]");
+    const uuid = row?.dataset.inspectRecording;
+    if (uuid) void inspectRecording(uuid);
+  });
+  byId("recPlayBtn").addEventListener("click", () => void handlePlayRecording());
+  byId("recRefreshAccessBtn").addEventListener("click", () => {
+    if (state.selectedRecordingUuid) void loadRecordingAccess(state.selectedRecordingUuid);
+  });
+  byId("recInspTimeline").addEventListener("click", (ev) => {
+    const item = (ev.target as HTMLElement).closest<HTMLElement>("[data-seek]");
+    if (!item || !isPlaybackAllowed() || byId<HTMLButtonElement>("recPlayBtn").disabled) return;
+    const sec = Number(item.dataset.seek);
+    const audio = byId<HTMLAudioElement>("recAudio");
+    if (audio.getAttribute("src")) {
+      audio.currentTime = sec;
+      void audio.play().catch(() => undefined);
+    } else {
+      void handlePlayRecording(sec);
+    }
+  });
+  const recAudio = byId<HTMLAudioElement>("recAudio");
+  recAudio.addEventListener("playing", () => {
+    if (state.selectedRecordingUuid) void loadRecordingAccess(state.selectedRecordingUuid);
+  });
+  recAudio.addEventListener("error", () => {
+    if (!recAudio.getAttribute("src")) return;
+    // 401: the ~5 min link expired; 410: purged meanwhile. A new link is one click away.
+    byId("recPlayerInfo").textContent = "The audio could not be loaded (link expired or recording purged). Click Play to get a new link.";
+    recAudio.removeAttribute("src");
   });
 
   // Admin Create Staff: toggle employeeCode field for AGENT only

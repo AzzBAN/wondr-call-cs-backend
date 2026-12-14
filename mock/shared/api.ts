@@ -57,6 +57,13 @@ export function fmtDateTime(iso: string | null | undefined): string {
   return d.toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
+export function fmtDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString([], { year: "numeric", month: "short", day: "2-digit" });
+}
+
 export function fmtDuration(sec: number | null | undefined): string {
   if (sec == null || sec < 0) return "00:00";
   const s = Math.floor(sec);

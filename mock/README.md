@@ -2,8 +2,8 @@
 
 Two complete interactive views wired directly to the real Phase 1 + Phase 1.5 backend (`:3000`), `core-sim` (`:4000`), `mediasoup` SFU (`:4100`), and `coturn` (`:3478`):
 
-1. **Full Agents Workspace** (`http://localhost:5173/agent`) — Staff login (Agent, Supervisor, Admin), 5-state availability (`WRAP_UP` + Ready Now), Socket.IO incoming call screen-pop, real 2-way WebRTC voice + VU meters, zero-knowledge guest verification, debit card blocking, fraud reporting, call audit timeline, Mini-Ticket creation & triage board, live Supervisor SSE wallboard + real-time alerts, callbacks queue, and Admin staff management.
-2. **Full Client View** (`http://localhost:5173/client`) — wondr Mobile frame with Guest & Authenticated Wondr RS256 modes, contextual transaction deep-linking, priority waiting room + callback ticket, real 2-way WebRTC voice (Direct or forced `coturn` relay), Button-1 recording consent, live action cards (`card_blocked`, `ticket_created`), 3-step Mini-Ticket progress tracker + reply, Guest ticket lookup, and Call History.
+1. **Full Agents Workspace** (`http://localhost:5173/agent`) — Staff login (Agent, Supervisor, Admin), 5-state availability (`WRAP_UP` + Ready Now), Socket.IO incoming call screen-pop, real 2-way WebRTC voice + VU meters, zero-knowledge guest verification, debit card blocking, fraud reporting, call audit timeline, Mini-Ticket creation & triage board, live Supervisor SSE wallboard + real-time alerts, callbacks queue, Admin staff management, a REC badge driven by the `recording_state` signaling event, and a **Recordings** tab (Supervisor + Admin: list, metadata, event timeline with offsets, access log; Supervisor only: audited `<audio>` player via `recording-url`, click a timeline event to seek. Admin gets no player, since the backend answers `403`).
+2. **Full Client View** (`http://localhost:5173/client`) — wondr Mobile frame with Guest & Authenticated Wondr RS256 modes, contextual transaction deep-linking, priority waiting room + callback ticket, real 2-way WebRTC voice (Direct or forced `coturn` relay), Button-1 recording consent with a REC pill that lights only while `recording_state` is active, live action cards (`card_blocked`, `ticket_created`), 3-step Mini-Ticket progress tracker + reply, Guest ticket lookup, and Call History.
 
 ## UI kit
 
@@ -17,6 +17,7 @@ Styled with [Astabyte UI](https://ui.astabyte.com) (plain HTML + CSS build, v0.1
    bun run dev:all
    ```
    *(Ensure `http://localhost:5173` is listed in `CORS_ORIGINS` in `.env`.)*
+   For call recording also run `bun run storage:up` and set `RECORDING_ENABLED=true` with the S3/key variables ([`docs/rustfs-setup.md`](../docs/rustfs-setup.md)); without it calls still work, the REC badge just never lights up.
 2. Start the mockup server:
    ```bash
    bun run dev:mock

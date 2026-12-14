@@ -293,6 +293,7 @@ input[type="checkbox"]:not(.asta-checkbox-input):not(.asta-switch-input) { accen
 .asta-table { font-size: 13px; }
 .asta-table > tbody > tr { transition: background-color 150ms; }
 .asta-table > tbody > tr:hover { background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.asta-table > tbody > tr.row-selected { background: color-mix(in srgb, var(--brand) 10%, transparent); }
 .asta-table > tbody > tr > td {
   padding: 10px 14px; text-align: left; vertical-align: middle; white-space: nowrap; color: var(--ink-2);
   border-top: 1px solid var(--line);

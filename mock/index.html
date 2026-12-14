@@ -29,7 +29,7 @@
     <section class="portal-hero">
       <span class="badge badge-teal">Phase 1 &amp; 1.5 · live backend, SFU and coturn</span>
       <h1>In-app calls to BNI customer service, <em>end to end</em>.</h1>
-      <p>Open both views side by side to try two-way WebRTC voice (direct or forced through <code>coturn</code>), Button-1 recording consent, Core Banking verification and card blocking, mini-tickets, and the live supervisor wallboard.</p>
+      <p>Open both views side by side to try two-way WebRTC voice (direct or forced through <code>coturn</code>), Button-1 recording consent with a live REC indicator, Core Banking verification and card blocking, mini-tickets, the live supervisor wallboard, and audited playback of encrypted call recordings.</p>
     </section>
 
     <section class="portal-grid">
@@ -44,6 +44,7 @@
           <li>Socket.IO screen-pop for incoming calls, two-way WebRTC voice with level meters</li>
           <li>Guest verification, debit card blocking, fraud reports and the call audit timeline</li>
           <li>Mini-ticket triage, live SSE wallboard with alerts, staff management</li>
+          <li>REC badge from <code>recording_state</code>; Recordings view with timeline and access log (audited player for Supervisor)</li>
         </ul>
         <div class="pc-foot"><span class="mono">/agent</span><span class="btn btn-sm">Open workspace ↗</span></div>
       </a>
@@ -57,7 +58,7 @@
         <ul>
           <li>Call as a guest before login, or signed in with a wondr RS256 token and transaction context</li>
           <li>Priority waiting room with live queue position, cancel, and callback request</li>
-          <li>In-call WebRTC voice, Button-1 recording consent and live action cards</li>
+          <li>In-call WebRTC voice, Button-1 recording consent with a live REC pill, and live action cards</li>
           <li>Three-step ticket tracker with reply, guest ticket lookup, call history</li>
         </ul>
         <div class="pc-foot"><span class="mono">/client</span><span class="btn btn-orange btn-sm">Open client ↗</span></div>
@@ -74,6 +75,7 @@
         <span class="badge">:4000 core-sim</span>
         <span class="badge">:4100 SFU</span>
         <span class="badge">:3478 coturn</span>
+        <span class="badge" title="bun run storage:up (only for call recording)">:9000 RustFS</span>
       </span>
     </section>
   </main>
