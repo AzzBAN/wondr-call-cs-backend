@@ -159,6 +159,8 @@ services:
       # Call recording: segments + merged files on the volume until the backend has them
       SFU_RECORDING_ENABLED: ${SFU_RECORDING_ENABLED:-true}
       SFU_RECORDING_DIR: /var/lib/wondr-sfu/recordings
+      # Merged file layout: stereo (customer left, agent right) | mono | blend (70/30 in both ears)
+      SFU_RECORDING_CHANNELS: ${SFU_RECORDING_CHANNELS:-stereo}
       # Internal address on purpose: /internal/** is never published through the public proxy.
       SFU_BACKEND_URL: http://backend:3000
       SFU_WEBHOOK_KEY: ${SFU_WEBHOOK_KEY:-}

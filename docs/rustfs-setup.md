@@ -32,8 +32,8 @@ recordings, encrypted**. Nothing else (no DB backups, no other uploads).
               ├──▶ SFU (mediasoup) ── records the 2 legs           CALL_RECORDING, CALL_EVENT,
  Agent web  ──┘    after the backend arms it for a GIVEN consent   RECORDING_ACCESS
                          │                                              ▲
-                         │ call ends: ffmpeg merges a stereo Ogg Opus   │ 3. row + RECORDING_STOPPED
-                         │ (caller left, agent right) in               │    (same transaction)
+                         │ call ends: ffmpeg merges one Ogg Opus file   │ 3. row + RECORDING_STOPPED
+                         │ (SFU_RECORDING_CHANNELS, default stereo) in │    (same transaction)
                          │ SFU_RECORDING_DIR (plaintext, SFU only)      │
                          ▼                                              │
         POST /internal/sfu/recordings/:uuid  (internal network only, X-Api-Key = SFU_WEBHOOK_KEY,
@@ -89,6 +89,7 @@ a valid key list, an active key id that is in the list, and a webhook key of at 
 | `SFU_RECORDING_DIR` | `./.recordings` (compose: `/var/lib/wondr-sfu/recordings` on volume `sfu-recordings`) | Plaintext segments and merged files until delivered. Private, persistent disk |
 | `SFU_FFMPEG_PATH` | `ffmpeg` | Used to merge the legs |
 | `SFU_RECORDING_MAX_SEC` | `7200` | Length cap per call; the file is then marked `truncated` |
+| `SFU_RECORDING_CHANNELS` | `stereo` | Layout of the merged file: `stereo` (customer left, agent right; best for QA), `mono` (both voices mixed into one channel) or `blend` (stereo, each voice 70% on its own side and 30% on the other, so both are heard in either ear). `mono`/`blend` add a limiter so over-talk does not clip. Read at SFU startup and applied to every merge after it, including recordings still waiting in the outbox; files already stored are not converted. Any other value stops the SFU at startup |
 | `SFU_RECORDING_ORPHAN_MS` | `120000` | After an SFU restart, how long a half-recorded call waits to be re-armed before it is merged anyway |
 | `SFU_BACKEND_URL` | `http://localhost:3000` (compose: `http://backend:3000`) | Where the SFU delivers recordings. Use the **internal** address, never the public URL |
 | `SFU_WEBHOOK_KEY` | (none) | Same value as the backend's |

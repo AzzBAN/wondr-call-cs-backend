@@ -7,6 +7,7 @@
 // Needs: an Oracle migrated through V6 that may keep test rows (default the throwaway localhost:1522/FREEPDB1;
 // override with E2E_DB_CONNECT_STRING), RustFS with the bucket (`bun run storage:up`), the recording keys in .env,
 // ffmpeg/ffprobe, and Chrome for Testing (see tests/sfu/chrome.ts). It resets the dev staff passwords on that DB.
+// SFU_RECORDING_CHANNELS (stereo default | mono | blend) picks the merge layout; the audio checks follow it.
 //
 // Phases:
 //   A. RECORDING_RETENTION_DAYS=365: GIVEN call → recording → playback → RBAC; DECLINED call → nothing recorded.
@@ -18,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import oracledb from "oracledb";
 import { io, type Socket } from "socket.io-client";
+import { RECORDING_CHANNELS } from "../sfu/recording/merge";
 import { findChrome, launchChrome, type Chrome, type ChromePage } from "../tests/sfu/chrome";
 import { connect, describeTarget, type DbTarget } from "./lib/db";
 import { checkE2eDbTarget } from "./lib/e2e-db-guard";
@@ -32,6 +34,8 @@ const SFU_RTC_PORT = Number(env.E2E_SFU_RTC_PORT ?? 44510);
 const BACKEND = `http://127.0.0.1:${BACKEND_PORT}`;
 const SFU = `http://127.0.0.1:${SFU_PORT}`;
 const TALK_MS = 4000;
+/** The SFU merge layout under test (stereo | mono | blend); checked in main() before anything starts. */
+const CHANNELS = env.SFU_RECORDING_CHANNELS || "stereo";
 const DAY_MS = 86_400_000;
 
 const ffmpeg = Bun.which("ffmpeg") ?? Bun.which("ffmpeg", { PATH: "/opt/homebrew/bin:/usr/local/bin" });
@@ -97,6 +101,7 @@ function serviceEnv(retentionDays: number, pageOrigin: string): Record<string, s
     SFU_RECORDING_ENABLED: "true",
     SFU_RECORDING_DIR: recordingDir,
     SFU_FFMPEG_PATH: ffmpeg ?? "ffmpeg",
+    SFU_RECORDING_CHANNELS: CHANNELS,
     SFU_BACKEND_URL: BACKEND,
     RECORDING_ENABLED: "true",
     RECORDING_RETENTION_DAYS: String(retentionDays),
@@ -393,10 +398,20 @@ async function phaseA(password: string, supervisor: string, admin: string, agent
   const plain = new Uint8Array(await full.arrayBuffer());
   check("full audio → 200 and matches the stored checksum", full.status === 200 && sha256(plain) === row.CHECKSUM, `status ${full.status}`);
   const info = await probe(plain);
-  check("decrypted file is stereo Ogg Opus", info?.format === "ogg" && info.codec === "opus" && info.channels === 2, JSON.stringify(info));
+  const expectedChannels = CHANNELS === "mono" ? 1 : 2;
+  check(
+    `decrypted file is ${CHANNELS} Ogg Opus (${expectedChannels} channel${expectedChannels === 1 ? "" : "s"})`,
+    info?.format === "ogg" && info.codec === "opus" && info.channels === expectedChannels,
+    JSON.stringify(info),
+  );
   check("decrypted duration ≈ recording window", info !== null && Math.abs(info.duration - window) < 0.5, `${info?.duration.toFixed(2)} s vs ${window.toFixed(2)} s`);
-  const peaks = { caller: await channelPeakDb(plain, 0), agent: await channelPeakDb(plain, 1) };
-  check("both channels non-silent (caller left, agent right)", peaks.caller > -40 && peaks.agent > -40, JSON.stringify(peaks));
+  if (CHANNELS === "mono") {
+    const peak = await channelPeakDb(plain, 0);
+    check("mono channel non-silent", peak > -40, `${peak} dB`);
+  } else {
+    const peaks = { caller: await channelPeakDb(plain, 0), agent: await channelPeakDb(plain, 1) };
+    check("both channels non-silent (caller left, agent right)", peaks.caller > -40 && peaks.agent > -40, JSON.stringify(peaks));
+  }
 
   const access = await sql<{ ACTION: string; STAFF_ID: number }>("SELECT action, staff_id FROM recording_access WHERE call_id = :callId ORDER BY created_at, id", { callId: call.callId });
   check(
@@ -478,6 +493,9 @@ async function phaseB(password: string, supervisor: string, agent: AgentSession,
 
 async function main(): Promise<void> {
   if (!ffmpeg || !ffprobe) throw new Error("ffmpeg/ffprobe not found");
+  if (!(RECORDING_CHANNELS as readonly string[]).includes(CHANNELS)) {
+    throw new Error(`SFU_RECORDING_CHANNELS must be one of ${RECORDING_CHANNELS.join(", ")} (got "${CHANNELS}")`);
+  }
   if (!chromePath) throw new Error("Chrome for Testing not found (set CHROME_BIN)");
   if (env.NODE_ENV === "production") throw new Error("refusing to run with NODE_ENV=production");
   const guard = checkE2eDbTarget({ target: DB_CONNECT, appConnectString: env.DB_CONNECT_STRING, allowAppDb: env.E2E_ALLOW_APP_DB === "1" });
@@ -486,7 +504,7 @@ async function main(): Promise<void> {
   }
   if (!env.DB_USER || !env.DB_PASSWORD) throw new Error("missing DB_USER/DB_PASSWORD in .env");
   dbTarget = { user: env.DB_USER, password: env.DB_PASSWORD, connectString: DB_CONNECT };
-  console.log(`target: ${describeTarget(dbTarget)}, storage ${env.S3_ENDPOINT}/${env.S3_BUCKET}`);
+  console.log(`target: ${describeTarget(dbTarget)}, storage ${env.S3_ENDPOINT}/${env.S3_BUCKET}, recording layout ${CHANNELS}`);
   logDir = await mkdtemp(join(tmpdir(), "e2e-recording-"));
   recordingDir = join(logDir, "sfu-recordings");
   console.log(`service logs: ${logDir}`);
