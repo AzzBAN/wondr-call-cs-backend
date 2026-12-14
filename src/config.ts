@@ -17,7 +17,7 @@ const list = (fallback: string) =>
         .filter(Boolean),
     );
 
-const bool = z.enum(["true", "false"]).default("false").transform((v) => v === "true");
+const bool = z.preprocess((v) => (v === "" ? undefined : v), z.enum(["true", "false"]).default("false")).transform((v) => v === "true");
 
 const seconds = (fallback: number) => z.coerce.number().int().positive().default(fallback);
 

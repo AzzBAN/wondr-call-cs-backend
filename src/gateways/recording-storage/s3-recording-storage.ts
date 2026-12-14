@@ -26,6 +26,13 @@ function storagePathOf(callUuid: string, startedAt: Date): string {
   return `recordings/${yyyy}/${mm}/${callUuid}-${startedAt.getTime()}.ogg.enc`;
 }
 
+/** Bun's S3Error carries the object key in `path`; keep only its name and code in anything that gets logged. */
+function sanitized(err: unknown): Error {
+  const code = (err as { code?: unknown } | null)?.code;
+  const name = err instanceof Error ? err.name : "error";
+  return new Error(typeof code === "string" ? `${name} ${code}` : name);
+}
+
 export function makeS3RecordingStorage({ s3, cipher }: { s3: S3Like; cipher: RecordingCipher }): RecordingStorage {
   /** S3 failures become UPSTREAM_ERROR with the cause attached; the message never names the object. */
   async function guard<T>(what: string, fn: () => Promise<T>): Promise<T> {
@@ -34,7 +41,7 @@ export function makeS3RecordingStorage({ s3, cipher }: { s3: S3Like; cipher: Rec
     } catch (err) {
       if (err instanceof AppError) throw err;
       logger.warn(`Recording storage ${what} failed: ${err instanceof Error ? err.name : "error"}`);
-      throw upstreamError(`Recording storage ${what} failed`, { cause: err });
+      throw upstreamError(`Recording storage ${what} failed`, { cause: sanitized(err) });
     }
   }
 
@@ -58,7 +65,7 @@ export function makeS3RecordingStorage({ s3, cipher }: { s3: S3Like; cipher: Rec
       } catch (err) {
         if (isNotFound(err)) return;
         logger.warn(`Recording storage delete failed: ${err instanceof Error ? err.name : "error"}`);
-        throw upstreamError("Recording storage delete failed", { cause: err });
+        throw upstreamError("Recording storage delete failed", { cause: sanitized(err) });
       }
     },
 

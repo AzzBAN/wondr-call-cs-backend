@@ -142,6 +142,13 @@ describe("S3 recording storage", () => {
     expect(logged).not.toContain("recordings/");
     expect(logged).not.toContain("test-secret-key");
     expect(err!.message).not.toContain("CALL-SECRET");
+    // The whole error, cause chain included, is what the error handler logs for 5xx.
+    const dumped = Bun.inspect(err);
+    expect(dumped).not.toContain("recordings/");
+    expect(dumped).not.toContain("CALL-SECRET");
+    const del = await s.delete("recordings/2026/12/CALL-SECRET-1.ogg.enc").then(() => null, (e: unknown) => e);
+    expect(Bun.inspect(del)).not.toContain("recordings/");
+    expect(Bun.inspect(del)).not.toContain("CALL-SECRET");
     warn.mockRestore();
   });
 });

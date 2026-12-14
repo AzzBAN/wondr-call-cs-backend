@@ -1,7 +1,7 @@
 import { AppError } from "../../src/shared/app-error";
 import type { RecordingStorage } from "../../src/gateways/recording-storage/recording-storage";
 
-/** In-memory RecordingStorage (plain bytes, no encryption). `failNext` makes the next call throw 503. */
+/** In-memory RecordingStorage (plain bytes, no encryption). `failNext` makes the next call of that operation throw UPSTREAM_ERROR (502). */
 export class FakeRecordingStorage implements RecordingStorage {
   readonly objects = new Map<string, { callUuid: string; plain: Uint8Array }>();
   readonly calls: string[] = [];
@@ -25,7 +25,8 @@ export class FakeRecordingStorage implements RecordingStorage {
   async get({ callUuid, storagePath }: { callUuid: string; storagePath: string }) {
     this.maybeFail("get");
     const object = this.objects.get(storagePath);
-    if (!object || object.callUuid !== callUuid) throw new AppError("INTERNAL_ERROR", "Recording could not be decrypted");
+    if (!object) throw new AppError("UPSTREAM_ERROR", "Recording storage read failed");
+    if (object.callUuid !== callUuid) throw new AppError("INTERNAL_ERROR", "Recording could not be decrypted");
     return object.plain;
   }
 

@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,6 +7,7 @@ import { join } from "node:path";
 // this env (cwd is an empty dir so no .env is auto-loaded).
 const configPath = join(import.meta.dir, "../src/config.ts");
 const cwd = mkdtempSync(join(tmpdir(), "cfg-"));
+afterAll(() => rmSync(cwd, { recursive: true, force: true }));
 const key = (fill: number) => Buffer.alloc(32, fill).toString("base64");
 
 const BASE: Record<string, string> = {
@@ -46,6 +47,12 @@ describe("recording config", () => {
       maxBytes: 64 * 1024 * 1024,
       storage: { endpoint: "http://localhost:9000", bucket: "call-recordings", region: "us-east-1" },
     });
+  });
+
+  test("an empty RECORDING_ENABLED counts as unset", async () => {
+    const r = await load({ RECORDING_ENABLED: "" });
+    expect(r.ok).toBe(true);
+    expect(r.recording.enabled).toBe(false);
   });
 
   test("enabled with a complete setup", async () => {
