@@ -16,6 +16,7 @@ import {
   consentUseCases,
   dashboardUseCases,
   realtimeUseCases,
+  recordingUseCases,
   staffUseCases,
   ticketUseCases,
   tokenService,
@@ -86,11 +87,14 @@ const signaling = attachSignaling(server, {
 void signaling.recoverOngoingCalls().catch((err) => logger.error("Recovering ongoing calls failed", err));
 
 const MAX_SWEEP_DISPATCHES = 20;
+const MAX_SWEEP_PURGES = 20;
 let shuttingDown = false;
 let sweepRunning = false;
 
 // Order matters: ring timeouts put calls back in the queue and free agents, wrap-ups end, calls that waited
 // too long are missed, expired waiting tickets close, and only then are the calls that are left handed to free agents.
+// Recording comes last: consented calls the SFU is not recording yet are armed again, then expired audio is purged
+// (both no-ops while RECORDING_ENABLED=false).
 const sweepSteps = [
   { name: "ring timeouts", run: () => callUseCases.timeOutRingingCalls() },
   { name: "wrap-ups", run: () => staffUseCases.finishWrapUps() },
@@ -104,6 +108,8 @@ const sweepSteps = [
       }
     },
   },
+  { name: "recording re-arm", run: () => recordingUseCases.rearmStuckRecordings() },
+  { name: "recording retention", run: () => recordingUseCases.purgeExpiredRecordings({ limit: MAX_SWEEP_PURGES }) },
 ];
 
 const sweepTimer = setInterval(() => {

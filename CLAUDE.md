@@ -139,7 +139,8 @@ src/
 │   ├── customer.use-cases.ts    # upsertCustomer + CRUD + listCustomerCalls
 │   ├── dashboard.use-cases.ts   # Snapshot + callbacks + stream hub wiring
 │   ├── dashboard-stream.ts      # Shared SSE hub (coalescing, alerts, heartbeat, token/account recheck, backpressure)
-│   ├── realtime.use-cases.ts    # Call sessions, TURN credentials, media room proxy
+│   ├── realtime.use-cases.ts    # Call sessions, TURN credentials, media room proxy (+ recording re-arm on a recreated room)
+│   ├── recording.use-cases.ts   # Arm SFU recording after consent, SFU ingest/failure webhooks, QA list/detail/access, playback URL + stream, re-arm + retention sweeps
 │   ├── staff.use-cases.ts       # CRUD, availability, WRAP_UP sweep, absent-agent offline
 │   ├── ticket.use-cases.ts      # 5-phase mini-tickets, SLA pause/resume, customer/guest views, callback, expiry sweep
 │   └── index.ts                 # All use-case singletons, appEvents, agentPresence, tokenService
@@ -211,7 +212,7 @@ Update this table whenever a piece is written.
 | Mini-Tickets (`ticket.use-cases.ts`, `/api/tickets`, `/api/me/tickets`, `/api/guest/tickets/lookup`, `/api/calls/:uuid/callback`) | ✅ Done, tested (`tests/entities/ticket.entity.test.ts`, `tests/use-cases/ticket.use-cases.test.ts`, `tests/routes/ticket.routes.test.ts`) |
 | Supervisor Dashboard (`dashboard.use-cases.ts`, `dashboard-stream.ts`, `/api/dashboard/stream` SSE, `/snapshot`, `/callbacks`) | ✅ Done, tested (`tests/use-cases/dashboard*.test.ts`, `tests/routes/dashboard.routes.test.ts`) |
 | `core-sim/` | ✅ Done, tested (`tests/core-sim/core-sim.test.ts`; `/health`, `/mb/**`, `/wondr/auth/**`, `/wondr/.well-known/jwks.json`) |
-| Call recording foundation (V6 migration `RECORDING_ACCESS` + retention columns, `CallRecording` entity, `call-recordings.repo.ts`, `RECORDING_STARTED`/`STOPPED` events on `CallSession`) | ✅ Done, tested (`tests/entities/call-recording.entity.test.ts`) + SQL verified on Oracle. SFU recorder, storage, use cases and routes: 🚧 in progress |
+| Call recording foundation (V6 migration `RECORDING_ACCESS` + retention columns, `CallRecording` entity, `call-recordings.repo.ts`, `RECORDING_STARTED`/`STOPPED` events on `CallSession`) | ✅ Done, tested (`tests/entities/call-recording.entity.test.ts`) + SQL verified on Oracle. Recording use cases + signaling `recording_state` (`recording.use-cases.ts`, consent post-commit arming, re-arm/retention sweeps): ✅ Done, tested (`tests/use-cases/recording.use-cases.test.ts`, `tests/signaling/`). Routes: 🚧 in progress |
 | Phase 2+: `CallFeedback`, `CallQuality`, reports, Redis, Kafka | ⬜ Out of scope for Phase 1.5 (tables created by V2/V3 migrations) |
 
 ## Business rules (entities)

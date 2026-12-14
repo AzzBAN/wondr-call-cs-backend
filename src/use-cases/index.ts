@@ -2,8 +2,10 @@
 import { config } from "../config";
 import { coreBanking } from "../gateways/core-banking";
 import { mediaServer } from "../gateways/media-server";
+import { recordingStorage } from "../gateways/recording-storage";
 import { wondrTokenVerifier } from "../gateways/wondr-auth";
 import {
+  callRecordingRepository,
   callSessionRepository,
   customerRepository,
   dashboardRepository,
@@ -24,6 +26,7 @@ import { deriveConsentNonceKey, makeConsentUseCases } from "./consent.use-cases"
 import { makeCustomerUseCases } from "./customer.use-cases";
 import { makeDashboardUseCases } from "./dashboard.use-cases";
 import { makeRealtimeUseCases } from "./realtime.use-cases";
+import { makeRecordingUseCases } from "./recording.use-cases";
 import { makeStaffUseCases } from "./staff.use-cases";
 import { makeTicketUseCases } from "./ticket.use-cases";
 
@@ -69,6 +72,25 @@ export const staffUseCases = makeStaffUseCases({
   onAgentAvailable: () => callUseCases.dispatchNextCall(),
 });
 
+/** Signs and verifies our own tokens (staff, guest, call, recording). Signaling uses it for call tokens. */
+export const tokenService = makeTokenService(config.tokens);
+
+/** Consent-gated call recording (Phase 2). With RECORDING_ENABLED=false arming and the sweeps do nothing. */
+export const recordingUseCases = makeRecordingUseCases({
+  callSessionRepository,
+  callRecordingRepository,
+  recordingConsentRepository,
+  mediaServer,
+  storage: recordingStorage,
+  tokens: tokenService,
+  transaction,
+  clock,
+  bus: appEvents,
+  enabled: config.recording.enabled,
+  retentionDays: config.recording.retentionDays,
+  maxBytes: config.recording.maxBytes,
+});
+
 export const consentUseCases = makeConsentUseCases({
   callSessionRepository,
   recordingConsentRepository,
@@ -77,10 +99,8 @@ export const consentUseCases = makeConsentUseCases({
   bus: appEvents,
   // Derived with a purpose of its own: never the same key material as the JWT key.
   nonceKey: deriveConsentNonceKey(config.tokens.secret),
+  onConsentGiven: (callUuid) => recordingUseCases.armRecording({ callUuid }),
 });
-
-/** Signs and verifies our own tokens (staff, guest, call). Signaling uses it for call tokens. */
-export const tokenService = makeTokenService(config.tokens);
 
 export const authUseCases = makeAuthUseCases({
   staffRepository,
@@ -101,6 +121,8 @@ export const realtimeUseCases = makeRealtimeUseCases({
   clock,
   reconnectGraceMs: config.calls.reconnectGraceMs,
   ringTimeoutMs: config.calls.ringTimeoutMs,
+  // The SFU lost the room (restart, worker death) and it was just recreated: re-arm a consented recording.
+  onRoomCreated: (callUuid) => recordingUseCases.armRecording({ callUuid }),
 });
 
 export const ticketUseCases = makeTicketUseCases({
