@@ -4,6 +4,8 @@ import { z } from "zod";
 // The ONLY file in sfu/ that reads process.env.
 
 const optionalString = z.preprocess((v) => (v === "" ? undefined : v), z.string().optional());
+const emptyIsUnset = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === "" ? undefined : v), schema);
+const booleanFlag = z.enum(["true", "false", "1", "0"]).transform((v) => v === "true" || v === "1");
 
 const SfuEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "staging", "production"]).default("development"),
@@ -14,6 +16,13 @@ const SfuEnvSchema = z.object({
   SFU_WORKERS: z.coerce.number().int().min(1).max(32).default(1),
   SFU_ANNOUNCED_IP: optionalString,
   SFU_LISTEN_IP: optionalString,
+  SFU_RECORDING_ENABLED: emptyIsUnset(booleanFlag.default(true)),
+  SFU_RECORDING_DIR: emptyIsUnset(z.string().min(1).default("./.recordings")),
+  SFU_FFMPEG_PATH: emptyIsUnset(z.string().min(1).default("ffmpeg")),
+  SFU_RECORDING_MAX_SEC: emptyIsUnset(z.coerce.number().int().min(1).max(86_400).default(7200)),
+  SFU_RECORDING_ORPHAN_MS: emptyIsUnset(z.coerce.number().int().min(0).max(24 * 60 * 60_000).default(120_000)),
+  SFU_BACKEND_URL: emptyIsUnset(z.url({ protocol: /^https?$/ }).default("http://localhost:3000")),
+  SFU_WEBHOOK_KEY: emptyIsUnset(z.string().min(16).optional()),
 });
 
 export type SfuConfig = {
@@ -28,6 +37,21 @@ export type SfuConfig = {
   announcedIp: string;
   /** Local address the RTC ports bind to. */
   listenIp: string;
+  recording: SfuRecordingConfig;
+};
+
+export type SfuRecordingConfig = {
+  enabled: boolean;
+  /** Plaintext segments and merged files live only here. */
+  dir: string;
+  ffmpegPath: string;
+  maxSec: number;
+  /** How long a RECORDING left by a crash waits for its room to be re-armed before it is merged. */
+  orphanMs: number;
+  /** Where the delivery outbox posts recordings (the backend). */
+  backendUrl: string;
+  /** X-Api-Key for the backend's ingest webhook; null only when recording is disabled. */
+  webhookKey: string | null;
 };
 
 /** First non-internal IPv4 of this machine, the right answer for local development. */
@@ -52,6 +76,10 @@ export function loadSfuConfig(
   }
   const env = parsed.data;
 
+  if (env.SFU_RECORDING_ENABLED && env.SFU_WEBHOOK_KEY === undefined) {
+    throw new Error("Invalid SFU environment variables: SFU_WEBHOOK_KEY (min 16 chars) is required when SFU_RECORDING_ENABLED=true");
+  }
+
   if (env.SFU_RTC_PORT + env.SFU_WORKERS - 1 > 65535) {
     throw new Error("Invalid SFU environment variables: SFU_RTC_PORT + SFU_WORKERS exceeds port 65535");
   }
@@ -75,5 +103,14 @@ export function loadSfuConfig(
     // With a detected LAN IP, bind to exactly that one: container NATs (local coturn) drop UDP replies whose
     // source address is picked by the OS for a 0.0.0.0 socket. A server behind 1:1 NAT has no such interface.
     listenIp: env.SFU_LISTEN_IP ?? (env.SFU_ANNOUNCED_IP === undefined ? announcedIp : "0.0.0.0"),
+    recording: {
+      enabled: env.SFU_RECORDING_ENABLED,
+      dir: env.SFU_RECORDING_DIR,
+      ffmpegPath: env.SFU_FFMPEG_PATH,
+      maxSec: env.SFU_RECORDING_MAX_SEC,
+      orphanMs: env.SFU_RECORDING_ORPHAN_MS,
+      backendUrl: env.SFU_BACKEND_URL,
+      webhookKey: env.SFU_WEBHOOK_KEY ?? null,
+    },
   };
 }

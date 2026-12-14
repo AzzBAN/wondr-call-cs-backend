@@ -34,7 +34,7 @@ function client(sfu: TestSfu) {
 }
 
 describe("sfu config", () => {
-  const base = { SFU_API_KEY: "0123456789abcdef" };
+  const base = { SFU_API_KEY: "0123456789abcdef", SFU_WEBHOOK_KEY: "webhook-key-0123456789" };
 
   test("defaults, and the announced IP falls back to the detected LAN IPv4", () => {
     expect(loadSfuConfig(base, () => "192.168.1.20")).toEqual({
@@ -46,6 +46,15 @@ describe("sfu config", () => {
       workers: 1,
       announcedIp: "192.168.1.20",
       listenIp: "192.168.1.20",
+      recording: {
+        enabled: true,
+        dir: "./.recordings",
+        ffmpegPath: "ffmpeg",
+        maxSec: 7200,
+        orphanMs: 120_000,
+        backendUrl: "http://localhost:3000",
+        webhookKey: "webhook-key-0123456789",
+      },
     });
     expect(loadSfuConfig({ ...base, SFU_ANNOUNCED_IP: "203.0.113.9", SFU_WORKERS: "3", SFU_RTC_PORT: "50000" }, () => null)).toMatchObject({
       announcedIp: "203.0.113.9",
@@ -56,8 +65,39 @@ describe("sfu config", () => {
     expect(loadSfuConfig({ ...base, SFU_ANNOUNCED_IP: "" }, () => "10.0.0.5").announcedIp).toBe("10.0.0.5");
   });
 
+  test("recording settings: on by default, the webhook key is required only while recording is enabled", () => {
+    expect(() => loadSfuConfig({ SFU_API_KEY: "0123456789abcdef" }, () => "10.0.0.5")).toThrow(/SFU_WEBHOOK_KEY/);
+    expect(() => loadSfuConfig({ ...base, SFU_WEBHOOK_KEY: "short" }, () => "10.0.0.5")).toThrow(/SFU_WEBHOOK_KEY/);
+    const off = loadSfuConfig({ SFU_API_KEY: "0123456789abcdef", SFU_RECORDING_ENABLED: "false" }, () => "10.0.0.5");
+    expect(off.recording).toMatchObject({ enabled: false, webhookKey: null });
+    const custom = loadSfuConfig(
+      {
+        ...base,
+        SFU_RECORDING_ENABLED: "1",
+        SFU_RECORDING_DIR: "/var/rec",
+        SFU_FFMPEG_PATH: "/usr/bin/ffmpeg",
+        SFU_RECORDING_MAX_SEC: "60",
+        SFU_RECORDING_ORPHAN_MS: "0",
+        SFU_BACKEND_URL: "http://backend:3000",
+      },
+      () => "10.0.0.5",
+    );
+    expect(custom.recording).toEqual({
+      enabled: true,
+      dir: "/var/rec",
+      ffmpegPath: "/usr/bin/ffmpeg",
+      maxSec: 60,
+      orphanMs: 0,
+      backendUrl: "http://backend:3000",
+      webhookKey: "webhook-key-0123456789",
+    });
+    expect(() => loadSfuConfig({ ...base, SFU_RECORDING_ENABLED: "yes" }, () => "10.0.0.5")).toThrow(/SFU_RECORDING_ENABLED/);
+    expect(() => loadSfuConfig({ ...base, SFU_BACKEND_URL: "ftp://x" }, () => "10.0.0.5")).toThrow(/SFU_BACKEND_URL/);
+    expect(() => loadSfuConfig({ ...base, SFU_RECORDING_MAX_SEC: "0" }, () => "10.0.0.5")).toThrow(/SFU_RECORDING_MAX_SEC/);
+  });
+
   test("refuses a short key, a missing IP, and production without an explicit IP", () => {
-    expect(() => loadSfuConfig({ SFU_API_KEY: "short" }, () => "10.0.0.5")).toThrow(/SFU_API_KEY/);
+    expect(() => loadSfuConfig({ ...base, SFU_API_KEY: "short" }, () => "10.0.0.5")).toThrow(/SFU_API_KEY/);
     expect(() => loadSfuConfig({}, () => "10.0.0.5")).toThrow(/SFU_API_KEY/);
     expect(() => loadSfuConfig(base, () => null)).toThrow(/SFU_ANNOUNCED_IP/);
     expect(() => loadSfuConfig({ ...base, NODE_ENV: "production" }, () => "10.0.0.5")).toThrow(/SFU_ANNOUNCED_IP/);

@@ -1,6 +1,8 @@
 // mediasoup rooms for the SFU. No HTTP here: app.ts calls this, tests can drive it directly.
 import * as mediasoup from "mediasoup";
 import type { types as ms } from "mediasoup";
+import type { SegmentSink } from "./recording/leg-recorder";
+import { openRoomRecording, type RecordingStateView, type RoomRecording } from "./recording/room-recording";
 
 export type MediaRole = "CALLER" | "AGENT";
 export const MEDIA_ROLES: readonly MediaRole[] = ["CALLER", "AGENT"];
@@ -39,7 +41,21 @@ export type MediaServerOptions = {
   sweepIntervalMs?: number;
   /** Wait before starting a replacement for a dead worker (also between failed attempts). */
   workerRestartDelayMs?: number;
+  /** Call recording. Absent = recording disabled (startRecording answers SERVICE_UNAVAILABLE). */
+  recording?: MediaRecordingOptions;
 };
+
+export type MediaRecordingOptions = {
+  /** SFU_RECORDING_DIR. */
+  root: string;
+  /** SFU_RECORDING_MAX_SEC in ms. */
+  maxDurationMs: number;
+  /** A recording stopped and its manifest says MERGING: merge + deliver it (detached). */
+  onStopped(callUuid: string): void;
+  openSink?: (path: string) => SegmentSink;
+};
+
+export type RecordingRoomStatus = "absent" | "open" | "recording";
 
 export type TransportParams = {
   id: string;
@@ -83,6 +99,14 @@ export interface MediaServer {
   close(): Promise<void>;
   /** For tests of worker recovery: the OS pid of each live worker, by slot index. */
   workerPids(): (number | null)[];
+  /** Arms recording for this consent. Idempotent for the same consent; another consent is a CONFLICT. */
+  startRecording(callUuid: string, consentId: number): Promise<{ startedAt: Date; created: boolean }>;
+  /** Stops recording and hands it to merge + delivery. Idempotent. */
+  stopRecording(callUuid: string): Promise<void>;
+  /** Diagnostics: the room's recording and its legs. */
+  recordingState(callUuid: string): RecordingStateView;
+  /** For the delivery outbox: is the call's room back, and recording again? */
+  recordingRoomStatus(callUuid: string): RecordingRoomStatus;
 }
 
 /** Opus only; FEC makes short packet loss inaudible. */
@@ -133,6 +157,7 @@ type Room = {
   closed: boolean;
   /** Operations of one room run one after the other, so "one producer per peer" cannot be raced. */
   tail: Promise<unknown>;
+  recording: RoomRecording | null;
 };
 
 const newPeer = (): Peer => ({ send: null, recv: null, producer: null, consumer: null });
@@ -163,6 +188,8 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
   const opening = new Map<string, Promise<Room>>();
   let closing = false;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** Recordings being stopped because their room went away; close() waits for them. */
+  const finishing = new Set<Promise<void>>();
 
   // --- workers -------------------------------------------------------------------------------
 
@@ -233,11 +260,25 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
     room.closed = true;
     rooms.delete(room.callUuid);
     room.slot.rooms.delete(room);
+    // Before the router closes: stop() marks the recording stopped, so its legs end as "closed".
+    if (room.recording) finishRecording(room.callUuid, room.recording);
+    room.recording = null;
     try {
       room.router.close();
     } catch {
       // The worker is already gone: nothing left to release.
     }
+  }
+
+  /** Stops a recording and hands it to merge + delivery, off the room's queue. */
+  function finishRecording(callUuid: string, recording: RoomRecording): Promise<void> {
+    const done = recording.stop().then(
+      () => opts.recording?.onStopped(callUuid),
+      (err) => log.error(`recording stop failed: ${err instanceof Error ? err.message : "error"}`),
+    );
+    finishing.add(done);
+    void done.finally(() => finishing.delete(done));
+    return done;
   }
 
   async function createRoom(callUuid: string): Promise<Room> {
@@ -253,6 +294,7 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
         idleSince: clock(),
         closed: false,
         tail: Promise.resolve(),
+        recording: null,
       };
       if (closing || slot.worker === null) {
         router.close();
@@ -439,6 +481,7 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
         try {
           const producer = await transport.produce({ kind: "audio", rtpParameters: rtpParameters as ms.RtpParameters });
           peer.producer = producer;
+          await room.recording?.attach(role, producer.id);
           return { producerId: producer.id };
         } catch (err) {
           fail(err, true);
@@ -527,11 +570,80 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
 
     workerPids: () => slots.map((s) => s.worker?.pid ?? null),
 
+    startRecording(callUuid, consentId) {
+      const recordingOpts = opts.recording;
+      if (!recordingOpts) return Promise.reject(new SfuError("SERVICE_UNAVAILABLE", "Recording is disabled"));
+      return inRoom(callUuid, async (room) => {
+        if (room.recording) {
+          if (room.recording.consentId !== consentId) throw new SfuError("CONFLICT", "The room is recording for another consent");
+          return { startedAt: room.recording.startedAt, created: false };
+        }
+        let opened;
+        try {
+          opened = await openRoomRecording({
+            callUuid,
+            consentId,
+            root: recordingOpts.root,
+            router: room.router,
+            maxDurationMs: recordingOpts.maxDurationMs,
+            clock,
+            log,
+            openSink: recordingOpts.openSink,
+          });
+        } catch (err) {
+          fail(err, false);
+        }
+        if (!opened.ok) {
+          throw new SfuError(
+            "CONFLICT",
+            opened.reason === "OTHER_CONSENT"
+              ? "The call has a recording for another consent"
+              : "An earlier recording of this call is still being processed",
+          );
+        }
+        if (room.closed) {
+          // The room went away while the recording was opening: stop it like any other room removal.
+          void finishRecording(callUuid, opened.recording);
+          throw new SfuError("NOT_FOUND", "Room not found");
+        }
+        room.recording = opened.recording;
+        for (const role of MEDIA_ROLES) {
+          const producer = room.peers[role].producer;
+          if (isOpen(producer)) await opened.recording.attach(role, producer.id);
+        }
+        // Resuming after an SFU restart keeps the original start: it is still one recording.
+        return { startedAt: opened.recording.startedAt, created: !opened.resumed };
+      });
+    },
+
+    stopRecording(callUuid) {
+      return inRoom(callUuid, async (room) => {
+        const recording = room.recording;
+        if (!recording) return;
+        room.recording = null;
+        await finishRecording(callUuid, recording);
+      });
+    },
+
+    recordingState(callUuid) {
+      const room = rooms.get(callUuid);
+      if (!room) throw new SfuError("NOT_FOUND", "Room not found");
+      return room.recording?.view() ?? { active: false, startedAt: null, legs: [] };
+    },
+
+    recordingRoomStatus(callUuid) {
+      const room = rooms.get(callUuid);
+      if (!room) return "absent";
+      return room.recording ? "recording" : "open";
+    },
+
     async close() {
       if (closing) return;
       closing = true;
       if (sweepTimer) clearInterval(sweepTimer);
       for (const room of [...rooms.values()]) forgetRoom(room);
+      // Recordings stopped above are MERGING on disk: the next start merges them if this process exits first.
+      await Promise.all([...finishing]);
       for (const slot of slots) {
         if (slot.restartTimer) clearTimeout(slot.restartTimer);
         slot.restartTimer = null;

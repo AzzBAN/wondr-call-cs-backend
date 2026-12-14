@@ -4,10 +4,14 @@ import express, { Router, type ErrorRequestHandler, type Express, type Request, 
 import { z } from "zod";
 import { MEDIA_ROLES, SfuError, type MediaServer, type SfuErrorCode } from "./media";
 
+export type RecordingHealth = { enabled: boolean; ffmpeg: boolean; pendingDeliveries: number };
+
 export type SfuAppDeps = {
   media: MediaServer;
   apiKey: string;
   logError?: (message: string) => void;
+  /** For /health. Default: recording off. */
+  recordingHealth?: () => RecordingHealth;
 };
 
 const STATUS: Record<SfuErrorCode, number> = {
@@ -61,6 +65,8 @@ const CreateTransportBody = z.object({ direction: z.enum(["send", "recv"]) });
 const ConnectBody = z.object({ dtlsParameters: JsonObject });
 const ProduceBody = z.object({ rtpParameters: JsonObject });
 const ConsumeBody = z.object({ rtpCapabilities: JsonObject });
+// RECORDING_CONSENT.ID on the backend (NUMBER, identity).
+const StartRecordingBody = z.object({ consentId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
 
 /** Constant-time comparison via equal-length SHA-256 digests. */
 function matchesApiKey(expected: string, provided: string | undefined): boolean {
@@ -78,9 +84,13 @@ export function createSfuApp(deps: SfuAppDeps): Express {
   const app = express();
   app.disable("x-powered-by");
 
+  const recordingHealth = deps.recordingHealth ?? (() => ({ enabled: false, ffmpeg: false, pendingDeliveries: 0 }));
+
   app.get("/health", (_req, res) => {
     const { alive, total } = media.workerStatus();
-    res.status(alive > 0 ? 200 : 503).json({ status: alive > 0 ? "ok" : "degraded", workers: { alive, total } });
+    res
+      .status(alive > 0 ? 200 : 503)
+      .json({ status: alive > 0 ? "ok" : "degraded", workers: { alive, total }, recording: recordingHealth() });
   });
 
   const requireApiKey: RequestHandler = (req, res, next) => {
@@ -111,6 +121,24 @@ export function createSfuApp(deps: SfuAppDeps): Express {
     const { params } = parseRequest(req, { params: RoomParams });
     await media.closeRoom(params.callUuid);
     res.status(204).end();
+  });
+
+  rooms.put("/:callUuid/recording", async (req, res) => {
+    const { params, body } = parseRequest(req, { params: RoomParams, body: StartRecordingBody });
+    const { startedAt, created } = await media.startRecording(params.callUuid, body.consentId);
+    res.status(created ? 201 : 200).json({ startedAt: startedAt.toISOString() });
+  });
+
+  rooms.delete("/:callUuid/recording", async (req, res) => {
+    const { params } = parseRequest(req, { params: RoomParams });
+    await media.stopRecording(params.callUuid);
+    // The merge and the delivery to the backend run in the background.
+    res.status(202).end();
+  });
+
+  rooms.get("/:callUuid/recording", (req, res) => {
+    const { params } = parseRequest(req, { params: RoomParams });
+    res.status(200).json(media.recordingState(params.callUuid));
   });
 
   rooms.get("/:callUuid/peers/:role", async (req, res) => {
