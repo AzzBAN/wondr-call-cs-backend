@@ -36,6 +36,16 @@ function client(sfu: TestSfu) {
 describe("sfu config", () => {
   const base = { SFU_API_KEY: "0123456789abcdef", SFU_WEBHOOK_KEY: "webhook-key-0123456789" };
 
+  test("SFU_RECORDING_CHANNELS: stereo | mono | blend, empty = stereo, anything else refused", () => {
+    for (const v of ["stereo", "mono", "blend"] as const) {
+      expect(loadSfuConfig({ ...base, SFU_RECORDING_CHANNELS: v }, () => "10.0.0.5").recording.channels).toBe(v);
+    }
+    expect(loadSfuConfig({ ...base, SFU_RECORDING_CHANNELS: "" }, () => "10.0.0.5").recording.channels).toBe("stereo");
+    for (const bad of ["MONO", "mono ", "left"]) {
+      expect(() => loadSfuConfig({ ...base, SFU_RECORDING_CHANNELS: bad }, () => "10.0.0.5")).toThrow(/SFU_RECORDING_CHANNELS/);
+    }
+  });
+
   test("defaults, and the announced IP falls back to the detected LAN IPv4", () => {
     expect(loadSfuConfig(base, () => "192.168.1.20")).toEqual({
       nodeEnv: "development",
@@ -52,6 +62,7 @@ describe("sfu config", () => {
         ffmpegPath: "ffmpeg",
         maxSec: 7200,
         orphanMs: 120_000,
+        channels: "stereo",
         backendUrl: "http://localhost:3000",
         webhookKey: "webhook-key-0123456789",
       },
@@ -79,6 +90,7 @@ describe("sfu config", () => {
         SFU_FFMPEG_PATH: "/usr/bin/ffmpeg",
         SFU_RECORDING_MAX_SEC: "60",
         SFU_RECORDING_ORPHAN_MS: "0",
+        SFU_RECORDING_CHANNELS: "blend",
         SFU_BACKEND_URL: "http://backend:3000",
       },
       () => "10.0.0.5",
@@ -89,6 +101,7 @@ describe("sfu config", () => {
       ffmpegPath: "/usr/bin/ffmpeg",
       maxSec: 60,
       orphanMs: 0,
+      channels: "blend",
       backendUrl: "http://backend:3000",
       webhookKey: "webhook-key-0123456789",
     });

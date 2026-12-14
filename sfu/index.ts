@@ -55,7 +55,7 @@ if (mode.outbox && rec.webhookKey !== null) {
     orphanMs: rec.orphanMs,
     roomStatus: (callUuid) => media.recordingRoomStatus(callUuid),
     merge: mode.merge
-      ? (manifest) => mergeRecording(manifest, { root: recordingRoot, ffmpegPath: rec.ffmpegPath, maxDurationMs, log })
+      ? (manifest) => mergeRecording(manifest, { root: recordingRoot, ffmpegPath: rec.ffmpegPath, maxDurationMs, channels: rec.channels, log })
       : null,
     log,
   });

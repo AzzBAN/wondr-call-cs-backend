@@ -1,5 +1,6 @@
 import { networkInterfaces } from "node:os";
 import { z } from "zod";
+import { RECORDING_CHANNELS, type RecordingChannels } from "./recording/merge";
 
 // The ONLY file in sfu/ that reads process.env.
 
@@ -22,6 +23,7 @@ const SfuEnvSchema = z.object({
   SFU_RECORDING_DIR: emptyIsUnset(z.string().min(1).default("./.recordings")),
   SFU_FFMPEG_PATH: emptyIsUnset(z.string().min(1).default("ffmpeg")),
   SFU_RECORDING_MAX_SEC: emptyIsUnset(z.coerce.number().int().min(1).max(86_400).default(7200)),
+  SFU_RECORDING_CHANNELS: emptyIsUnset(z.enum(RECORDING_CHANNELS).default("stereo")),
   SFU_RECORDING_ORPHAN_MS: emptyIsUnset(z.coerce.number().int().min(0).max(24 * 60 * 60_000).default(120_000)),
   SFU_BACKEND_URL: emptyIsUnset(z.url({ protocol: /^https?$/ }).default("http://localhost:3000")),
   // Not validated here: a missing or short key disables recording (with a warning) instead of stopping the SFU.
@@ -49,6 +51,11 @@ export type SfuRecordingConfig = {
   dir: string;
   ffmpegPath: string;
   maxSec: number;
+  /**
+   * Merged file layout: "stereo" (caller left, agent right), "mono" (both mixed) or "blend" (stereo, each voice 70/30
+   * in both ears). Read at startup: applies to every merge this process runs, including outbox leftovers.
+   */
+  channels: RecordingChannels;
   /** How long a RECORDING left by a crash waits for its room to be re-armed before it is merged. */
   orphanMs: number;
   /** Where the delivery outbox posts recordings (the backend). */
@@ -107,6 +114,7 @@ export function loadSfuConfig(
       dir: env.SFU_RECORDING_DIR,
       ffmpegPath: env.SFU_FFMPEG_PATH,
       maxSec: env.SFU_RECORDING_MAX_SEC,
+      channels: env.SFU_RECORDING_CHANNELS,
       orphanMs: env.SFU_RECORDING_ORPHAN_MS,
       backendUrl: env.SFU_BACKEND_URL,
       webhookKey: env.SFU_WEBHOOK_KEY !== undefined && env.SFU_WEBHOOK_KEY.length >= WEBHOOK_KEY_MIN ? env.SFU_WEBHOOK_KEY : null,
