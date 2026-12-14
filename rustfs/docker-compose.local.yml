@@ -1,0 +1,55 @@
+# RustFS (S3-compatible object storage) for local development of call recording. Start with:
+#   bun run storage:up      (rustfs/local-up.sh fills the variables from the backend .env)
+#   bun run storage:down
+# Differences from ../docker-compose.yml: ports published on 127.0.0.1 so `bun run dev` on the host can
+# reach S3 (9000) and the admin console (9001, dev only).
+name: cs-storage-local
+
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    container_name: cs-rustfs-local
+    environment:
+      # Empty here so `bun run storage:down` works without variables; local-up.sh refuses empty keys.
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-}
+      RUSTFS_VOLUMES: /data/rustfs0
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+    ports:
+      - "127.0.0.1:${RUSTFS_PORT:-9000}:9000"
+      - "127.0.0.1:${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      # Named volume: the container runs as UID 10001, a bind mount would need a chown.
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  # Creates the bucket when missing; safe to run any number of times. Run by local-up.sh.
+  rustfs-init:
+    image: amazon/aws-cli:2.22.35
+    profiles: ["init"]
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-call-recordings}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null
+        || aws --endpoint-url http://rustfs:9000 s3api create-bucket --bucket "$$S3_BUCKET"
+    restart: "no"
+
+volumes:
+  rustfs-data:
+    name: cs-rustfs-local-data

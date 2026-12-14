@@ -1,0 +1,40 @@
+import { AppError } from "../../src/shared/app-error";
+import type { RecordingStorage } from "../../src/gateways/recording-storage/recording-storage";
+
+/** In-memory RecordingStorage (plain bytes, no encryption). `failNext` makes the next call throw 503. */
+export class FakeRecordingStorage implements RecordingStorage {
+  readonly objects = new Map<string, { callUuid: string; plain: Uint8Array }>();
+  readonly calls: string[] = [];
+  failNext: string | null = null;
+
+  private maybeFail(op: string) {
+    this.calls.push(op);
+    if (this.failNext === op) {
+      this.failNext = null;
+      throw new AppError("UPSTREAM_ERROR", `Recording storage ${op} failed`);
+    }
+  }
+
+  async put({ callUuid, startedAt, plain }: { callUuid: string; startedAt: Date; plain: Uint8Array }) {
+    this.maybeFail("put");
+    const storagePath = `recordings/${callUuid}-${startedAt.getTime()}.ogg.enc`;
+    this.objects.set(storagePath, { callUuid, plain });
+    return { storagePath };
+  }
+
+  async get({ callUuid, storagePath }: { callUuid: string; storagePath: string }) {
+    this.maybeFail("get");
+    const object = this.objects.get(storagePath);
+    if (!object || object.callUuid !== callUuid) throw new AppError("INTERNAL_ERROR", "Recording could not be decrypted");
+    return object.plain;
+  }
+
+  async delete(storagePath: string) {
+    this.maybeFail("delete");
+    this.objects.delete(storagePath);
+  }
+
+  async ping() {
+    this.maybeFail("ping");
+  }
+}
