@@ -20,6 +20,7 @@ import oracledb from "oracledb";
 import { io, type Socket } from "socket.io-client";
 import { findChrome, launchChrome, type Chrome, type ChromePage } from "../tests/sfu/chrome";
 import { connect, describeTarget, type DbTarget } from "./lib/db";
+import { checkE2eDbTarget } from "./lib/e2e-db-guard";
 
 // ---------------------------------------------------------------------------------------------- settings
 
@@ -479,10 +480,12 @@ async function main(): Promise<void> {
   if (!ffmpeg || !ffprobe) throw new Error("ffmpeg/ffprobe not found");
   if (!chromePath) throw new Error("Chrome for Testing not found (set CHROME_BIN)");
   if (env.NODE_ENV === "production") throw new Error("refusing to run with NODE_ENV=production");
-  if (DB_CONNECT === env.DB_CONNECT_STRING && env.E2E_ALLOW_APP_DB !== "1") {
-    throw new Error(`E2E target ${DB_CONNECT} is the app's DB_CONNECT_STRING; point E2E_DB_CONNECT_STRING at a throwaway DB (or set E2E_ALLOW_APP_DB=1)`);
+  const guard = checkE2eDbTarget({ target: DB_CONNECT, appConnectString: env.DB_CONNECT_STRING, allowAppDb: env.E2E_ALLOW_APP_DB === "1" });
+  if (!guard.ok) {
+    throw new Error(`refusing E2E target ${DB_CONNECT}: ${guard.reason}; point E2E_DB_CONNECT_STRING at a throwaway loopback DB on another port (or set E2E_ALLOW_APP_DB=1)`);
   }
-  dbTarget = { user: env.DB_USER!, password: env.DB_PASSWORD!, connectString: DB_CONNECT };
+  if (!env.DB_USER || !env.DB_PASSWORD) throw new Error("missing DB_USER/DB_PASSWORD in .env");
+  dbTarget = { user: env.DB_USER, password: env.DB_PASSWORD, connectString: DB_CONNECT };
   console.log(`target: ${describeTarget(dbTarget)}, storage ${env.S3_ENDPOINT}/${env.S3_BUCKET}`);
   logDir = await mkdtemp(join(tmpdir(), "e2e-recording-"));
   recordingDir = join(logDir, "sfu-recordings");
