@@ -106,6 +106,13 @@ services:
       SFU_WORKERS: ${SFU_WORKERS:-1}
       SFU_ANNOUNCED_IP: ${SFU_ANNOUNCED_IP:-127.0.0.1}
       SFU_LISTEN_IP: "0.0.0.0"
+      # Call recording: segments + merged files on the volume until the backend has them
+      SFU_RECORDING_ENABLED: ${SFU_RECORDING_ENABLED:-true}
+      SFU_RECORDING_DIR: /var/lib/wondr-sfu/recordings
+      SFU_BACKEND_URL: http://backend:3000
+      SFU_WEBHOOK_KEY: ${SFU_WEBHOOK_KEY:-}
+    volumes:
+      - sfu-recordings:/var/lib/wondr-sfu/recordings
     ports:
       - "${SFU_RTC_PORT:-44400}:${SFU_RTC_PORT:-44400}/udp"
       - "${SFU_RTC_PORT:-44400}:${SFU_RTC_PORT:-44400}/tcp"
@@ -208,3 +215,5 @@ services:
 volumes:
   oracle-data:
     name: wondr-cs-oracle-data
+  sfu-recordings:
+    name: wondr-cs-sfu-recordings
