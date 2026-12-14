@@ -2134,12 +2134,16 @@ paths:
               schema: { type: string, format: binary }
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/Gone"
         "416":
           description: Range not satisfiable
           headers:
             Content-Range: { schema: { type: string, example: "bytes */52311" } }
+        "502":
+          $ref: "#/components/responses/UpstreamError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 

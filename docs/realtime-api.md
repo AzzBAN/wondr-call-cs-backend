@@ -73,6 +73,7 @@ The server accepts **two kinds of sockets** on `/ws/signaling`:
   - `peer_connection` for the other participant if their connection state is already known.
   - If `CALLER` and `status === "QUEUED"`: `queue_position`.
   - If `CALLER` and `status === "ONGOING"`: `consent_prompt` (if undecided) or `consent_recorded` (if already answered).
+  - If `status === "ONGOING"` (`CALLER` **and** `AGENT`): `recording_state` with the current recording flag (REC indicator).
 - Once a call reaches a final status (`ENDED`, `FAILED`, `CANCELLED`, `MISSED`), sockets remain connected for **60 seconds** (so the agent can finish wrap-up notes or create a follow-up ticket and the caller receives `ticket_created`), then the server closes them cleanly.
 
 ### B. Agent Socket (`auth.token` = Staff JWT of an active `AGENT`)
@@ -216,7 +217,21 @@ Emitted to the call room once recording consent is committed (and to a rejoining
 ```json
 { "decision": "GIVEN" }
 ```
-(`"GIVEN"` or `"DECLINED"`.)
+(`"GIVEN"` or `"DECLINED"`.) Consent is not the same as recording: light the REC indicator only from `recording_state`.
+
+#### `recording_state` *(CALLER & AGENT)*
+Drives the **REC indicator on both sides** (PRD §4.4.B, §5.2.A). It tells whether the SFU is really recording the call:
+```json
+{ "active": true, "startedAt": "2026-12-07T05:00:20.250Z" }
+```
+```json
+{ "active": false }
+```
+- Emitted to the whole call room after `RECORDING_STARTED` is committed (`active: true`, `startedAt` = when the SFU started) and after `RECORDING_STOPPED` is committed (`active: false`). A start and a stop for the same call arrive in order.
+- Emitted to a socket that joins (or rejoins) while the call is `ONGOING`, with the current state, so a reconnecting app restores the badge without waiting for the next change.
+- `startedAt` is ISO-8601 UTC; use it for a "recording since" label. `startedAt` is present only when `active` is `true`.
+- Never sent with `active: true` when the caller `DECLINED`, when there is no consent yet, or when recording is turned off on the backend (`RECORDING_ENABLED=false`). In those cases the indicator stays off for the whole call.
+- `RECORDING_STOPPED` is written when the SFU hands over the finished file (or reports it empty/failed), which is usually a few seconds **after** the call ended. A client that has already closed its call socket will not see that last `active: false`. Turn the indicator off when the call reaches a final status.
 
 #### `producer_ready` *(Other side only)*
 Emitted to the peer when the opposite side succeeds on `produce`:
@@ -494,10 +509,13 @@ If a media event (`create_transport`, `connect_transport`, `restart_ice`, `produ
    });
    ```
 4. The server validates the stateless HMAC `nonce`, persists `RECORDING_CONSENT` + `CALL_EVENT` (`RECORDING_CONSENT_GIVEN` or `RECORDING_CONSENT_DECLINED`) in one transaction, replies `{ ok: true, data: { decision } }`, and broadcasts `consent_recorded { decision }` to **both** Caller and Agent.
-5. **Important guarantees:**
+5. **Recording starts (GIVEN only, `RECORDING_ENABLED=true`).** *After* the consent commit, the backend arms the SFU room for this consent (`PUT /rooms/:uuid/recording`). Once the SFU confirms, the backend commits `RECORDING_STARTED` and emits `recording_state { active: true, startedAt }` to **both** the `CALLER` and the `AGENT` sockets. Both apps light the REC indicator now, not on `consent_recorded`. The SFU records each side as its own channel (caller left, agent right); a producer that is renewed after a reconnect keeps recording. If arming fails (SFU down), the call goes on unrecorded for now: a backend sweep re-arms calls that have a `GIVEN` consent but no `RECORDING_STARTED` after 10 s (each sweep tick, `CALL_SWEEP_INTERVAL_MS`) while the call is `ONGOING`, and `recording_state` follows when it succeeds.
+6. **Recording stops.** When the call ends (either side, or `FAILED` after the reconnect grace), the SFU closes the room, merges the file and delivers it to the backend over the internal network. The backend encrypts and stores it, then commits `CALL_RECORDING` + `RECORDING_STOPPED` (`detail` `result=STORED`, or `EMPTY` / `FAILED`) and emits `recording_state { active: false }` to whoever is still connected to the call room. This usually happens a few seconds after the call ended, so clients also turn the indicator off on the final `call_state`. Supervisors find the recording under `GET /api/recordings` (see `docs/api-contract.md` §Call Recordings).
+7. **Important guarantees:**
    - Submitting a second decision returns `409 CONFLICT`.
-   - **`DECLINED` never ends the call** — the voice conversation continues normally unrecorded.
-   - If the caller reconnects mid-call before answering, the server pushes a fresh `consent_prompt`; if already answered, it pushes `consent_recorded`.
+   - **`DECLINED` never ends the call.** The voice conversation continues normally, unrecorded: no `RECORDING_STARTED`, no `recording_state { active: true }`, no `CALL_RECORDING` row.
+   - Nothing is recorded without a committed `GIVEN` consent: the SFU refuses to arm a room without a consent id, and the backend refuses a file whose consent is not `GIVEN` for that call.
+   - If the caller reconnects mid-call before answering, the server pushes a fresh `consent_prompt`; if already answered, it pushes `consent_recorded`. Both sides also get the current `recording_state` on (re)join while `ONGOING`.
 
 ---
 

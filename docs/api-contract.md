@@ -86,16 +86,17 @@ export interface Page<T> {
 | `409` | `NOT_AN_AGENT` | Non-agent staff targeted for agent-only action |
 | `409` | `DUPLICATE_CUSTOMER` | Duplicate CIF or `wondrUserId` |
 | `409` | `CUSTOMER_HAS_CALLS` | Tried to delete a customer who has call history |
+| `410` | `GONE` | The recording was purged at the end of its retention period (`recording-url`, audio). Metadata, timeline and access log stay readable |
 | `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `100kb` |
 | `429` | `TOO_MANY_REQUESTS` | Rate limit exceeded (`POST /api/auth/staff/login`, `POST /api/guest/session`, `POST /api/guest/tickets/lookup`, or Socket.IO handshake) |
-| `502` | `UPSTREAM_ERROR` | Core Banking call failed or timed out |
-| `503` | `SERVICE_UNAVAILABLE` | Oracle DB or SFU temporarily unavailable |
+| `502` | `UPSTREAM_ERROR` | Core Banking call failed or timed out, or the recording object storage (RustFS/S3) failed or timed out (`S3_TIMEOUT_MS`) |
+| `503` | `SERVICE_UNAVAILABLE` | Oracle DB or SFU temporarily unavailable, or call recording is turned off (`RECORDING_ENABLED=false`) on `recording-url` / audio |
 
 ---
 
 ## 3. Authentication & Token Matrix
 
-All tokens MUST be passed in the HTTP header `Authorization: Bearer <token>` (never in URL query parameters).
+All tokens MUST be passed in the HTTP header `Authorization: Bearer <token>` (never in URL query parameters). The one exception is the short-lived **recording playback token**, which rides in `?token=` on `GET /api/recordings/:uuid/audio` because an `<audio>` element cannot send headers (see §4.11).
 Responses carrying credentials (`login`, `me`, `guest/session`, `POST /api/calls`, `answer`, `session`, `turn-credentials`) include `Cache-Control: no-store`.
 
 | Token Type | How FE Obtains It | Who Uses It | Allowed Endpoints |
@@ -104,6 +105,7 @@ Responses carrying credentials (`login`, `me`, `guest/session`, `POST /api/calls
 | **Guest Session JWT** (HS256) | `POST /api/guest/session` | **wondr Mobile App** (unauthenticated caller) | `POST /api/calls` *(no `context`)*, `/api/calls/:uuid/{queue-position,cancel,hang-up,callback,session}`, `/api/turn-credentials` |
 | **Call Token** (`session.callToken`) | Returned in `data.session.callToken` from `POST /api/calls`, `POST /api/calls/:uuid/answer`, or `POST /api/calls/:uuid/session` | **Mobile App (Caller)** & **Web Console (Agent)** | Socket.IO `/ws/signaling` (Call Socket); caller can also use it on `/api/calls/:uuid/*` & `/api/turn-credentials` *(cannot start a new call)* |
 | **Staff JWT** (HS256) | `POST /api/auth/staff/login` | **Web Console** (`AGENT`, `SUPERVISOR`, `ADMIN`) | Role-gated staff endpoints, SSE `/api/dashboard/stream` (`SUPERVISOR`/`ADMIN`), Socket.IO `/ws/signaling` Agent Socket (`AGENT`) |
+| **Recording playback token** (HS256) | `url` in the answer of `GET /api/calls/:uuid/recording-url` (`SUPERVISOR` only) | **Web Console** `<audio src>` | `GET /api/recordings/:uuid/audio?token=…` only, for that one call, `RECORDING_URL_TTL_SEC` (default 300 s) |
 
 ### Local Dev Wondr Customer Login (`core-sim`, Port `4000`)
 Not part of the production CS backend, but needed during local FE development to mint RS256 Wondr JWTs:
@@ -138,7 +140,7 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 
 ---
 
-## 4. Complete REST Endpoint Reference (50 Endpoints)
+## 4. Complete REST Endpoint Reference (55 Endpoints)
 
 ### 4.1 Health
 
@@ -240,6 +242,23 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 | `PATCH` | `/api/customers/:cif` | `ADMIN` | `200` | `{ fullName?, phone?, wondrUserId? }` | `Customer` |
 | `DELETE` | `/api/customers/:cif` | `ADMIN` | `200` | — | `{ cif: string, deleted: true }` |
 
+### 4.11 Call Recordings (QA)
+
+Consent-gated recordings (Button 1 `GIVEN`, see [`realtime-api.md`](./realtime-api.md) §7). The backend stores them encrypted in object storage ([`rustfs-setup.md`](./rustfs-setup.md)); they are only ever played back through the backend, decrypted on the fly. Every playback link (`ISSUED`) and every first stream of a link (`STREAMED`) is written to `RECORDING_ACCESS`.
+
+| Method | Path | Auth | Status | Query | Response `data` |
+| --- | --- | --- | --- | --- | --- |
+| `GET` | `/api/recordings` | `SUPERVISOR`, `ADMIN` | `200` | `?from=&to=&agentId=&includePurged=false&page=1&pageSize=20` (`from`/`to` are instants on the recording start; purged ones hidden unless `includePurged=true`) | `Page<Recording>` |
+| `GET` | `/api/calls/:uuid/recording` | `SUPERVISOR`, `ADMIN` | `200` / `404` | — | `RecordingDetail` (metadata, consent proof, call timeline with `offsetSec`) |
+| `GET` | `/api/calls/:uuid/recording/access` | `SUPERVISOR`, `ADMIN` | `200` | `?page=1&pageSize=20` | `Page<RecordingAccess>` (newest first) |
+| `GET` | `/api/calls/:uuid/recording-url` | **`SUPERVISOR` only** | `200` / `403` (ADMIN) / `404` / `410` / `503` | — | `{ url, expiresAt }` (`Cache-Control: no-store`) |
+| `GET` | `/api/recordings/:uuid/audio?token=` | Recording playback token | `200` / `206` (Range) / `401` / `410` / `416` / `502` / `503` | `Range: bytes=…` header | `audio/ogg;codecs=opus` bytes (`Accept-Ranges: bytes`, `Cache-Control: no-store`) |
+
+- `url` is **relative** (`/api/recordings/<uuid>/audio?token=…`): prefix it with the API base and set it as `<audio src>`. The token works for that call only, for `RECORDING_URL_TTL_SEC` (default 5 minutes); after that the audio answers `401`, so ask for a new link. A player's many `Range` requests on one link log a single `STREAMED` row.
+- `AGENT` gets `403` on the four staff routes; requests without a valid Bearer token get `401` (the audio route answers `401` to a missing, expired or other-call token). `ADMIN` can list, read metadata and the access log (compliance) but **cannot** get a playback link (`403`), so hide the player for `ADMIN`.
+- Retention: each recording gets `retainUntil = stoppedAt + RECORDING_RETENTION_DAYS` (default 365) when it is stored. After that a backend sweep deletes the audio object and sets `purgedAt`; `recording-url` and the audio then answer `410 GONE`, while metadata, timeline and access log stay.
+- `/internal/sfu/recordings/**` (the SFU's upload webhooks) is **not** a frontend API and must not be reachable through the public reverse proxy.
+
 ---
 
 ## 5. Realtime Contracts
@@ -311,7 +330,7 @@ const callSocket = io(API_BASE, {
 | `restart_ice` | `{ transportId }` | `{ iceParameters }` |
 | `media_connected` | `{ candidateType: "DIRECT" \| "RELAY" }` | `{}` |
 | `media_disconnected` | `{}` | `{}` |
-| `recording_consent` | `{ decision: "GIVEN" \| "DECLINED" }` *(Caller only)* | `{ decision, recordedAt }` |
+| `consent` | `{ callUuid, decision: "GIVEN" \| "DECLINED", textVersion, nonce, deviceInfo? }` *(Caller only, from `consent_prompt`)* | `{ decision }` |
 
 #### Call Socket — Server → Client Events
 
@@ -319,8 +338,9 @@ const callSocket = io(API_BASE, {
 | --- | --- | --- |
 | `call_state` | Caller & Agent | `{ uuid, status, verificationStatus, queuedAt, answeredAt, endedAt, endedBy? }` |
 | `queue_position` | Caller only | `{ uuid, position: number }` |
-| `consent_prompt` | Caller only | `{ uuid, promptText }` *(Recording consent prompt — "Tombol 1")* |
-| `consent_recorded` | Caller & Agent | `{ uuid, decision: "GIVEN" \| "DECLINED", recordedAt }` |
+| `consent_prompt` | Caller only | `{ textVersion, textBody, textHash, nonce }` *(Recording consent prompt — "Tombol 1")* |
+| `consent_recorded` | Caller & Agent | `{ decision: "GIVEN" \| "DECLINED" }` *(consent stored; not yet a recording)* |
+| `recording_state` | Caller & Agent | `{ active: true, startedAt }` \| `{ active: false }`: **drives the REC indicator**. Sent after `RECORDING_STARTED` / `RECORDING_STOPPED` and on (re)join while `ONGOING` |
 | `producer_ready` | Other peer | `{ producerId }` *(Trigger `consume` + `resume_consumer`)* |
 | `peer_connection` | Caller & Agent | `{ side: "CALLER" \| "AGENT", state: "CONNECTED" \| "RECONNECTING" \| "DISCONNECTED" }` |
 | `card_blocked` | Caller & Agent | `{ uuid, cardId, blockRef, blockedAt }` |
@@ -635,5 +655,46 @@ export interface CallbackItem {
   cif: string | null;
   endedAt: string;
   ticketNumber: string | null;
+}
+
+// ---- Call recordings (§4.11) and the REC indicator (§5.2)
+export type RecordingState = { active: true; startedAt: string } | { active: false };
+
+export interface Recording {
+  callUuid: string;
+  agentId: number | null;
+  agentName: string | null;
+  callReason: CallReason;
+  verificationStatus: VerificationStatus;
+  consentTextVersion: string;
+  mimeType: "audio/ogg;codecs=opus";
+  sizeBytes: number;
+  durationSec: number;
+  startedAt: string;
+  stoppedAt: string;
+  retainUntil: string;
+  purgedAt: string | null;
+}
+
+export interface RecordingDetail {
+  recording: Recording;
+  consent: { textVersion: string; textHash: string; decidedAt: string };
+  /** The call's events; offsetSec from recording.startedAt (negative = before the recording started). */
+  timeline: Array<{ type: string; actorType: string; offsetSec: number; detail: string | null }>;
+}
+
+export interface RecordingAccess {
+  action: "ISSUED" | "STREAMED";
+  staffId: number;
+  staffName: string;
+  clientIp: string | null;
+  userAgent: string | null;
+  createdAt: string;
+}
+
+export interface PlaybackUrl {
+  /** Relative: prefix with the API base, use as <audio src>. */
+  url: string;
+  expiresAt: string;
 }
 ```

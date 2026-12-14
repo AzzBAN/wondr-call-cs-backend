@@ -8,6 +8,7 @@
 #   4. coturn    (Surrounding) -> coturn/Dockerfile   -> ghcr.io/azzban/wondr-cs-coturn
 #   5. oracle    (Surrounding) -> container-registry.oracle.com/database/free:23.26.4.0-lite
 #   6. mock      (Demo UI)     -> mock/Dockerfile     -> ghcr.io/azzban/wondr-cs-mock
+#   7. rustfs    (Surrounding) -> rustfs/rustfs:1.0.7 (encrypted call recordings, docs/rustfs-setup.md)
 # ==============================================================================
 
 SHELL := /bin/sh
@@ -50,8 +51,8 @@ DEV_STAFF_PASSWORD ?= DevPassword123!
 	release release-backend release-core-sim release-sfu release-coturn release-mock \
 	pull pull-all pull-oracle \
 	up up-build down down-volumes restart ps images config \
-	up-oracle up-core-sim up-sfu up-coturn up-backend up-mock \
-	logs logs-backend logs-core-sim logs-sfu logs-coturn logs-oracle logs-mock \
+	up-oracle up-core-sim up-sfu up-coturn up-rustfs up-backend up-mock \
+	logs logs-backend logs-core-sim logs-sfu logs-coturn logs-oracle logs-rustfs logs-mock \
 	db-migrate db-status db-seed db-seed-staff \
 	test typecheck
 
@@ -143,7 +144,7 @@ pull-oracle: ## [5] Pull official Oracle Free DB surrounding image
 
 ##@ Full Stack Lifecycle (docker-compose.yml)
 up: ## Start all services (+ auto schema migration) in background
-	@[ -f .env ] || { echo "ERROR: .env not found. Copy .env.example to .env and fill DB_PASSWORD, JWT_SECRET, TURN_SECRET, SFU_API_KEY."; exit 1; }
+	@[ -f .env ] || { echo "ERROR: .env not found. Copy .env.example to .env and fill DB_PASSWORD, JWT_SECRET, TURN_SECRET, SFU_API_KEY, RUSTFS_ACCESS_KEY/RUSTFS_SECRET_KEY (+ recording keys, docs/rustfs-setup.md)."; exit 1; }
 	@echo "==> Starting full stack (SFU_ANNOUNCED_IP=$(RESOLVED_SFU_IP), TURN_ALLOWED_PEER_IPS=$(RESOLVED_TURN_PEERS))"
 	$(COMPOSE) up -d
 
@@ -152,7 +153,7 @@ up-build: build-all up ## Build all 5 custom images, then start the full stack
 down: ## Stop and remove containers (keeps Oracle DB volume)
 	$(COMPOSE) down
 
-down-volumes: ## Stop containers AND delete Oracle DB volume (clean slate)
+down-volumes: ## Stop containers AND delete all volumes: Oracle DB, RustFS recordings, SFU recordings (clean slate)
 	$(COMPOSE) down -v
 
 restart: ## Restart all running stack containers
@@ -176,6 +177,10 @@ up-sfu: ## [3] Start only Media Server SFU surrounding
 
 up-coturn: ## [4] Start only Coturn STUN/TURN surrounding
 	$(COMPOSE) up -d coturn
+
+up-rustfs: ## [7] Start RustFS recording storage + create the bucket (rustfs-init)
+	$(COMPOSE) up -d rustfs
+	$(COMPOSE) run --rm rustfs-init
 
 up-backend: ## [1] Start Main CS Backend (+ its dependencies)
 	$(COMPOSE) up -d backend
@@ -202,17 +207,20 @@ logs-coturn: ## Tail logs from Coturn STUN/TURN
 logs-oracle: ## Tail logs from Oracle DB
 	$(COMPOSE) logs -f oracle
 
+logs-rustfs: ## Tail logs from RustFS recording storage
+	$(COMPOSE) logs -f rustfs
+
 logs-mock: ## Tail logs from Interactive Mockup UI
 	$(COMPOSE) logs -f mock
 
 ##@ Database Migrations & Seeding (via Docker)
-db-migrate: ## Apply pending V1..V5 SQL migrations against Oracle container
+db-migrate: ## Apply pending V1..V6 SQL migrations against Oracle container
 	$(COMPOSE) run --rm migrate
 
 db-status: ## Show migration status (APPLIED / BASELINE / PENDING)
 	$(COMPOSE) run --rm migrate bun scripts/migrate.ts --status
 
-db-seed: ## Load full SIM + UJI dataset (db/00-run-all.sql) and re-apply V1..V5 migrations
+db-seed: ## Load full SIM + UJI dataset (db/00-run-all.sql) and re-apply V1..V6 migrations
 	$(COMPOSE) run --rm migrate bun scripts/run-sql.ts db/00-run-all.sql
 	$(COMPOSE) run --rm migrate
 

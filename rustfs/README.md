@@ -1,5 +1,8 @@
 # RustFS (recording storage)
 
+> Full guide (configuration, verification, production hardening, key rotation, sizing, troubleshooting):
+> [`docs/rustfs-setup.md`](../docs/rustfs-setup.md). This file is the short reference.
+
 S3-compatible object storage for call recordings, the same pattern as `coturn/`. The backend encrypts every
 recording (AES-256-GCM, AAD = call uuid) before writing it, so the bucket only ever holds ciphertext. The
 bucket is private: no public policy, no presigned URLs; playback streams through the backend.
@@ -28,6 +31,8 @@ values as `RUSTFS_*`. The default key `rustfsadmin` is refused by `local-up.sh`,
 
 `docker-compose.yml` runs `rustfs` (no published ports, console off, volume `wondr-cs-rustfs-data`) and the
 `rustfs-init` job that creates the bucket before the backend starts. The backend reaches it at `http://rustfs:9000`.
+The backend waits for `rustfs-init` even with `RECORDING_ENABLED=false`, so set `RUSTFS_*` in `.env` in any case;
+without `S3_*` it falls back to the root key (dev only).
 
 ## Production hardening (not automated)
 

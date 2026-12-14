@@ -18,6 +18,7 @@ Default to using Bun instead of Node.js.
 - `Bun.redis` for Redis. Don't use `ioredis`.
 - `Bun.sql` for Postgres. Don't use `pg` or `postgres.js`.
 - **WebSockets & realtime:** Socket.IO (`socket.io`) mounted on the Express HTTP server at `path: "/ws/signaling"` (`src/signaling/`), paired with a separate `mediasoup` SFU process (`sfu/`) and `coturn` NAT relay (`coturn/`). Supervisor live wallboard uses read-only SSE (`GET /api/dashboard/stream`). See [`docs/realtime-api.md`](docs/realtime-api.md).
+- **Object storage:** `Bun.S3Client` against RustFS (S3-compatible, `rustfs/`), only for consent-gated call recordings, which the backend AES-256-GCM encrypts before writing (`src/gateways/recording-storage/`). Don't add an AWS SDK. Setup/ops: [`docs/rustfs-setup.md`](docs/rustfs-setup.md).
 - Prefer `Bun.file` over `node:fs`'s readFile/writeFile
 - Bun.$`ls` instead of execa.
 
@@ -34,6 +35,9 @@ Default to using Bun instead of Node.js.
 | `bun run db:run <file.sql>` | Run an Oracle SQL script against the configured DB |
 | `DEV_STAFF_PASSWORD=... bun run db:seed-dev-staff` | Create/update loginable dev staff (`agent1`, `agent2`, `supervisor`, `admin`@`dev.local`) |
 | `bun run turn:up` / `turn:down` | Start/stop local `coturn` Docker container using `TURN_SECRET` from `.env` |
+| `bun run storage:up` / `storage:down` | Start (and create bucket `call-recordings`, idempotent) / stop the local RustFS container `cs-rustfs-local` (S3 `127.0.0.1:9000`, console `:9001`) using `RUSTFS_ACCESS_KEY`/`RUSTFS_SECRET_KEY` from `.env`; the volume is kept. Guide: [`docs/rustfs-setup.md`](docs/rustfs-setup.md) |
+| `bun run dev:mock` | Interactive mock UI on `:5173` (`mock/`: agent workspace incl. Recordings tab, mobile client), proxies `/api`, `/ws/signaling`, `/wondr` |
+| `bun run e2e:recording` | Full-stack recording proof (`scripts/e2e-recording.ts`, not part of `bun test`): own backend `:3310` + SFU `:4110` on a **throwaway** Oracle (`E2E_DB_CONNECT_STRING`, default `localhost:1522/FREEPDB1`; refuses the app DB) + local RustFS + Chrome for Testing + ffmpeg |
 | `bun test` | All tests (`tests/**`, mirrors `src/`, `sfu/`, `scripts/`, `core-sim/`); no test needs a DB or `.env` |
 | `bun run typecheck` | `tsc --noEmit`; must pass before finishing a change |
 
@@ -128,7 +132,8 @@ src/
 │   └── index.ts                 # repository singletons + transaction (= withTransaction)
 ├── gateways/
 │   ├── core-banking/            # CoreBankingClient + HttpCoreBankingClient (/mb/**)
-│   ├── media-server/            # MediaServerClient + HttpMediaServerClient (sfu/ control API)
+│   ├── media-server/            # MediaServerClient + HttpMediaServerClient (sfu/ control API, incl. recording arm/stop)
+│   ├── recording-storage/       # RecordingStorage + S3 (Bun.S3Client → RustFS) + recording-cipher.ts (AES-256-GCM WREC1, key rotation)
 │   └── wondr-auth/              # WondrTokenVerifier + JwksWondrTokenVerifier (RS256 JWKS)
 ├── use-cases/                   # [2] one file per domain, one method per use case
 │   ├── app-events.ts            # AppEvent union + AppEventBus (post-commit in-process bus)
@@ -144,16 +149,19 @@ src/
 │   ├── staff.use-cases.ts       # CRUD, availability, WRAP_UP sweep, absent-agent offline
 │   ├── ticket.use-cases.ts      # 5-phase mini-tickets, SLA pause/resume, customer/guest views, callback, expiry sweep
 │   └── index.ts                 # All use-case singletons, appEvents, agentPresence, tokenService
-├── controllers/                 # [3] no Express: auth, call, customer, dashboard, me, realtime, staff, ticket (+ *.dto.ts, http.ts)
-├── policies/                    # [4] requireStaff(...roles), requireCaller, requireCallParticipant, requireCustomer, rate-limit.ts
-├── routes/                      # [4] auth, call, customer, dashboard, me, realtime, staff, ticket + make-callback, make-stream-callback, error-handler, response
+├── controllers/                 # [3] no Express: auth, call, customer, dashboard, me, realtime, recording, staff, ticket (+ *.dto.ts, http.ts)
+├── policies/                    # [4] requireStaff(...roles), requireCaller, requireCallParticipant, requireCustomer, requireSfu (X-Api-Key), requireRecordingToken (?token=), rate-limit.ts
+├── routes/                      # [4] auth, call, customer, dashboard, internal (/internal/sfu/**, never public), me, realtime, recording, staff, ticket + make-callback, make-stream-callback, make-binary-callback (Range), error-handler, response
 ├── signaling/                   # [4/5] Socket.IO server (/ws/signaling), 4-case reconnect tracker (call-connections.ts), keyed-serial.ts
 └── shared/                      # app-error.ts, agent-presence.ts, event-bus.ts, ice-servers.ts, jakarta-day.ts, logger.ts, page.ts, password.ts, phone.ts, sweep.ts, tokens.ts
 sfu/                             # dedicated mediasoup SFU process (index.ts, app.ts, config.ts, media.ts)
+│   └── recording/               # per-leg Ogg Opus recorder, ffmpeg stereo merge, manifest, delivery outbox (→ /internal/sfu/recordings, 24 h retries)
 core-sim/                        # simulated Wondr Core Service (/wondr/auth/**, /mb/**)
 coturn/                          # STUN/TURN server (production + docker-compose.local.yml + local-up.sh)
+rustfs/                          # S3 storage for encrypted recordings (docker-compose.local.yml + local-up.sh); guide docs/rustfs-setup.md
+mock/                            # interactive mock UI (agent.html/ts incl. REC badge + Recordings tab, client.html/ts, server.ts proxy)
 db/migrations/                   # versioned Oracle migrations (V1__init .. V6__recording_access_and_retention)
-scripts/                         # migrate.ts, run-sql.ts, seed-dev-staff.ts
+scripts/                         # migrate.ts, run-sql.ts, seed-dev-staff.ts, e2e-recording.ts (+ e2e/call-peer.ts)
 tests/                           # mirrors src/, sfu/, scripts/, core-sim/ (no DB needed)
 ```
 
@@ -203,17 +211,19 @@ Update this table whenever a piece is written.
 | Area | Status |
 | --- | --- |
 | Frameworks & drivers: `index.ts`, `app.ts`, `config.ts`, `database.ts`, `schema-version.ts`; routes glue (`make-callback`, `make-stream-callback`, `error-handler`, `response`); `controllers/http.ts`; `shared/` | ✅ Done, tested (`tests/app.test.ts`, `tests/shared/`) |
-| Database migrations (`db/migrations/V1..V6`), CLI (`db:migrate`, `db:status`, `db:run`, `db:seed-dev-staff`), local `coturn` (`turn:up`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle |
+| Database migrations (`db/migrations/V1..V6`), CLI (`db:migrate`, `db:status`, `db:run`, `db:seed-dev-staff`), local `coturn` (`turn:up`), local RustFS (`storage:up`/`storage:down`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle; RustFS 1.0.7 health check, bucket init and gateway round trip verified on the local container |
 | Auth & RBAC: HS256 staff/guest/call tokens (`shared/tokens.ts`), Wondr RS256 JWKS (`gateways/wondr-auth/`), `policies/policies.ts`, `policies/rate-limit.ts`, `/api/auth/staff/*`, `/api/guest/session` | ✅ Done, tested (`tests/routes/rbac.test.ts` — full route × actor matrix, `tests/routes/auth.routes.test.ts`, `tests/gateways/wondr-auth/`) |
 | Entities & Repositories: `CallSession`, `Customer`, `Staff` (`SUPERVISOR`, `WRAP_UP`, `AGENT_STATUS_LOG`), `RecordingConsent`, `Ticket` (+ `TICKET_EVENT`), `DashboardRepository` | ✅ Done, tested (`tests/entities/`) + SQL/EXPLAIN PLAN verified on Oracle |
-| Gateways: Core Banking (`HttpCoreBankingClient`), Media Server (`HttpMediaServerClient`), Wondr Auth (`JwksWondrTokenVerifier`) | ✅ Done, tested (`tests/gateways/`) |
-| Dedicated SFU (`sfu/`): `mediasoup` multi-worker server, control API, idle room cleanup | ✅ Done, tested (`tests/sfu/sfu.test.ts` + real Chromium audio proof `tests/sfu/audio.test.ts`) |
+| Gateways: Core Banking (`HttpCoreBankingClient`), Media Server (`HttpMediaServerClient`, incl. recording arm/stop), Wondr Auth (`JwksWondrTokenVerifier`), Recording storage (`s3-recording-storage.ts` + `recording-cipher.ts`, AES-256-GCM `WREC1`, multi-key rotation) | ✅ Done, tested (`tests/gateways/`, `tests/gateways/recording-storage/`, `tests/config.recording.test.ts`) |
+| Dedicated SFU (`sfu/`): `mediasoup` multi-worker server, control API, idle room cleanup; consent-armed recording (`sfu/recording/`: per-leg Ogg Opus, ffmpeg stereo merge, delivery outbox with 24 h retries) | ✅ Done, tested (`tests/sfu/sfu.test.ts`, `tests/sfu/recording/`) + real Chromium audio proofs `tests/sfu/audio.test.ts` (incl. armed mid-call + renewed producer → stereo Ogg Opus, both channels non-silent) |
 | Realtime Signaling (`src/signaling/`, `realtime.use-cases.ts`, `consent.use-cases.ts`): Socket.IO `/ws/signaling`, TURN HMAC credentials, Button-1 consent, 4-case reconnect matrix, agent presence | ✅ Done, tested (`tests/signaling/`, `tests/routes/realtime.routes.test.ts`) + real Chromium Direct & TURN-relay E2E verified. Docs: [`docs/realtime-api.md`](docs/realtime-api.md) |
 | Mini-Tickets (`ticket.use-cases.ts`, `/api/tickets`, `/api/me/tickets`, `/api/guest/tickets/lookup`, `/api/calls/:uuid/callback`) | ✅ Done, tested (`tests/entities/ticket.entity.test.ts`, `tests/use-cases/ticket.use-cases.test.ts`, `tests/routes/ticket.routes.test.ts`) |
-| Call recording HTTP (`recording.controller.ts`, `/api/recordings`, `/api/calls/:uuid/recording*`, `/internal/sfu/recordings/**`, `requireSfu`, `requireRecordingToken`, `make-binary-callback.ts` Range) | ✅ Done, tested (`tests/routes/recording.routes.test.ts`, `internal.routes.test.ts`, `rbac.test.ts`) |
 | Supervisor Dashboard (`dashboard.use-cases.ts`, `dashboard-stream.ts`, `/api/dashboard/stream` SSE, `/snapshot`, `/callbacks`) | ✅ Done, tested (`tests/use-cases/dashboard*.test.ts`, `tests/routes/dashboard.routes.test.ts`) |
 | `core-sim/` | ✅ Done, tested (`tests/core-sim/core-sim.test.ts`; `/health`, `/mb/**`, `/wondr/auth/**`, `/wondr/.well-known/jwks.json`) |
-| Call recording foundation (V6 migration `RECORDING_ACCESS` + retention columns, `CallRecording` entity, `call-recordings.repo.ts`, `RECORDING_STARTED`/`STOPPED` events on `CallSession`) | ✅ Done, tested (`tests/entities/call-recording.entity.test.ts`) + SQL verified on Oracle. Recording use cases + signaling `recording_state` (`recording.use-cases.ts`, consent post-commit arming, re-arm/retention sweeps): ✅ Done, tested (`tests/use-cases/recording.use-cases.test.ts`, `tests/signaling/`). Routes: 🚧 in progress |
+| Call recording, data (V6 migration `RECORDING_ACCESS` + retention columns, `CallRecording` entity, `call-recordings.repo.ts`, `RECORDING_STARTED`/`STOPPED` events on `CallSession`) | ✅ Done, tested (`tests/entities/call-recording.entity.test.ts`) + SQL verified on Oracle |
+| Call recording, use cases + signaling (`recording.use-cases.ts`: consent post-commit arming, SFU ingest/failure webhooks, QA list/detail/access, audited playback, re-arm + retention sweeps; `recording_state` to CALLER & AGENT) | ✅ Done, tested (`tests/use-cases/recording.use-cases.test.ts`, `tests/signaling/`) |
+| Call recording, HTTP (`recording.controller.ts`, `/api/recordings`, `/api/calls/:uuid/recording*`, `/internal/sfu/recordings/**`, `requireSfu`, `requireRecordingToken`, `make-binary-callback.ts` Range) | ✅ Done, tested (`tests/routes/recording.routes.test.ts`, `tests/routes/internal.routes.test.ts`, `tests/routes/rbac.test.ts`). Docs: [`docs/api-contract.md`](docs/api-contract.md) §4.11, `docs/openapi.yaml` |
+| Call recording, end to end + ops (`bun run e2e:recording` on throwaway Oracle + RustFS + SFU + Chromium; mock REC badge + Recordings tab; Postman "Recordings (QA)" folder) | ✅ Done, verified (66/66 e2e checks). Setup & operations guide: [`docs/rustfs-setup.md`](docs/rustfs-setup.md) |
 | Phase 2+: `CallFeedback`, `CallQuality`, reports, Redis, Kafka | ⬜ Out of scope for Phase 1.5 (tables created by V2/V3 migrations) |
 
 ## Business rules (entities)
