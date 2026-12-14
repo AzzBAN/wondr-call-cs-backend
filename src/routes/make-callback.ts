@@ -13,6 +13,8 @@ export function toHttpRequest(req: Request): HttpRequest {
     staffId: req.staffId ?? null,
     staffRole: req.staffRole ?? null,
     caller: req.caller ?? null,
+    recording: req.recording ?? null,
+    headers: Object.fromEntries(Object.entries(req.headers).filter((e): e is [string, string] => typeof e[1] === "string")),
     ip: req.ip ?? "unknown",
   };
 }
@@ -27,7 +29,8 @@ export function makeCallback(controller: Controller): RequestHandler {
   return async (req, res, next) => {
     try {
       const { statusCode, body } = await controller(toHttpRequest(req));
-      sendSuccess(res, body, statusCode);
+      if (statusCode === 204) res.status(204).end(); // no body, so no envelope
+      else sendSuccess(res, body, statusCode);
     } catch (err) {
       next(err);
     }

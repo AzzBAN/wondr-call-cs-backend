@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { StaffRole } from "../entities/staff/staff.entity";
 import { AppError, forbidden, unauthorized } from "../shared/app-error";
+import type { RecordingClaims } from "../shared/tokens";
 import type { CallerIdentity, CustomerIdentity } from "../use-cases/call.use-cases";
 
 /**
@@ -19,6 +20,10 @@ export type HttpRequest = {
   staffRole: StaffRole | null;
   /** App user placing the call, set by a caller policy (policies/). null on routes without one. */
   caller: CallerIdentity | null;
+  /** Playback token of a recording, set by `requireRecordingToken`. null on routes without one. */
+  recording: RecordingClaims | null;
+  /** Request headers, names in lower case (a repeated header is left out). */
+  headers: Readonly<Record<string, string | undefined>>;
   /** Client address (`req.ip`; honours `config.trustProxyHops`, never a spoofed X-Forwarded-For otherwise). */
   ip: string;
 };
@@ -27,6 +32,10 @@ export type HttpRequest = {
 export type HttpResponse = { statusCode: number; body: unknown };
 
 export type Controller = (req: HttpRequest) => Promise<HttpResponse>;
+
+/** The bytes a binary route sends. routes/make-binary-callback.ts adds Range support. */
+export type BinaryResponse = { bytes: Uint8Array; mimeType: string };
+export type BinaryController = (req: HttpRequest) => Promise<BinaryResponse>;
 
 /** One server-sent event. `data` is a single line (JSON); routes/make-stream-callback.ts writes it as `id:`/`event:`/`data:` lines. */
 export type StreamFrame = { id: number; event: string; data: string };

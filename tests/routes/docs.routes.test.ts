@@ -7,8 +7,10 @@ import { makeAuthRoutes } from "../../src/routes/auth.routes";
 import { makeCallRoutes } from "../../src/routes/call.routes";
 import { makeCustomerRoutes } from "../../src/routes/customer.routes";
 import { makeDashboardRoutes } from "../../src/routes/dashboard.routes";
+import { makeInternalRoutes } from "../../src/routes/internal.routes";
 import { makeMeRoutes } from "../../src/routes/me.routes";
 import { makeTurnRoutes } from "../../src/routes/realtime.routes";
+import { makeCallRecordingRoutes, makeRecordingRoutes } from "../../src/routes/recording.routes";
 import { makeStaffRoutes } from "../../src/routes/staff.routes";
 import { makeGuestTicketRoutes, makeTicketRoutes } from "../../src/routes/ticket.routes";
 
@@ -95,6 +97,8 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
       requireCaller: pass,
       requireCallParticipant: pass,
       requireCustomer: pass,
+      requireSfu: pass,
+      requireRecordingToken: pass,
       limitStaffLogin: [pass],
       limitGuestSession: [pass],
       limitTicketLookup: [pass],
@@ -104,6 +108,9 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
       ["/api", makeAuthRoutes({ controller: stubController, policies: stubPolicies })],
       ["/api/customers", makeCustomerRoutes({ controller: stubController, policies: stubPolicies })],
       ["/api/calls", makeCallRoutes({ controller: stubController, realtimeController: stubController, ticketController: stubController, policies: stubPolicies })],
+      ["/api/calls", makeCallRecordingRoutes({ controller: stubController, policies: stubPolicies })],
+      ["/api/recordings", makeRecordingRoutes({ controller: stubController, policies: stubPolicies })],
+      ["/internal/sfu/recordings", makeInternalRoutes({ controller: stubController, policies: stubPolicies, maxBytes: 1024 })],
       ["/api/me", makeMeRoutes({ controller: stubController, ticketController: stubController, policies: stubPolicies })],
       ["/api/staff", makeStaffRoutes({ controller: stubController, callController: stubController, policies: stubPolicies })],
       ["/api/turn-credentials", makeTurnRoutes({ controller: stubController, policies: stubPolicies })],
@@ -121,7 +128,7 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
     const extraInSpec = [...specRoutes].filter((r) => !appRoutes.has(r)).sort();
     expect(missingInSpec).toEqual([]);
     expect(extraInSpec).toEqual([]);
-    expect(specRoutes.size).toBe(50);
+    expect(specRoutes.size).toBe(57);
   });
 
   test("serves Swagger UI, OpenAPI YAML, and static assets outside production", async () => {

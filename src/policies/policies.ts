@@ -1,6 +1,8 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Request, RequestHandler, Response } from "express";
 import type { StaffRole } from "../entities/staff/staff.entity";
-import { forbidden, unauthorized } from "../shared/app-error";
+import { AppError, forbidden, unauthorized } from "../shared/app-error";
+import type { TokenService } from "../shared/tokens";
 import type { AuthUseCases } from "../use-cases/auth.use-cases";
 import { clientIpKey, makeRateLimiter, rateLimit } from "./rate-limit";
 
@@ -18,6 +20,10 @@ export type RateLimitConfig = {
 export type PoliciesDeps = {
   authUseCases: Pick<AuthUseCases, "authenticateStaff" | "authenticateCaller">;
   rateLimits: RateLimitConfig;
+  /** What requireRecordingToken verifies playback tokens with. Without it that policy always answers 401. */
+  tokens?: Pick<TokenService, "verifyRecordingToken">;
+  /** The SFU webhook key (`SFU_WEBHOOK_KEY`). Without `enabled` and a key, requireSfu always refuses. */
+  recording?: { enabled: boolean; webhookKey: string };
   clock?: () => Date;
 };
 
@@ -37,6 +43,16 @@ export type Policies = {
   requireCallParticipant: RequestHandler;
   /** Wondr token only: guests and call tokens get 403. Sets `req.caller`. */
   requireCustomer: RequestHandler;
+  /**
+   * The SFU's webhook key in `X-Api-Key`, compared in constant time (POST /internal/sfu/**). 503 when recording is
+   * disabled or no key is configured: a missing key never means "open".
+   */
+  requireSfu: RequestHandler;
+  /**
+   * Playback token of a recording in `?token=` (an `<audio>` element cannot send a header), issued for the call
+   * in the path. Sets `req.recording`. Only these routes read a token from the URL.
+   */
+  requireRecordingToken: RequestHandler;
   /** Limits for POST /api/auth/staff/login, per client address. */
   limitStaffLogin: RequestHandler[];
   /** Limits for POST /api/guest/session: per client address, then per device id. */
@@ -62,7 +78,15 @@ function deny(res: Response) {
   return unauthorized("Authentication required");
 }
 
-export function makePolicies({ authUseCases, rateLimits, clock = () => new Date() }: PoliciesDeps): Policies {
+/** Constant-time comparison via equal-length SHA-256 digests. */
+function sameSecret(expected: string, provided: string | undefined): boolean {
+  if (!provided) return false;
+  const a = createHash("sha256").update(expected).digest();
+  const b = createHash("sha256").update(provided).digest();
+  return timingSafeEqual(a, b);
+}
+
+export function makePolicies({ authUseCases, rateLimits, tokens, recording, clock = () => new Date() }: PoliciesDeps): Policies {
   const { windowMs } = rateLimits;
   const byIp = (req: Request) => clientIpKey(req.ip);
   const byDevice = (req: Request) => {
@@ -121,6 +145,19 @@ export function makePolicies({ authUseCases, rateLimits, clock = () => new Date(
       next();
     },
     requireCustomer: callerPolicy(true),
+    requireSfu(req, _res, next) {
+      if (!recording?.enabled || recording.webhookKey.length === 0) throw new AppError("SERVICE_UNAVAILABLE", "Call recording is disabled");
+      if (!sameSecret(recording.webhookKey, req.header("x-api-key"))) throw unauthorized("Invalid or missing X-Api-Key");
+      next();
+    },
+    async requireRecordingToken(req, res, next) {
+      const token: unknown = req.query.token;
+      const claims = typeof token === "string" && tokens ? await tokens.verifyRecordingToken(token) : null;
+      // The token is for one call: it never opens another one's audio.
+      if (claims === null || claims.callUuid !== req.params.uuid) throw deny(res);
+      req.recording = { callUuid: claims.callUuid, staffId: claims.staffId, tokenId: claims.tokenId };
+      next();
+    },
     limitStaffLogin: [rateLimit(makeRateLimiter({ limit: rateLimits.staffLoginPerIp, windowMs, clock }), byIp)],
     limitGuestSession: [
       rateLimit(makeRateLimiter({ limit: rateLimits.guestSessionPerIp, windowMs, clock }), byIp),
