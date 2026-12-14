@@ -31,8 +31,23 @@ export class FakeRecordingConsentRepository implements RecordingConsentRepositor
     this.undo.push(() => void (this.rows = this.rows.filter((r) => r !== row)));
   }
 
+  async findGivenConsent(_tx: Tx | null, callId: number): Promise<{ id: number; decision: "GIVEN" } | null> {
+    const row = this.rows.find((r) => r.callId === callId && r.decision === "GIVEN");
+    return row ? { id: row.id!, decision: "GIVEN" } : null;
+  }
+
   async findDecisionByCallId(callId: number): Promise<ConsentDecision | null> {
     return this.rows.find((r) => r.callId === callId)?.decision ?? null;
+  }
+
+  async findConsentProof(callId: number) {
+    const row = this.rows.find((r) => r.callId === callId);
+    return row ? { id: row.id!, decision: row.decision, textVersion: row.textVersion, textHash: row.textHash, decidedAt: row.createdAt } : null;
+  }
+
+  /** GIVEN consents with their time, for FakeCallSessionRepository.givenConsents. */
+  givenConsents() {
+    return this.rows.filter((r) => r.decision === "GIVEN").map((r) => ({ callId: r.callId, createdAt: r.createdAt }));
   }
 
   async findCurrentText(now: Date): Promise<ConsentText | null> {

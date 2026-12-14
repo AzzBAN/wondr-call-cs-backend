@@ -42,7 +42,7 @@ describe("HttpMediaServerClient requests", () => {
       return new Response(null, { status: 204 });
     });
 
-    expect(await client.openRoom("CALL/1")).toEqual({ rtpCapabilities: { codecs: [] } });
+    expect(await client.openRoom("CALL/1")).toEqual({ rtpCapabilities: { codecs: [] }, created: true });
     expect(await client.createTransport(peer, "recv")).toEqual(transportBody);
     await client.connectTransport(peer, "t1", { role: "client" });
     expect(await client.restartIce(peer, "t1")).toEqual({ iceParameters: { usernameFragment: "u2", password: "p2" } });
@@ -134,6 +134,44 @@ describe("HttpMediaServerClient errors", () => {
   test("isPeerConnected does not swallow other failures", async () => {
     const { client } = clientWith(() => json({}, 500));
     await expect(client.isPeerConnected(peer)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+  });
+});
+
+describe("HttpMediaServerClient recording calls", () => {
+  test("openRoom reports created from 201 vs 200", async () => {
+    const created = clientWith(() => json({ rtpCapabilities: {} }, 201));
+    expect((await created.client.openRoom("c1")).created).toBe(true);
+    const existing = clientWith(() => json({ rtpCapabilities: {} }, 200));
+    expect((await existing.client.openRoom("c1")).created).toBe(false);
+  });
+
+  test("startRecording: path, body, 201 = created, 200 = already armed", async () => {
+    const first = clientWith(() => json({ startedAt: "2026-12-07T08:00:00.000Z" }, 201));
+    expect(await first.client.startRecording("CALL/1", 42)).toEqual({ startedAt: new Date("2026-12-07T08:00:00Z"), created: true });
+    expect(first.sent[0]!.init.method).toBe("PUT");
+    expect(first.sent[0]!.url).toBe("http://sfu.test/rooms/CALL%2F1/recording");
+    expect(JSON.parse(first.sent[0]!.init.body as string)).toEqual({ consentId: 42 });
+    expect((first.sent[0]!.init.headers as Record<string, string>)["X-API-Key"]).toBe("k-1234567890abcdef");
+
+    const again = clientWith(() => json({ startedAt: "2026-12-07T08:00:00.000Z" }, 200));
+    expect((await again.client.startRecording("c1", 42)).created).toBe(false);
+  });
+
+  test("startRecording maps 404, 409 and 503 and rejects a malformed answer", async () => {
+    const answer = (status: number, code: string) => clientWith(() => json(errorBody(code, "msg"), status)).client;
+    await expect(answer(404, "NOT_FOUND").startRecording("c1", 1)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(answer(409, "CONFLICT").startRecording("c1", 1)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(answer(503, "SERVICE_UNAVAILABLE").startRecording("c1", 1)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE", status: 503 });
+    const weird = clientWith(() => json({ startedAt: "yesterday" }, 201)).client;
+    await expect(weird.startRecording("c1", 1)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+  });
+
+  test("stopRecording is DELETE .../recording, idempotent on 404, 503 on failure", async () => {
+    const ok = clientWith(() => new Response(null, { status: 202 }));
+    await ok.client.stopRecording("CALL/1");
+    expect(`${ok.sent[0]!.init.method} ${ok.sent[0]!.url}`).toBe("DELETE http://sfu.test/rooms/CALL%2F1/recording");
+    await clientWith(() => json(errorBody("NOT_FOUND", "no room"), 404)).client.stopRecording("c1");
+    await expect(clientWith(() => json({}, 500)).client.stopRecording("c1")).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
   });
 });
 

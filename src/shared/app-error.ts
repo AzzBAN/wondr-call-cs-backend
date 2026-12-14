@@ -10,6 +10,7 @@ export const ERROR_STATUS = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  GONE: 410,
   PAYLOAD_TOO_LARGE: 413,
   TOO_MANY_REQUESTS: 429,
   INTERNAL_ERROR: 500,
@@ -53,3 +54,4 @@ export const tooManyRequests = (message = "Too many requests", options?: AppErro
   new AppError("TOO_MANY_REQUESTS", message, options);
 export const upstreamError = (message: string, options?: AppErrorOptions) =>
   new AppError("UPSTREAM_ERROR", message, options);
+export const gone = (message: string, options?: AppErrorOptions) => new AppError("GONE", message, options);

@@ -43,8 +43,25 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     return row ? CallSession.restore(row.call.snapshot(), row.failed) : null;
   }
 
-  async findNextQueued(_tx: Tx) {
-    const queued = [...this.rows.values()].filter(({ call }) => call.status === "QUEUED");
+  /**
+   * The AGENT side of findNextQueued's join: ids of active AVAILABLE agents. null (default) skips the check, so
+   * tests that have no staff fake see every QUEUED call.
+   */
+  availableAgentIds: (() => number[]) | null = null;
+
+  /** Whether `agentId` REJECTED call `callId` after `since` (the CALL_EVENT side of the cooldown). */
+  hasRejected(callId: number, agentId: number, since: Date): boolean {
+    return this.events.some(
+      ({ callId: id, event }) =>
+        id === callId && event.type === "REJECTED" && "id" in event.actor && event.actor.id === agentId && event.occurredAt.getTime() > since.getTime(),
+    );
+  }
+
+  async findNextQueued(_tx: Tx, { rejectedSince }: { rejectedSince: Date }) {
+    const agents = this.availableAgentIds?.() ?? null;
+    const queued = [...this.rows.values()].filter(
+      ({ call }) => call.status === "QUEUED" && (agents === null || agents.some((agentId) => !this.hasRejected(call.id!, agentId, rejectedSince))),
+    );
     queued.sort((a, b) => {
       const pa = isPriorityReason(a.call.callReason) ? 0 : 1;
       const pb = isPriorityReason(b.call.callReason) ? 0 : 1;
@@ -227,6 +244,35 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     return [...this.rows.values()]
       .filter(({ call }) => call.status === "ONGOING" && call.candidateType !== null)
       .map(({ call }) => ({ uuid: call.uuid.value, agentId: call.agentId! }));
+  }
+
+  async findRecordingFlag(callUuid: string) {
+    const id = this.rows.get(callUuid)?.call.id;
+    const latest = this.events.filter((e) => e.callId === id && (e.event.type === "RECORDING_STARTED" || e.event.type === "RECORDING_STOPPED")).at(-1);
+    return latest?.event.type === "RECORDING_STARTED" ? { active: true, startedAt: latest.event.occurredAt } : { active: false, startedAt: null };
+  }
+
+  /**
+   * The RECORDING_CONSENT side of listUnarmedRecordings' join: GIVEN consents with their time. null (default) means
+   * none. Point it at a FakeRecordingConsentRepository's rows.
+   */
+  givenConsents: (() => { callId: number; createdAt: Date }[]) | null = null;
+
+  async listUnarmedRecordings({ consentBefore, limit }: { consentBefore: Date; limit: number }) {
+    const consents = (this.givenConsents?.() ?? []).filter((c) => c.createdAt.getTime() <= consentBefore.getTime());
+    consents.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.callId - b.callId);
+    const uuids: string[] = [];
+    for (const consent of consents) {
+      const row = [...this.rows.values()].find(({ call }) => call.id === consent.callId);
+      if (!row || row.call.status !== "ONGOING") continue;
+      if (this.events.some((e) => e.callId === consent.callId && e.event.type === "RECORDING_STARTED")) continue;
+      uuids.push(row.call.uuid.value);
+    }
+    return uuids.slice(0, limit);
+  }
+
+  async findUuidById(callId: number) {
+    return [...this.rows.values()].find(({ call }) => call.id === callId)?.call.uuid.value ?? null;
   }
 
   /** Simulates dispatch in isolated call tests without recording RINGING in `events`. */

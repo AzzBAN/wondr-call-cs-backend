@@ -66,6 +66,7 @@ export type SignalingDeps = {
     | "joinCall"
     | "getIncomingCall"
     | "getAgentRingingCall"
+    | "getRecordingState"
     | "getRtpCapabilities"
     | "createTransport"
     | "connectTransport"
@@ -140,6 +141,10 @@ const callRoom = (uuid: string) => `call:${uuid}`;
 const callSideRoom = (uuid: string, role: CallSide) => `call:${uuid}:${role}`;
 const agentRoom = (staffId: number) => `agent:${staffId}`;
 const otherSide = (role: CallSide): CallSide => (role === "CALLER" ? "AGENT" : "CALLER");
+
+/** `recording_state` payload: drives the REC badge on both sides (R3). */
+const recordingStatePayload = (state: { active: boolean; startedAt: Date | null }) =>
+  state.active && state.startedAt !== null ? { active: true, startedAt: state.startedAt.toISOString() } : { active: false };
 
 const defaultTimers: Timers = {
   setTimeout(fn, ms) {
@@ -433,7 +438,18 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
           socket.emit("queue_position", { position: entry.position });
         }
       });
-    } else if (role === "CALLER" && initialCall.status === "ONGOING") {
+    }
+
+    if (initialCall.status === "ONGOING") {
+      // Both sides show the REC badge, so both get the current state on (re)join.
+      busSerial.runDetached(`join:${socket.id}`, "emit initial recording state", async () => {
+        const state = await realtimeUseCases.getRecordingState({ uuid: callUuid });
+        if (closed || !socket.connected) return;
+        socket.emit("recording_state", recordingStatePayload(state));
+      });
+    }
+
+    if (role === "CALLER" && initialCall.status === "ONGOING") {
       busSerial.runDetached(`join:${socket.id}`, "emit initial consent state", async () => {
         const state = await consentUseCases.getConsentState({ callUuid });
         if (closed || !socket.connected) return;
@@ -618,6 +634,16 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
           io.to(callRoom(call.uuid)).emit("consent_recorded", { decision: "GIVEN" });
         } else if (cause === "RECORDING_CONSENT_DECLINED") {
           io.to(callRoom(call.uuid)).emit("consent_recorded", { decision: "DECLINED" });
+        }
+
+        if (cause === "RECORDING_STARTED" || cause === "RECORDING_STOPPED") {
+          // Read back the flag (it carries startedAt); queued per call so a start and a stop arrive in order.
+          busSerial.runDetached(`call:${call.uuid}`, "emit recording_state", async () => {
+            if (closed) return;
+            const state = await realtimeUseCases.getRecordingState({ uuid: call.uuid });
+            if (closed) return;
+            io.to(callRoom(call.uuid)).emit("recording_state", recordingStatePayload(state));
+          });
         }
 
         if (cause === "RINGING" && call.agentId !== null) {

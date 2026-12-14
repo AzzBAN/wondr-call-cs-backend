@@ -87,6 +87,7 @@ type HarnessOptions = {
   ringingByAgent?: Map<number, AgentIncomingCall>;
   ongoingWithMedia?: { uuid: string; agentId: number }[];
   sfuConnected?: boolean;
+  recordingByCall?: Map<string, { active: boolean; startedAt: Date | null }>;
 };
 
 async function createHarness(opts: HarnessOptions = {}) {
@@ -103,6 +104,7 @@ async function createHarness(opts: HarnessOptions = {}) {
   const consentByCall = opts.consentByCall ?? new Map<string, ConsentState>();
   const ringingByAgent = opts.ringingByAgent ?? new Map<number, AgentIncomingCall>();
   const ongoingWithMedia = opts.ongoingWithMedia ?? [];
+  const recordingByCall = opts.recordingByCall ?? new Map<string, { active: boolean; startedAt: Date | null }>();
 
   const log: string[] = [];
   const recordedConsents: RecordConsentInput[] = [];
@@ -190,6 +192,9 @@ async function createHarness(opts: HarnessOptions = {}) {
       },
       async getAgentRingingCall({ agentId }) {
         return ringingByAgent.get(agentId) ?? null;
+      },
+      async getRecordingState({ uuid }) {
+        return recordingByCall.get(uuid) ?? { active: false, startedAt: null };
       },
       async getRtpCapabilities({ claims }) {
         if (forceInternalErrorOn === "get_rtp_capabilities") throw new Error("sensitive db stack trace");
@@ -340,6 +345,7 @@ async function createHarness(opts: HarnessOptions = {}) {
     staff,
     consentByCall,
     ringingByAgent,
+    recordingByCall,
     log,
     recordedConsents,
     setQueuePositions: (next: { uuid: string; position: number }[]) => {
@@ -975,3 +981,72 @@ describe("reconnect grace, startup recovery & graceful shutdown", () => {
 function clockDate(offsetMs: number): Date {
   return new Date(T0.getTime() + offsetMs);
 }
+
+describe("recording_state (REC badge, R3)", () => {
+  test("RECORDING_STARTED and RECORDING_STOPPED reach both the caller and the agent", async () => {
+    const h = await createHarness();
+    activeCleanup = h.cleanup;
+
+    const callerToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "CALLER", deviceId: "dev-caller-1", staffId: null })).token;
+    const agentToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "AGENT", deviceId: "staff-10", staffId: 10 })).token;
+    const callerStates: unknown[] = [];
+    const agentStates: unknown[] = [];
+    const caller = h.connect({ token: callerToken });
+    const agent = h.connect({ token: agentToken });
+    caller.on("recording_state", (s: unknown) => callerStates.push(s));
+    agent.on("recording_state", (s: unknown) => agentStates.push(s));
+    // Joining an ONGOING call that is not recorded yet: the badge starts off.
+    await until(() => callerStates.length === 1 && agentStates.length === 1, "recording_state on join");
+    expect(callerStates[0]).toEqual({ active: false });
+    expect(agentStates[0]).toEqual({ active: false });
+
+    const startedAt = new Date(T0.getTime() + 7_000);
+    h.recordingByCall.set("CALL-01", { active: true, startedAt });
+    h.appEvents.publish({ type: "CALL_CHANGED", cause: "RECORDING_STARTED", call: sampleCall() });
+    await until(() => callerStates.length === 2 && agentStates.length === 2, "recording_state active on both sides");
+    expect(callerStates[1]).toEqual({ active: true, startedAt: startedAt.toISOString() });
+    expect(agentStates[1]).toEqual({ active: true, startedAt: startedAt.toISOString() });
+
+    h.recordingByCall.set("CALL-01", { active: false, startedAt: null });
+    h.appEvents.publish({ type: "CALL_CHANGED", cause: "RECORDING_STOPPED", call: sampleCall() });
+    await until(() => callerStates.length === 3 && agentStates.length === 3, "recording_state inactive on both sides");
+    expect(callerStates[2]).toEqual({ active: false });
+    expect(agentStates[2]).toEqual({ active: false });
+  });
+
+  test("a caller and an agent that (re)join an ONGOING call get the current recording_state", async () => {
+    const startedAt = new Date(T0.getTime() + 9_000);
+    const h = await createHarness({ recordingByCall: new Map([["CALL-01", { active: true, startedAt }]]) });
+    activeCleanup = h.cleanup;
+
+    const callerToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "CALLER", deviceId: "dev-caller-1", staffId: null })).token;
+    const agentToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "AGENT", deviceId: "staff-10", staffId: 10 })).token;
+
+    for (const token of [callerToken, agentToken, callerToken]) {
+      const states: unknown[] = [];
+      const socket = h.connect({ token });
+      socket.on("recording_state", (s: unknown) => states.push(s));
+      await until(() => states.length === 1, "recording_state on join");
+      expect(states[0]).toEqual({ active: true, startedAt: startedAt.toISOString() });
+      socket.disconnect();
+    }
+  });
+
+  test("a call that is not ONGOING gets no recording_state on join", async () => {
+    const h = await createHarness({
+      calls: new Map([["CALL-01", sampleCall({ status: "QUEUED", agentId: null, answeredAt: null })]]),
+      recordingByCall: new Map([["CALL-01", { active: true, startedAt: T0 }]]),
+    });
+    activeCleanup = h.cleanup;
+
+    const callerToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "CALLER", deviceId: "dev-caller-1", staffId: null })).token;
+    const states: unknown[] = [];
+    const socket = h.connect({ token: callerToken });
+    socket.on("recording_state", (s: unknown) => states.push(s));
+    const callStates: unknown[] = [];
+    socket.on("call_state", (s: unknown) => callStates.push(s));
+    await until(() => callStates.length === 1, "call_state on join");
+    await h.signaling.idle();
+    expect(states).toEqual([]);
+  });
+});

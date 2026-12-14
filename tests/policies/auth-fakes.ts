@@ -10,6 +10,7 @@ import { makePolicies, type Policies, type RateLimitConfig } from "../../src/pol
 
 export const T0 = new Date("2026-12-07T08:00:00Z");
 export const TEST_SECRET = "test-secret-test-secret-test-secret-123";
+export const SFU_WEBHOOK_KEY = "sfu-webhook-key-0123456789";
 export const fakeTx = {} as Tx;
 
 /** Fast stand-in for BCrypt that records every verification. */
@@ -118,7 +119,7 @@ export function makeAuthKit(rateLimits: RateLimitConfig = TEST_RATE_LIMITS) {
     clock: () => clock.now,
   };
   const authUseCases = makeAuthUseCases(deps);
-  const policies: Policies = makePolicies({ authUseCases, rateLimits, clock: () => clock.now });
+  const policies: Policies = makePolicies({ authUseCases, rateLimits, tokens, recording: { enabled: true, webhookKey: SFU_WEBHOOK_KEY }, clock: () => clock.now });
 
   let nextId = 1;
   return {

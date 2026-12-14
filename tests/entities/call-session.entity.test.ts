@@ -379,6 +379,34 @@ describe("consent and ticket events", () => {
   });
 });
 
+describe("staff tickets need a known caller", () => {
+  test("an answered guest must be verified first; LOGGED_IN and VERIFIED pass, also after the call ended", () => {
+    const unverified = ongoingGuest();
+    expect(() => unverified.assertCanCreateStaffTicket()).toThrow(CallerNotVerified);
+
+    const locked = ongoingGuest();
+    for (let i = 0; i < 3; i++) locked.recordVerificationFailure(AGENT, at(10 + i));
+    expect(() => locked.assertCanCreateStaffTicket()).toThrow(CallerNotVerified);
+
+    const verified = ongoingGuest();
+    verified.recordVerificationSuccess(AGENT, 42, at(10));
+    verified.endByAgent(AGENT, at(20));
+    expect(() => verified.assertCanCreateStaffTicket()).not.toThrow();
+
+    const logged = authCall();
+    logged.ring(AGENT, at(1));
+    logged.answer(AGENT, at(5));
+    expect(() => logged.assertCanCreateStaffTicket()).not.toThrow();
+  });
+
+  test("a call nobody answered had nobody to verify: a callback ticket is allowed", () => {
+    const missed = guestCall();
+    missed.markMissed(at(30));
+    expect(() => missed.assertCanCreateStaffTicket()).not.toThrow();
+    expect(() => guestCall().assertCanCreateStaffTicket()).not.toThrow(); // still QUEUED
+  });
+});
+
 describe("changed columns (what the repository may UPDATE)", () => {
   const stored = () => CallSession.restore(ongoingGuest().snapshot(), 0);
 
@@ -409,5 +437,33 @@ describe("changed columns (what the repository may UPDATE)", () => {
     call.updateNotes(AGENT, "x");
     call.markSaved(1);
     expect(call.changedColumns()).toEqual([]);
+  });
+});
+
+describe("recording events", () => {
+  test("recordRecordingStarted on an ongoing call records RECORDING_STARTED by SYSTEM", () => {
+    const call = ongoingGuest();
+    call.recordRecordingStarted(at(10));
+    expect(call.pullEvents()).toEqual([{ type: "RECORDING_STARTED", actor: { type: "SYSTEM" }, detail: null, occurredAt: at(10) }]);
+  });
+
+  test("recordRecordingStarted is refused unless the call is ONGOING", () => {
+    expect(() => authCall().recordRecordingStarted(at(1))).toThrow(CallNotOngoing);
+    const ended = ongoingGuest();
+    ended.endByAgent(AGENT, at(20));
+    expect(() => ended.recordRecordingStarted(at(21))).toThrow(CallNotOngoing);
+  });
+
+  test("recordRecordingStopped records the result and a bounded detail, in any status", () => {
+    const call = ongoingGuest();
+    call.endByAgent(AGENT, at(20));
+    call.pullEvents();
+    call.recordRecordingStopped("STORED", "  ok  ", at(25));
+    call.recordRecordingStopped("FAILED", "x".repeat(500), at(26));
+    call.recordRecordingStopped("EMPTY", null, at(27));
+    const [stored, failed, empty] = call.pullEvents();
+    expect(stored).toMatchObject({ type: "RECORDING_STOPPED", actor: { type: "SYSTEM" }, detail: "result=STORED;ok" });
+    expect(failed!.detail).toBe(`result=FAILED;${"x".repeat(200)}`);
+    expect(empty!.detail).toBe("result=EMPTY");
   });
 });

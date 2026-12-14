@@ -8,6 +8,7 @@ import { makeCustomerController } from "../../src/controllers/customer.controlle
 import { makeDashboardController } from "../../src/controllers/dashboard.controller";
 import { makeMeController } from "../../src/controllers/me.controller";
 import { makeRealtimeController } from "../../src/controllers/realtime.controller";
+import { makeRecordingController } from "../../src/controllers/recording.controller";
 import { makeStaffController } from "../../src/controllers/staff.controller";
 import { makeTicketController } from "../../src/controllers/ticket.controller";
 import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
@@ -17,7 +18,9 @@ import { makeCallRoutes } from "../../src/routes/call.routes";
 import { makeCustomerRoutes } from "../../src/routes/customer.routes";
 import { makeDashboardRoutes } from "../../src/routes/dashboard.routes";
 import { makeMeRoutes } from "../../src/routes/me.routes";
+import { makeInternalRoutes } from "../../src/routes/internal.routes";
 import { makeTurnRoutes } from "../../src/routes/realtime.routes";
+import { makeCallRecordingRoutes, makeRecordingRoutes } from "../../src/routes/recording.routes";
 import { makeStaffRoutes } from "../../src/routes/staff.routes";
 import { makeGuestTicketRoutes, makeTicketRoutes } from "../../src/routes/ticket.routes";
 import { AppError } from "../../src/shared/app-error";
@@ -25,9 +28,10 @@ import { setupLogger } from "../../src/shared/logger";
 import type { CallUseCases } from "../../src/use-cases/call.use-cases";
 import type { CustomerUseCases } from "../../src/use-cases/customer.use-cases";
 import type { DashboardSnapshot, DashboardUseCases } from "../../src/use-cases/dashboard.use-cases";
+import type { RecordingUseCases } from "../../src/use-cases/recording.use-cases";
 import type { StaffUseCases } from "../../src/use-cases/staff.use-cases";
 import type { CustomerTicketDetail, StaffTicketDetail, TicketUseCases } from "../../src/use-cases/ticket.use-cases";
-import { makeAuthKit, T0, TEST_RATE_LIMITS, TEST_SECRET } from "../policies/auth-fakes";
+import { makeAuthKit, SFU_WEBHOOK_KEY, T0, TEST_RATE_LIMITS, TEST_SECRET } from "../policies/auth-fakes";
 import { FAKE_SESSION } from "./fake-realtime";
 import { listen, send } from "./test-server";
 
@@ -125,6 +129,16 @@ const dashboardUseCases = {
   },
 } satisfies Partial<DashboardUseCases>;
 
+const recordingUseCases = {
+  listRecordings: hit("listRecordings", page([])),
+  getRecording: hit("getRecording", { recording: { callId: 1, callUuid: "CALL-1", agentId: 7, agentName: "Rina", callReason: "GENERAL", verificationStatus: "LOGGED_IN", consentTextVersion: "v1", mimeType: "audio/ogg;codecs=opus", sizeBytes: 1, durationSec: 1, startedAt: T0, stoppedAt: T0, retainUntil: T0, purgedAt: null }, call: CALL, consent: { textVersion: "v1", textHash: "h", decidedAt: T0 }, timeline: [] }),
+  listRecordingAccess: hit("listRecordingAccess", page([])),
+  issuePlaybackUrl: hit("issuePlaybackUrl", { url: "/api/recordings/CALL-1/audio?token=x", expiresAt: T0 }),
+  streamRecording: hit("streamRecording", { bytes: new Uint8Array(4), mimeType: "audio/ogg;codecs=opus" }),
+  ingestRecording: hit("ingestRecording", { created: true, recording: { callUuid: "CALL-1", storagePath: "p", sizeBytes: 1, durationSec: 1, startedAt: T0, stoppedAt: T0, retainUntil: T0 } }),
+  markRecordingFailed: hit("markRecordingFailed", undefined),
+} satisfies Partial<RecordingUseCases>;
+
 type Actor =
   | "none" | "garbage" | "agent" | "supervisor" | "admin" | "deactivatedAgent" | "forgedStaff"
   | "guest" | "callerCallToken" | "agentCallToken" | "customer";
@@ -178,6 +192,11 @@ const ROUTES: Route[] = [
   { method: "GET", path: "/api/staff/7", allowed: ["supervisor", "admin"] },
   { method: "GET", path: "/api/dashboard/snapshot", allowed: ["supervisor", "admin"] },
   { method: "GET", path: "/api/dashboard/callbacks", allowed: ["supervisor", "admin"] },
+  // recordings: SUPERVISOR + ADMIN read, only SUPERVISOR gets a playback link (R4)
+  { method: "GET", path: "/api/recordings", allowed: ["supervisor", "admin"] },
+  { method: "GET", path: "/api/calls/CALL-1/recording", allowed: ["supervisor", "admin"] },
+  { method: "GET", path: "/api/calls/CALL-1/recording/access", allowed: ["supervisor", "admin"] },
+  { method: "GET", path: "/api/calls/CALL-1/recording-url", allowed: ["supervisor"] },
   // admin only
   { method: "POST", path: "/api/staff", body: { fullName: "A", email: "a@b.co", password: "12345678", role: "ADMIN" }, allowed: ["admin"] },
   { method: "PATCH", path: "/api/staff/7", body: { fullName: "B" }, allowed: ["admin"] },
@@ -195,6 +214,8 @@ const ROUTES: Route[] = [
 ];
 /** Routes anyone may call (public) or SSE streams tested in their own suite (dashboard.routes.test.ts). */
 const PUBLIC = ["POST /api/auth/staff/login", "POST /api/guest/session", "POST /api/guest/tickets/lookup", "GET /api/dashboard/stream"];
+/** Not bearer-token routes: the audio takes a recording token in `?token=`, /internal the SFU's X-Api-Key (own tests below). */
+const SPECIAL = ["GET /api/recordings/:uuid/audio", "POST /internal/sfu/recordings/:uuid", "POST /internal/sfu/recordings/:uuid/failed"];
 
 const isStaffRoute = (r: Route) => r.allowed.some((a) => (STAFF_ACTORS as readonly string[]).includes(a));
 const isCallerRoute = (r: Route) => r.allowed.some((a) => (CALLER_ACTORS as readonly string[]).includes(a));
@@ -241,9 +262,16 @@ beforeAll(async () => {
   routers.tickets = makeTicketRoutes({ controller: ticketController, policies: kit.policies });
   routers.guestTickets = makeGuestTicketRoutes({ controller: ticketController, policies: kit.policies });
   routers.dashboard = makeDashboardRoutes({ controller: dashboardController, policies: kit.policies });
+  const recordingController = makeRecordingController(recordingUseCases as unknown as RecordingUseCases);
+  routers.callRecordings = makeCallRecordingRoutes({ controller: recordingController, policies: kit.policies });
+  routers.recordings = makeRecordingRoutes({ controller: recordingController, policies: kit.policies });
+  routers.internal = makeInternalRoutes({ controller: recordingController, policies: kit.policies, maxBytes: 1024 });
   const routes = Router()
     .use("/api", routers.auth!)
     .use("/api/calls", routers.calls!)
+    .use("/api/calls", routers.callRecordings!)
+    .use("/api/recordings", routers.recordings!)
+    .use("/internal/sfu/recordings", routers.internal!)
     .use("/api/customers", routers.customers!)
     .use("/api/me", routers.me!)
     .use("/api/staff", routers.staff!)
@@ -275,6 +303,9 @@ describe("route table is complete", () => {
       tickets: "/api/tickets",
       guestTickets: "/api/guest/tickets",
       dashboard: "/api/dashboard",
+      callRecordings: "/api/calls",
+      recordings: "/api/recordings",
+      internal: "/internal/sfu/recordings",
     };
     const registered: string[] = [];
     for (const [name, router] of Object.entries(routers)) {
@@ -294,7 +325,7 @@ describe("route table is complete", () => {
         .replace(/\/staff\/7/, "/staff/:id")
         .replace(/\/TKT-1/, "/:ticketNo");
     const matrix = ROUTES.map((r) => `${r.method} ${generic(r.path)}`);
-    expect([...registered].sort()).toEqual([...matrix, ...PUBLIC].sort());
+    expect([...registered].sort()).toEqual([...matrix, ...PUBLIC, ...SPECIAL].sort());
   });
 });
 
@@ -342,6 +373,58 @@ describe("RBAC matrix", () => {
     expect((await send(base, "POST", "/api/calls", { token: tokens.callerCallToken, body: callBody })).status).toBe(403);
     expect((await send(base, "POST", "/api/calls", { token: tokens.agentCallToken, body: callBody })).status).toBe(401);
     expect(reached.length).toBe(before);
+  });
+
+  test("a recording token is no credential anywhere else: 401 on every bearer route", async () => {
+    const { token } = await kit.tokens.issueRecordingToken({ callUuid: "CALL-1", staffId: 1, tokenId: "t" });
+    const before = reached.length;
+    for (const route of ROUTES) {
+      const res = await send(base, route.method, route.path, { token, body: route.body });
+      expect(res.status, `${route.method} ${route.path}`).toBe(401);
+    }
+    expect(reached.length).toBe(before);
+  });
+
+  test("/internal/sfu takes only the SFU key: no key, staff, caller and recording tokens are 401; the key is 2xx", async () => {
+    const recording = (await kit.tokens.issueRecordingToken({ callUuid: "CALL-1", staffId: 1, tokenId: "t" })).token;
+    const failedBody = { consentId: 1, result: "FAILED", reason: "x" };
+    const before = reached.length;
+    for (const token of [undefined, tokens.agent, tokens.supervisor, tokens.admin, tokens.guest, tokens.callerCallToken, tokens.customer, recording, "garbage"]) {
+      const res = await send(base, "POST", "/internal/sfu/recordings/CALL-1/failed", { token, body: failedBody });
+      expect(res.status).toBe(401);
+      expect((await send(base, "POST", "/internal/sfu/recordings/CALL-1/failed", { headers: { "x-api-key": token ?? "" }, body: failedBody })).status).toBe(401);
+    }
+    expect(reached.length).toBe(before);
+    const res = await fetch(`${base}/internal/sfu/recordings/CALL-1/failed`, { method: "POST", headers: { "x-api-key": SFU_WEBHOOK_KEY, "content-type": "application/json" }, body: JSON.stringify(failedBody) });
+    expect(res.status).toBe(204);
+    expect(reached.length).toBe(before + 1);
+  });
+
+  test("the audio route takes only a recording token for that call, in the query: staff and caller tokens (header or query) are 401", async () => {
+    const audio = (qs: string, headers: Record<string, string> = {}) => fetch(`${base}/api/recordings/CALL-1/audio${qs}`, { headers });
+    const good = (await kit.tokens.issueRecordingToken({ callUuid: "CALL-1", staffId: 1, tokenId: "t" })).token;
+    const other = (await kit.tokens.issueRecordingToken({ callUuid: "CALL-2", staffId: 1, tokenId: "t" })).token;
+    const before = reached.length;
+    for (const t of [tokens.agent, tokens.supervisor, tokens.admin, tokens.guest, tokens.callerCallToken, tokens.customer, other, "garbage"]) {
+      expect((await audio(`?token=${t}`)).status).toBe(401);
+      expect((await audio("", { authorization: `Bearer ${t}` })).status).toBe(401);
+    }
+    expect((await audio("")).status).toBe(401);
+    expect((await audio("", { authorization: `Bearer ${good}` })).status).toBe(401); // the header does not count
+    expect(reached.length).toBe(before);
+    expect((await audio(`?token=${good}`)).status).toBe(200);
+  });
+
+  test("an expired recording token is 401 at the policy, before any use case", async () => {
+    const { token } = await kit.tokens.issueRecordingToken({ callUuid: "CALL-1", staffId: 1, tokenId: "t" });
+    kit.clock.now = new Date(T0.getTime() + 301_000);
+    try {
+      const before = reached.length;
+      expect((await fetch(`${base}/api/recordings/CALL-1/audio?token=${token}`)).status).toBe(401);
+      expect(reached.length).toBe(before);
+    } finally {
+      kit.clock.now = T0;
+    }
   });
 
   test("a staff token is never a caller or a customer, and a customer token is never staff", async () => {

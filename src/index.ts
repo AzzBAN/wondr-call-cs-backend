@@ -2,6 +2,7 @@
 import { createApp } from "./app";
 import { config } from "./config";
 import { closePool, initPool } from "./database";
+import { recordingStorage } from "./gateways/recording-storage";
 import { routes } from "./routes";
 import { assertSchemaCurrent } from "./schema-version";
 import { logger, setupLogger } from "./shared/logger";
@@ -15,6 +16,7 @@ import {
   consentUseCases,
   dashboardUseCases,
   realtimeUseCases,
+  recordingUseCases,
   staffUseCases,
   ticketUseCases,
   tokenService,
@@ -39,6 +41,17 @@ try {
   logger.error(`Startup failed against Oracle (${config.db.user}@${config.db.connectString})`, err);
   await closePool().catch(() => undefined);
   process.exit(1);
+}
+
+if (config.recording.enabled) {
+  try {
+    await recordingStorage.ping();
+    logger.info(`Recording storage ready (bucket ${config.recording.storage.bucket})`);
+  } catch (err) {
+    logger.error(`Startup failed: recording storage unreachable at ${config.recording.storage.endpoint}`, err);
+    await closePool().catch(() => undefined);
+    process.exit(1);
+  }
 }
 
 const app = createApp({
@@ -74,6 +87,7 @@ const signaling = attachSignaling(server, {
 void signaling.recoverOngoingCalls().catch((err) => logger.error("Recovering ongoing calls failed", err));
 
 const MAX_SWEEP_DISPATCHES = 20;
+const MAX_SWEEP_PURGES = 20;
 let shuttingDown = false;
 let sweepRunning = false;
 
@@ -94,6 +108,15 @@ const sweepSteps = [
   },
 ];
 
+// Recording housekeeping runs on its own timer and single-flight flag: a slow SFU or S3 (each call bounded by
+// SFU_TIMEOUT_MS / S3_TIMEOUT_MS) must never delay ring timeouts, missed calls or dispatch. Consented calls the SFU
+// is not recording yet are armed again, then expired audio is purged (R2).
+const recordingSweepSteps = [
+  { name: "recording re-arm", run: () => recordingUseCases.rearmStuckRecordings() },
+  { name: "recording retention", run: () => recordingUseCases.purgeExpiredRecordings({ limit: MAX_SWEEP_PURGES }) },
+];
+let recordingSweepRunning = false;
+
 const sweepTimer = setInterval(() => {
   if (sweepRunning || shuttingDown) return;
   sweepRunning = true;
@@ -102,6 +125,15 @@ const sweepTimer = setInterval(() => {
   });
 }, config.calls.sweepIntervalMs);
 sweepTimer.unref();
+
+const recordingSweepTimer = setInterval(() => {
+  if (recordingSweepRunning || shuttingDown) return;
+  recordingSweepRunning = true;
+  void runSweep(recordingSweepSteps).finally(() => {
+    recordingSweepRunning = false;
+  });
+}, config.calls.sweepIntervalMs);
+recordingSweepTimer.unref();
 
 // After a restart no browser is connected yet: give agents one grace period to reconnect, then take the
 // AVAILABLE/WRAP_UP ones that did not come back OFFLINE, so calls are not routed to dead browsers.
@@ -114,6 +146,7 @@ async function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(sweepTimer);
+  clearInterval(recordingSweepTimer);
   clearTimeout(absentAgentsTimer);
   logger.info(`${signal} received, shutting down`);
   dashboardUseCases.close();

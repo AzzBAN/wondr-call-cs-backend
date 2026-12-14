@@ -43,7 +43,7 @@ class FakeCoreBanking implements CoreBankingClient {
 }
 
 /** The call use cases built with fakes, the same way use-cases/index.ts builds the real ones. */
-function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedEmergencyMs?: number; missedStandardMs?: number } = {}) {
+function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedEmergencyMs?: number; missedStandardMs?: number; rejectCooldownMs?: number } = {}) {
   const callSessionRepository = new FakeCallSessionRepository();
   const customerRepository = new FakeCustomerRepository();
   const staffRepository = new FakeStaffRepository();
@@ -51,6 +51,9 @@ function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedEmergencyM
   const journal: string[] = [];
   callSessionRepository.journal = journal;
   staffRepository.journal = journal;
+  // Dispatch's SQL joins AGENT and CALL_EVENT; the fakes ask each other the same questions.
+  callSessionRepository.availableAgentIds = () => staffRepository.availableAgentIds();
+  staffRepository.hasRejected = (callId, agentId, since) => callSessionRepository.hasRejected(callId, agentId, since);
   const transaction = makeFakeTransaction({ calls: callSessionRepository, staff: staffRepository, journal });
   const clock = opts.now ?? (() => T0);
 
@@ -74,6 +77,7 @@ function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedEmergencyM
     ringTimeoutMs: opts.ringTimeoutMs,
     missedEmergencyMs: opts.missedEmergencyMs,
     missedStandardMs: opts.missedStandardMs,
+    rejectCooldownMs: opts.rejectCooldownMs,
   });
   return { repo: callSessionRepository, customerRepository, staffRepository, core: coreBanking, upsertCustomer, journal, published, gone, ...callUseCases };
 }
@@ -482,10 +486,58 @@ describe("dispatch and where a released agent goes", () => {
     expect((await getCall({ uuid: c1.uuid })).status).toBe("QUEUED");
     expect(await getCall({ uuid: c2.uuid })).toMatchObject({ status: "RINGING", agentId });
 
-    // The caller of c2 cancels while it rings: the agent is AVAILABLE again and takes c1.
+    // The caller of c2 cancels while it rings: the agent is AVAILABLE again, but just rejected c1, so c1 waits.
     now = at(3);
     await cancelCall({ caller: NADIA, uuid: c2.uuid });
-    expect(await getCall({ uuid: c1.uuid })).toMatchObject({ status: "RINGING", agentId });
+    expect(availabilityOf(staffRepository, agentId)).toBe("AVAILABLE");
+    expect((await getCall({ uuid: c1.uuid })).status).toBe("QUEUED");
+  });
+
+  test("a rejected call is not offered back to the same agent during the cooldown: it waits QUEUED, the agent stays AVAILABLE", async () => {
+    let now = T0;
+    const { startCall, rejectCall, dispatchNextCall, getCall, staffRepository } = make({ now: () => now, rejectCooldownMs: 30_000 });
+    const agentId = await seedAgent(staffRepository, "a1@bni.co.id", "EMP-01", T0);
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    expect(await getCall({ uuid: call.uuid })).toMatchObject({ status: "RINGING", agentId });
+
+    now = at(2);
+    await rejectCall({ agentId, uuid: call.uuid });
+    expect(await getCall({ uuid: call.uuid })).toMatchObject({ status: "QUEUED", agentId: null });
+    expect(availabilityOf(staffRepository, agentId)).toBe("AVAILABLE");
+
+    now = at(31); // 29 s after the reject: still cooling down
+    expect(await dispatchNextCall()).toBeNull();
+
+    now = at(32); // cooldown over: the sweep's dispatch offers it to the same agent again
+    expect(await dispatchNextCall()).toMatchObject({ uuid: call.uuid, status: "RINGING", agentId });
+  });
+
+  test("another AVAILABLE agent takes a rejected call at once", async () => {
+    let now = T0;
+    const { startCall, rejectCall, getCall, staffRepository } = make({ now: () => now });
+    const first = await seedAgent(staffRepository, "a1@bni.co.id", "EMP-01", at(-10));
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    const second = await seedAgent(staffRepository, "a2@bni.co.id", "EMP-02", at(1));
+
+    now = at(2);
+    await rejectCall({ agentId: first, uuid: call.uuid });
+    expect(await getCall({ uuid: call.uuid })).toMatchObject({ status: "RINGING", agentId: second });
+    expect(availabilityOf(staffRepository, first)).toBe("AVAILABLE");
+  });
+
+  test("the rejecting agent gets the next queued call it did not reject: a cooling-down call does not block the queue", async () => {
+    let now = T0;
+    const { startCall, rejectCall, getCall, staffRepository } = make({ now: () => now });
+    const agentId = await seedAgent(staffRepository, "a1@bni.co.id", "EMP-01", T0);
+    const c1 = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    now = at(1);
+    const c2 = await startCall({ caller: NADIA, callReason: "GENERAL" });
+    expect((await getCall({ uuid: c1.uuid })).status).toBe("RINGING");
+
+    now = at(2);
+    await rejectCall({ agentId, uuid: c1.uuid });
+    expect((await getCall({ uuid: c1.uuid })).status).toBe("QUEUED");
+    expect(await getCall({ uuid: c2.uuid })).toMatchObject({ status: "RINGING", agentId });
   });
 
   test("a finished conversation (end, hang-up, FAILED) sends the agent to WRAP_UP, not back to the queue", async () => {
@@ -612,7 +664,8 @@ describe("ring timeout and missed-call sweeps", () => {
 
   test("a call rejected and offered again to the same agent after the list is a fresh ring: it is not timed out early", async () => {
     let now = T0;
-    const { startCall, rejectCall, timeOutRingingCalls, getCall, staffRepository, repo } = make({ now: () => now, ringTimeoutMs: 30_000 });
+    // Cooldown off, so the agent who rejects is offered the same call again at once.
+    const { startCall, rejectCall, timeOutRingingCalls, getCall, staffRepository, repo } = make({ now: () => now, ringTimeoutMs: 30_000, rejectCooldownMs: 0 });
     const agentId = await seedAgent(staffRepository, "a1@bni.co.id", "EMP-01", T0);
     const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
     now = at(31);

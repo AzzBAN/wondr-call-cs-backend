@@ -42,7 +42,7 @@ export class VerificationLimitReached extends DomainError {
 
 export class CallerNotVerified extends DomainError {
   readonly code = "CALLER_NOT_VERIFIED";
-  constructor() {
-    super("Caller must be logged in or verified before card or account actions");
+  constructor(message = "Caller must be logged in or verified before card or account actions") {
+    super(message);
   }
 }

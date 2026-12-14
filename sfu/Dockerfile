@@ -22,11 +22,20 @@ LABEL org.opencontainers.image.source="https://github.com/AzzBAN/wondr-call-cs-b
 LABEL org.opencontainers.image.description="wondr Care — mediasoup WebRTC Audio SFU"
 WORKDIR /app
 
+# ffmpeg merges the recorded legs into one stereo Ogg Opus file (sfu/recording/merge.ts).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /var/lib/wondr-sfu/recordings \
+ && chown -R bun:bun /var/lib/wondr-sfu
+
 ENV NODE_ENV=production \
     SFU_HOST=0.0.0.0 \
     SFU_PORT=4100 \
     SFU_RTC_PORT=44400 \
-    SFU_WORKERS=1
+    SFU_WORKERS=1 \
+    SFU_RECORDING_DIR=/var/lib/wondr-sfu/recordings \
+    SFU_FFMPEG_PATH=ffmpeg
 
 COPY --from=deps --chown=bun:bun /app/node_modules ./node_modules
 COPY --chown=bun:bun package.json tsconfig.json ./

@@ -122,6 +122,21 @@
       "key": "sfuConsumerId",
       "value": "",
       "description": "Set by SFU Consume"
+    },
+    {
+      "key": "recordingUuid",
+      "value": "",
+      "description": "Call UUID of a stored (not purged) recording; auto-set by List Recordings (Supervisor)"
+    },
+    {
+      "key": "recordingToken",
+      "value": "",
+      "description": "Short-lived playback token (?token=); auto-set by Get Playback URL (Supervisor)"
+    },
+    {
+      "key": "purgedRecordingUuid",
+      "value": "",
+      "description": "Call UUID of a purged recording (410 case); auto-set by List Recordings incl. Purged (Admin)"
     }
   ],
   "item": [
@@ -2046,6 +2061,645 @@
             },
             "description": "Read-only Server-Sent Events stream (`event: snapshot`, `event: alert`, `: heartbeat`). Closes automatically when the staff JWT expires. Token is sent via `Authorization: Bearer {{supervisorToken}}`, never in the URL."
           }
+        }
+      ]
+    },
+    {
+      "name": "Recordings (QA)",
+      "description": "Consent-gated call recordings (docs/api-contract.md §4.11, docs/rustfs-setup.md). `SUPERVISOR` and `ADMIN` list recordings, read metadata + timeline and the access log; only `SUPERVISOR` gets a playback link (`ADMIN` → `403`). The audio route takes the short-lived playback token in `?token=` instead of a Bearer token. Run **Staff Login (Agent / Supervisor / Admin)** first, and make at least one call with consent `GIVEN` (mock UI or `bun run e2e:recording`). `/internal/sfu/recordings/**` (SFU upload webhooks) is deliberately not in this collection: it must never be reachable from outside the internal network.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{supervisorToken}}",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "List Recordings (Supervisor)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/recordings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "recordings"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-12-01T00:00:00.000Z",
+                  "description": "Recording started at or after this instant (ISO-8601)",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2027-01-01T00:00:00.000Z",
+                  "description": "Recording started before this instant (ISO-8601)",
+                  "disabled": true
+                },
+                {
+                  "key": "agentId",
+                  "value": "{{agentId}}",
+                  "description": "Only this agent's calls",
+                  "disabled": true
+                },
+                {
+                  "key": "includePurged",
+                  "value": "false",
+                  "description": "true = also list recordings purged at the end of retention",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "`SUPERVISOR`, `ADMIN`. Newest first; purged recordings only with `includePurged=true`. Saves the first live item's `callUuid` as `recordingUuid` (make a recorded call first: mock UI or `bun run e2e:recording`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json()?.data;",
+                  "pm.test(\"page shape\", () => pm.expect(data).to.include.keys(\"items\", \"page\", \"pageSize\", \"total\"));",
+                  "const first = (data?.items ?? []).find((r) => r.purgedAt === null);",
+                  "if (first) pm.collectionVariables.set(\"recordingUuid\", first.callUuid);",
+                  "else console.log(\"No live recording yet: make a call with consent GIVEN first\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Recordings incl. Purged (Admin)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/recordings?includePurged=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "recordings"
+              ],
+              "query": [
+                {
+                  "key": "includePurged",
+                  "value": "true",
+                  "description": "Also list purged recordings"
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "`ADMIN` may list recordings (compliance view). With `includePurged=true` purged ones appear with `purgedAt`; the first purged one is saved as `purgedRecordingUuid` for the 410 case."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json()?.data?.items ?? [];",
+                  "const purged = items.find((r) => r.purgedAt !== null);",
+                  "if (purged) pm.collectionVariables.set(\"purgedRecordingUuid\", purged.callUuid);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Recording Metadata & Timeline (Supervisor)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{recordingUuid}}/recording",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{recordingUuid}}",
+                "recording"
+              ]
+            },
+            "description": "Metadata, consent proof (`textVersion`, `textHash`, `decidedAt`) and the call's events with `offsetSec` from the recording start (negative = before it). `404` when the call has no recording."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json()?.data;",
+                  "pm.test(\"recording, consent and timeline\", () => pm.expect(data).to.include.keys(\"recording\", \"consent\", \"timeline\"));",
+                  "pm.test(\"no storage path or checksum leaks\", () => pm.expect(JSON.stringify(data)).to.not.match(/storagePath|checksum/i));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Recording Metadata & Timeline (Admin)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{recordingUuid}}/recording",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{recordingUuid}}",
+                "recording"
+              ]
+            },
+            "description": "`ADMIN` reads the same metadata and timeline (no audio)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Recording Access Log (Supervisor)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{recordingUuid}}/recording/access",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{recordingUuid}}",
+                "recording",
+                "access"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Who got a playback link (`ISSUED`) or streamed it (`STREAMED`, once per link), newest first."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"items\", () => pm.expect(pm.response.json()?.data?.items).to.be.an(\"array\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Recording Access Log (Admin)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{recordingUuid}}/recording/access",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{recordingUuid}}",
+                "recording",
+                "access"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "1-based, default 1",
+                  "disabled": true
+                },
+                {
+                  "key": "pageSize",
+                  "value": "20",
+                  "description": "1–100, default 20",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "`ADMIN` audits playback access."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Playback URL (Supervisor)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{recordingUuid}}/recording-url",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{recordingUuid}}",
+                "recording-url"
+              ]
+            },
+            "description": "`SUPERVISOR` only. Writes `RECORDING_ACCESS(ISSUED)` and returns `{ url, expiresAt }`; `url` is relative (`/api/recordings/<uuid>/audio?token=…`) and valid for `RECORDING_URL_TTL_SEC` (default 300 s). Saves the token as `recordingToken`. `410` when purged, `503` when `RECORDING_ENABLED=false`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"never cached\", () => pm.expect(pm.response.headers.get(\"Cache-Control\") ?? \"\").to.include(\"no-store\"));",
+                  "const link = pm.response.json()?.data;",
+                  "const m = /[?&]token=([^&]+)/.exec(link?.url ?? \"\");",
+                  "if (m) pm.collectionVariables.set(\"recordingToken\", decodeURIComponent(m[1]));",
+                  "pm.test(\"relative audio url\", () => pm.expect(link?.url ?? \"\").to.match(/^\\/api\\/recordings\\/.+\\/audio\\?token=/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Stream Audio, Range bytes=0-99 (playback token)",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Range",
+                "value": "bytes=0-99"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/recordings/{{recordingUuid}}/audio?token={{recordingToken}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "recordings",
+                "{{recordingUuid}}",
+                "audio"
+              ],
+              "query": [
+                {
+                  "key": "token",
+                  "value": "{{recordingToken}}",
+                  "description": "From Get Playback URL"
+                }
+              ]
+            },
+            "description": "Decrypted Ogg Opus, authenticated by `?token=` only (no Bearer; an `<audio>` element cannot send headers). `Range` gives `206` + `Content-Range`. The first request on a token writes `RECORDING_ACCESS(STREAMED)`. `401` for an expired or other-call token, `410` when purged, `416` for an unsatisfiable range, `502` when the storage fails."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"206 Partial Content\", () => pm.response.to.have.status(206));",
+                  "pm.test(\"Content-Range bytes 0-99/<size>\", () => pm.expect(pm.response.headers.get(\"Content-Range\") ?? \"\").to.match(/^bytes 0-99\\/\\d+$/));",
+                  "pm.test(\"audio/ogg\", () => pm.expect(pm.response.headers.get(\"Content-Type\") ?? \"\").to.include(\"audio/ogg\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Stream Audio, whole file (playback token)",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/recordings/{{recordingUuid}}/audio?token={{recordingToken}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "recordings",
+                "{{recordingUuid}}",
+                "audio"
+              ],
+              "query": [
+                {
+                  "key": "token",
+                  "value": "{{recordingToken}}",
+                  "description": "From Get Playback URL"
+                }
+              ]
+            },
+            "description": "Without `Range`: `200` with the whole decrypted file (`Accept-Ranges: bytes`). Logs no second `STREAMED` row for the same token."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Accept-Ranges\", () => pm.expect(pm.response.headers.get(\"Accept-Ranges\")).to.eql(\"bytes\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "RBAC: Admin Playback URL → 403",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{recordingUuid}}/recording-url",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{recordingUuid}}",
+                "recording-url"
+              ]
+            },
+            "description": "Playback links are a `SUPERVISOR` power only: `ADMIN` gets `403 FORBIDDEN` and no access row is written."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"403 Forbidden\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"FORBIDDEN\", () => pm.expect(pm.response.json()?.error?.code).to.eql(\"FORBIDDEN\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "RBAC: Agent List Recordings → 403",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/recordings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "recordings"
+              ]
+            },
+            "description": "`AGENT` has no access to recordings (`403`)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"403 Forbidden\", () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "RBAC: No Token List Recordings → 401",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/recordings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "recordings"
+              ]
+            },
+            "description": "Anonymous request: `401 UNAUTHORIZED` (policies run before validation)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"401 Unauthorized\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "RBAC: Audio with Invalid Token → 401",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/recordings/{{recordingUuid}}/audio?token=not-a-valid-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "recordings",
+                "{{recordingUuid}}",
+                "audio"
+              ],
+              "query": [
+                {
+                  "key": "token",
+                  "value": "not-a-valid-token",
+                  "description": "Deliberately invalid"
+                }
+              ]
+            },
+            "description": "A missing, expired, tampered or other-call playback token: `401`. A staff Bearer token is not accepted here."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"401 Unauthorized\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Purged Recording: Playback URL → 410",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{purgedRecordingUuid}}/recording-url",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{purgedRecordingUuid}}",
+                "recording-url"
+              ]
+            },
+            "description": "After `retain_until` (`stopped_at + RECORDING_RETENTION_DAYS`) the retention sweep deletes the object and sets `purgedAt`; `recording-url` and the audio then answer `410 GONE`, while metadata and the access log stay. Needs `purgedRecordingUuid` (saved by **List Recordings incl. Purged (Admin)**; `bun run e2e:recording` leaves one purged recording on its throwaway DB)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"410 Gone\", () => pm.response.to.have.status(410));",
+                  "pm.test(\"GONE\", () => pm.expect(pm.response.json()?.error?.code).to.eql(\"GONE\"));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },

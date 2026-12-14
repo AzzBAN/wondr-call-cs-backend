@@ -1,7 +1,7 @@
 import { createSocket } from "node:dgram";
 import { createServer, type Server } from "node:net";
 import type { Server as HttpServer } from "node:http";
-import { createSfuApp } from "../../sfu/app";
+import { createSfuApp, type RecordingHealth } from "../../sfu/app";
 import { createMediaServer, type MediaServer, type MediaServerOptions } from "../../sfu/media";
 
 export const API_KEY = "test-sfu-api-key-0123456789";
@@ -42,8 +42,11 @@ const started: TestSfu[] = [];
 
 /** Real mediasoup workers + the real Express app on free ports. */
 export async function startTestSfu(
-  opts: Partial<Pick<MediaServerOptions, "workers" | "roomIdleMs" | "sweepIntervalMs" | "workerRestartDelayMs" | "clock">> = {},
+  opts: Partial<Pick<MediaServerOptions, "workers" | "roomIdleMs" | "sweepIntervalMs" | "workerRestartDelayMs" | "clock" | "recording">> & {
+    recordingHealth?: () => RecordingHealth;
+  } = {},
 ): Promise<TestSfu> {
+  const { recordingHealth, ...mediaOpts } = opts;
   const workers = opts.workers ?? 1;
   const rtcPort = await freeRtcPorts(workers);
   const media = createMediaServer({
@@ -51,10 +54,10 @@ export async function startTestSfu(
     workers,
     announcedIp: "127.0.0.1",
     log: { info: () => {}, warn: () => {}, error: () => {} },
-    ...opts,
+    ...mediaOpts,
   });
   await media.start();
-  const app = createSfuApp({ media, apiKey: API_KEY, logError: () => {} });
+  const app = createSfuApp({ media, apiKey: API_KEY, logError: () => {}, recordingHealth });
   const listening = Promise.withResolvers<void>();
   const http: HttpServer = app.listen(0, "127.0.0.1", () => listening.resolve());
   await listening.promise;

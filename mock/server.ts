@@ -33,14 +33,42 @@ async function bundleEntry(file: string): Promise<string> {
   return result.outputs[0]!.text();
 }
 
-const [agentJs, clientJs, indexHtml, agentHtml, clientHtml, stylesCss] = await Promise.all([
+const [agentJs, clientJs, rawIndexHtml, rawAgentHtml, rawClientHtml, stylesCss, astaCss, themeJs] = await Promise.all([
   bundleEntry("agent.ts"),
   bundleEntry("client.ts"),
   Bun.file(join(DIR, "index.html")).text(),
   Bun.file(join(DIR, "agent.html")).text(),
   Bun.file(join(DIR, "client.html")).text(),
   Bun.file(join(DIR, "shared", "styles.css")).text(),
+  // Astabyte UI 0.14.0 prebuilt CSS (MIT), vendored so the mockup works offline and in Docker.
+  Bun.file(join(DIR, "vendor", "asta-ui", "asta.css")).text(),
+  Bun.file(join(DIR, "shared", "theme.js")).text(),
 ]);
+
+// Cache busting: every asset URL in the pages carries a hash of its content (`/styles.css?v=1a2b3c4d`).
+// A CDN in front of the mockup (Cloudflare caches .css/.js by extension, not HTML) would otherwise keep
+// serving an old stylesheet or bundle next to new HTML after a redeploy.
+const ASSETS: Record<string, { body: string; type: string }> = {
+  "/agent.js": { body: agentJs, type: "text/javascript; charset=utf-8" },
+  "/client.js": { body: clientJs, type: "text/javascript; charset=utf-8" },
+  "/styles.css": { body: stylesCss, type: "text/css; charset=utf-8" },
+  "/asta.css": { body: astaCss, type: "text/css; charset=utf-8" },
+  "/theme.js": { body: themeJs, type: "text/javascript; charset=utf-8" },
+};
+const assetVersion = (body: string) => Bun.hash(body).toString(16).slice(0, 10);
+function withAssetVersions(html: string): string {
+  let out = html;
+  for (const [path, asset] of Object.entries(ASSETS)) {
+    out = out.replaceAll(`"${path}"`, `"${path}?v=${assetVersion(asset.body)}"`);
+  }
+  return out;
+}
+const indexHtml = withAssetVersions(rawIndexHtml);
+const agentHtml = withAssetVersions(rawAgentHtml);
+const clientHtml = withAssetVersions(rawClientHtml);
+// Pages: always revalidate. Assets: the URL changes with the content, so they can be cached for a year.
+const HTML_HEADERS = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" };
+const ASSET_CACHE = "public, max-age=31536000, immutable";
 
 type WsProxyData = {
   upstreamUrl: string;
@@ -136,19 +164,25 @@ const server = Bun.serve<WsProxyData>({
     // 4. Static mockup routes
     switch (pathname) {
       case "/":
-        return new Response(indexHtml, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+        return new Response(indexHtml, { headers: HTML_HEADERS });
       case "/agent":
       case "/agent/":
-        return new Response(agentHtml, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+        return new Response(agentHtml, { headers: HTML_HEADERS });
       case "/client":
       case "/client/":
-        return new Response(clientHtml, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+        return new Response(clientHtml, { headers: HTML_HEADERS });
       case "/agent.js":
-        return new Response(agentJs, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
       case "/client.js":
-        return new Response(clientJs, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
       case "/styles.css":
-        return new Response(stylesCss, { headers: { "Content-Type": "text/css; charset=utf-8" } });
+      case "/asta.css":
+      case "/theme.js": {
+        const asset = ASSETS[pathname]!;
+        // Only the current version may be cached long-term; a bare or stale URL must revalidate.
+        const current = url.searchParams.get("v") === assetVersion(asset.body);
+        return new Response(asset.body, {
+          headers: { "Content-Type": asset.type, "Cache-Control": current ? ASSET_CACHE : "no-cache" },
+        });
+      }
       default:
         return new Response("Not found", { status: 404 });
     }

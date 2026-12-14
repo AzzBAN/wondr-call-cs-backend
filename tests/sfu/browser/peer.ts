@@ -53,6 +53,29 @@ w.startPeer = async ({ room, role }: Params) => {
   return { ok: true, send: send.id, recv: recv.id };
 };
 
+/**
+ * Reconnect path: a new send transport replaces the old one (the SFU closes the old producer with it) and the
+ * same microphone track is produced again. With recording armed, the new producer starts a new segment.
+ */
+w.renewSend = async ({ room, role }: Params) => {
+  if (!device || !sendTransport) throw new Error("startPeer first");
+  const peerPath = `/rooms/${room}/peers/${role}`;
+  const old = sendTransport;
+  const sendParams = await api("POST", `${peerPath}/transports`, { direction: "send" });
+  const send = device.createSendTransport(sendParams);
+  send.on("connect", ({ dtlsParameters }, ok, fail) => {
+    api("POST", `${peerPath}/transports/${send.id}/connect`, { dtlsParameters }).then(() => ok(), fail);
+  });
+  send.on("produce", ({ rtpParameters }, ok, fail) => {
+    api("POST", `${peerPath}/transports/${send.id}/produce`, { rtpParameters }).then((r) => ok({ id: r.producerId }), fail);
+  });
+  old.close();
+  sendTransport = send;
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const producer = await send.produce({ track: mic.getAudioTracks()[0]! });
+  return { ok: true, send: send.id, producerId: producer.id };
+};
+
 /** Polls until the other peer produces, then consumes and resumes (what signaling will do on the real call). */
 w.consumeFromOther = async ({ room, role, transportId, timeoutMs }: Params & { transportId: string; timeoutMs: number }) => {
   const peerPath = `/rooms/${room}/peers/${role}`;

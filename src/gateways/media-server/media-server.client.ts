@@ -9,8 +9,12 @@ export type MediaRole = "CALLER" | "AGENT";
 export type MediaPeer = { callUuid: string; role: MediaRole };
 
 export interface MediaServerClient {
-  /** Creates the room when missing. Returns the router's rtpCapabilities. */
-  openRoom(callUuid: string): Promise<{ rtpCapabilities: unknown }>;
+  /** Creates the room when missing (`created` = it did not exist). Returns the router's rtpCapabilities. */
+  openRoom(callUuid: string): Promise<{ rtpCapabilities: unknown; created: boolean }>;
+  /** Arms recording on the room (open it first). 409 = armed for another consent. Call OUTSIDE a transaction. */
+  startRecording(callUuid: string, consentId: number): Promise<{ startedAt: Date; created: boolean }>;
+  /** Stops recording; the SFU merges and delivers in the background. Idempotent, an unknown room is ignored. */
+  stopRecording(callUuid: string): Promise<void>;
   closeRoom(callUuid: string): Promise<void>; // idempotent
   createTransport(peer: MediaPeer, direction: "send" | "recv"): Promise<TransportParams>; // replaces the peer's old one
   connectTransport(peer: MediaPeer, transportId: string, dtlsParameters: unknown): Promise<void>;

@@ -1,5 +1,6 @@
 // Builds the real (Oracle) repositories. Use cases receive them through use-cases/index.ts.
 import { query, withTransaction } from "../database";
+import { makeCallRecordingRepository } from "./call-recordings.repo";
 import { makeCallSessionRepository } from "./call-sessions.repo";
 import { makeCustomerRepository } from "./customers.repo";
 import { makeDashboardRepository } from "./dashboard.repo";
@@ -9,6 +10,7 @@ import { makeTicketRepository } from "./tickets.repo";
 import type { Transaction } from "./types";
 
 export const callSessionRepository = makeCallSessionRepository({ query });
+export const callRecordingRepository = makeCallRecordingRepository({ query });
 export const customerRepository = makeCustomerRepository({ query });
 export const staffRepository = makeStaffRepository({ query });
 export const recordingConsentRepository = makeRecordingConsentRepository({ query });

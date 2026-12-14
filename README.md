@@ -14,6 +14,7 @@ Stack lokal terdiri dari 4 komponen yang berjalan terpisah:
 | **Wondr Core Simulator** (`core-sim/`) | `bun run dev:core` | `4000` | Wondr Auth RS256 JWKS (`/wondr/**`) & Core Banking (`/mb/**`) |
 | **Media Server SFU** (`sfu/`, `mediasoup`) | `bun run dev:sfu` | `4100` (HTTP) + `44400` (RTC) | Audio router 2-leg (`Caller ↔ SFU ↔ Agent`) |
 | **coturn** (`coturn/`, Docker) | `bun run turn:up` | `3478` (UDP/TCP) | STUN/TURN NAT relay lokal (HMAC-SHA1 dari `TURN_SECRET`) |
+| **RustFS** (`rustfs/`, Docker, opsional) | `bun run storage:up` | `9000` (S3) + `9001` (console) | Penyimpanan S3 untuk rekaman panggilan terenkripsi (hanya bila `RECORDING_ENABLED=true`) |
 
 Langkah cepat (setelah Oracle `CS_APP @ FREEPDB1` jalan):
 
@@ -21,7 +22,7 @@ Langkah cepat (setelah Oracle `CS_APP @ FREEPDB1` jalan):
 # 1. Salin env dan isi DB_*, JWT_SECRET, TURN_SECRET, SFU_API_KEY
 cp .env.example .env
 
-# 2. Terapkan migrasi schema V1–V5 (otomatis baseline bila 00-run-all.sql sudah dijalankan)
+# 2. Terapkan migrasi schema V1–V6 (otomatis baseline bila 00-run-all.sql sudah dijalankan)
 bun run db:migrate
 bun run db:status
 
@@ -40,6 +41,22 @@ bun test
 ```
 
 Koleksi Postman siap pakai (sudah memakai Bearer JWT untuk Agent, Supervisor, Admin, Customer Wondr, Guest, dan Call Token) tersedia di [`postman/wondr-call-cs.postman_collection.json`](postman/wondr-call-cs.postman_collection.json).
+
+### Perekaman panggilan (opsional)
+
+Panggilan direkam **hanya** setelah penelepon menekan Tombol 1 (persetujuan `GIVEN`). SFU merekam kedua sisi, lalu menyerahkan file ke backend lewat jaringan internal; backend mengenkripsi file (AES-256-GCM) sebelum disimpan di RustFS, dan memutarnya kembali hanya untuk `SUPERVISOR` lewat tautan singkat yang diaudit. Indikator REC di aplikasi dan workspace agent mengikuti event Socket.IO `recording_state`.
+
+```bash
+# 1. Isi RUSTFS_*, S3_*, RECORDING_ENCRYPTION_KEYS, RECORDING_ACTIVE_KEY_ID, SFU_WEBHOOK_KEY di .env
+#    dan RECORDING_ENABLED=true (perintah pembuatan kunci: docs/rustfs-setup.md §3.1)
+# 2. Jalankan RustFS lokal + buat bucket call-recordings
+bun run storage:up
+# 3. Jalankan ulang bun run dev:all; log backend: "Recording storage ready (bucket call-recordings)"
+```
+
+Panduan lengkap (konfigurasi, verifikasi, hardening produksi, rotasi kunci, retensi, ukuran, troubleshooting): [`docs/rustfs-setup.md`](docs/rustfs-setup.md). Uji end-to-end: `bun run e2e:recording` (butuh Oracle sekali pakai di port 1522, RustFS, Chrome for Testing, ffmpeg).
+
+> **Keamanan:** path `/internal/**` (webhook SFU → backend untuk mengunggah rekaman) **tidak boleh** dibuka lewat reverse proxy / ingress publik. Hanya SFU di jaringan internal yang boleh mengaksesnya; publikasikan hanya `/api/**`, `/health*`, dan `/ws/signaling`.
 
 ## Alur project
 

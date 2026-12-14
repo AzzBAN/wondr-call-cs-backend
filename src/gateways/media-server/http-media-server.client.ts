@@ -22,6 +22,7 @@ const TransportResponse = z.object({
   dtlsParameters: JsonObject,
 });
 
+const RecordingResponse = z.object({ startedAt: z.iso.datetime() });
 const IceResponse = z.object({ iceParameters: JsonObject });
 const ProduceResponse = z.object({ producerId: z.string().min(1) });
 const ConsumeResponse = z.object({
@@ -48,9 +49,18 @@ export class HttpMediaServerClient implements MediaServerClient {
     this.baseUrl = cfg.baseUrl.replace(/\/+$/, "");
   }
 
-  async openRoom(callUuid: string): Promise<{ rtpCapabilities: unknown }> {
-    const body = await this.request("PUT", this.room(callUuid), RoomResponse);
-    return { rtpCapabilities: body.rtpCapabilities };
+  async openRoom(callUuid: string): Promise<{ rtpCapabilities: unknown; created: boolean }> {
+    const { status, data } = await this.send("PUT", this.room(callUuid), RoomResponse);
+    return { rtpCapabilities: data.rtpCapabilities, created: status === 201 };
+  }
+
+  async startRecording(callUuid: string, consentId: number): Promise<{ startedAt: Date; created: boolean }> {
+    const { status, data } = await this.send("PUT", `${this.room(callUuid)}/recording`, RecordingResponse, { consentId });
+    return { startedAt: new Date(data.startedAt), created: status === 201 };
+  }
+
+  async stopRecording(callUuid: string): Promise<void> {
+    await this.request("DELETE", `${this.room(callUuid)}/recording`, Empty, undefined, [404]);
   }
 
   async closeRoom(callUuid: string): Promise<void> {
@@ -122,6 +132,17 @@ export class HttpMediaServerClient implements MediaServerClient {
     body?: unknown,
     acceptedStatuses: number[] = [],
   ): Promise<z.infer<S>> {
+    return (await this.send(method, path, schema, body, acceptedStatuses)).data;
+  }
+
+  /** Like request, but also returns the HTTP status (201 vs 200 tells "created" from "already there"). */
+  private async send<S extends z.ZodType>(
+    method: "GET" | "PUT" | "POST" | "DELETE",
+    path: string,
+    schema: S,
+    body?: unknown,
+    acceptedStatuses: number[] = [],
+  ): Promise<{ status: number; data: z.infer<S> }> {
     const headers: Record<string, string> = { Accept: "application/json", "X-API-Key": this.cfg.apiKey };
     if (body !== undefined) headers["Content-Type"] = "application/json";
 
@@ -139,7 +160,7 @@ export class HttpMediaServerClient implements MediaServerClient {
     }
 
     if (!res.ok) {
-      if (acceptedStatuses.includes(res.status)) return undefined as z.infer<S>; // closing an unknown room is fine
+      if (acceptedStatuses.includes(res.status)) return { status: res.status, data: undefined as z.infer<S> }; // closing an unknown room is fine
       const message = await errorMessage(res);
       switch (res.status) {
         case 404:
@@ -154,13 +175,13 @@ export class HttpMediaServerClient implements MediaServerClient {
       throw unavailable("Media server rejected the request");
     }
 
-    if ((schema as z.ZodType) === Empty) return undefined as z.infer<S>;
+    if ((schema as z.ZodType) === Empty) return { status: res.status, data: undefined as z.infer<S> };
     const parsed = schema.safeParse(await res.json().catch(() => undefined));
     if (!parsed.success) {
       logger.warn(`Media server ${method} ${path} returned an unexpected body`);
       throw unavailable("Media server returned an unexpected response");
     }
-    return parsed.data;
+    return { status: res.status, data: parsed.data };
   }
 }
 

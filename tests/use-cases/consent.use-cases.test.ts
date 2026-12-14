@@ -20,7 +20,7 @@ const KEY = deriveConsentNonceKey("a-jwt-secret-of-at-least-32-characters");
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const text = (version: string, effectiveFrom: Date, body = `Teks persetujuan ${version}`): ConsentText => ({ version, textBody: body, textHash: sha256(body), effectiveFrom });
 
-function make(nonceKey = KEY) {
+function make(nonceKey = KEY, onConsentGiven?: (callUuid: string) => Promise<unknown>) {
   const calls = new FakeCallSessionRepository();
   const consents = new FakeRecordingConsentRepository();
   consents.texts = [text("v1.0", new Date("2026-01-01T00:00:00Z"))];
@@ -34,6 +34,7 @@ function make(nonceKey = KEY) {
     clock: () => T0,
     bus,
     nonceKey,
+    onConsentGiven,
   });
 
   /** A saved guest call. The first one is "CALL-1" on DEVICE with AGENT; others get their own device and agent (one active call each). */
@@ -255,5 +256,50 @@ describe("recordConsent", () => {
     await recordConsent(input(uuid, await nonceFor(uuid), { deviceInfo: "x".repeat(400), clientIp: null }));
     expect(consents.rows[0]!.deviceInfo).toHaveLength(200);
     expect(consents.rows[0]!.clientIp).toBeNull();
+  });
+});
+
+describe("onConsentGiven (arming the recording after the commit)", () => {
+  test("GIVEN: called once, after both rows and the event were committed and announced", async () => {
+    const seen: { uuid: string; consents: number; events: string[]; published: number }[] = [];
+    const t = make(KEY, async (uuid) => {
+      seen.push({ uuid, consents: t.consents.rows.length, events: t.calls.eventTypes(), published: t.published.length });
+    });
+    const uuid = await t.seedCall();
+    await t.recordConsent(t.input(uuid, await t.nonceFor(uuid)));
+    expect(seen).toEqual([{ uuid, consents: 1, events: ["CREATED", "RINGING", "ANSWERED", "RECORDING_CONSENT_GIVEN"], published: 1 }]);
+  });
+
+  test("DECLINED never arms", async () => {
+    const armed: string[] = [];
+    const t = make(KEY, async (uuid) => void armed.push(uuid));
+    const uuid = await t.seedCall();
+    await t.recordConsent(t.input(uuid, await t.nonceFor(uuid), { decision: "DECLINED" }));
+    expect(armed).toEqual([]);
+  });
+
+  test("a failed transaction arms nothing", async () => {
+    const armed: string[] = [];
+    const t = make(KEY, async (uuid) => void armed.push(uuid));
+    const uuid = await t.seedCall();
+    const nonce = await t.nonceFor(uuid);
+    t.calls.conflictOnNextSave = true;
+    await expect(t.recordConsent(t.input(uuid, nonce))).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(armed).toEqual([]);
+  });
+
+  test("the answer does not wait for arming, and a failing hook never fails it", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const t = make(KEY, () => pending);
+    const uuid = await t.seedCall();
+    expect(await t.recordConsent(t.input(uuid, await t.nonceFor(uuid)))).toEqual({ decision: "GIVEN" });
+    release();
+
+    const failing = make(KEY, () => {
+      throw new Error("sync boom");
+    });
+    const other = await failing.seedCall();
+    expect(await failing.recordConsent(failing.input(other, await failing.nonceFor(other)))).toEqual({ decision: "GIVEN" });
   });
 });

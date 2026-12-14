@@ -202,7 +202,10 @@ export interface CallUseCases {
   recordSignalingReconnected(input: CallSideInput): Promise<boolean>;
 
   // ---- internal dispatch & background sweeps
-  /** Pairs the highest-priority oldest QUEUED call with the longest-idle AVAILABLE agent in one transaction. */
+  /**
+   * Pairs the highest-priority oldest QUEUED call with the longest-idle AVAILABLE agent in one transaction. An agent
+   * is not offered a call they rejected less than `rejectCooldownMs` ago; such a call waits for another agent.
+   */
   dispatchNextCall(): Promise<CallSessionSummary | null>;
   /** Returns RINGING calls older than `ringTimeoutMs` to QUEUED (queued_at kept) and sends their agents AWAY. */
   timeOutRingingCalls(): Promise<number>;
@@ -225,6 +228,8 @@ export type CallUseCaseDeps = {
   ringTimeoutMs?: number;
   missedEmergencyMs?: number;
   missedStandardMs?: number;
+  /** How long a call an agent rejected is not offered back to that agent (0 = offer again at once). */
+  rejectCooldownMs?: number;
 };
 
 const MAX_DISPATCH_ATTEMPTS = 3;
@@ -232,6 +237,7 @@ const MAX_CONFLICT_RETRIES = 3;
 const DEFAULT_RING_TIMEOUT_MS = 30_000;
 const DEFAULT_MISSED_EMERGENCY_MS = 180_000;
 const DEFAULT_MISSED_STANDARD_MS = 300_000;
+const DEFAULT_REJECT_COOLDOWN_MS = 30_000;
 const MAX_FAILURE_REASON = 500;
 
 // =============================================================================
@@ -261,6 +267,7 @@ export function makeCallUseCases({
   ringTimeoutMs = DEFAULT_RING_TIMEOUT_MS,
   missedEmergencyMs = DEFAULT_MISSED_EMERGENCY_MS,
   missedStandardMs = DEFAULT_MISSED_STANDARD_MS,
+  rejectCooldownMs = DEFAULT_REJECT_COOLDOWN_MS,
 }: CallUseCaseDeps): CallUseCases {
   const unitOfWork = makeUnitOfWork({ transaction, bus, dispatch: () => useCases.dispatchNextCall() });
 
@@ -658,12 +665,15 @@ export function makeCallUseCases({
       for (let attempt = 0; attempt < MAX_DISPATCH_ATTEMPTS; attempt++) {
         try {
           return await unitOfWork.run(async (tx, unit) => {
-            const call = await callSessionRepository.findNextQueued(tx);
+            const now = clock();
+            // PRD §5.2: a rejected call goes to the NEXT agent. The agent who rejected it is skipped for
+            // rejectCooldownMs; with nobody else free it waits QUEUED and a later sweep offers it again.
+            const rejectedSince = new Date(now.getTime() - rejectCooldownMs);
+            const call = await callSessionRepository.findNextQueued(tx, { rejectedSince });
             if (!call) return null;
-            const agent = await staffRepository.findIdlestAvailableAgent(tx);
+            const agent = await staffRepository.findIdlestAvailableAgent(tx, { callId: call.id!, since: rejectedSince });
             if (!agent) return null;
 
-            const now = clock();
             call.ring(agent.id!, now);
             agent.claimForCall(now);
             // Agent first, call last (lock order).

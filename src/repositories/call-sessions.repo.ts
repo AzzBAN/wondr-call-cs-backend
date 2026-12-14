@@ -43,10 +43,12 @@ export interface CallSessionRepository {
 
   /**
    * Next call to dispatch: status QUEUED, BLOCK_CARD/FRAUD_REPORT first, then oldest queued_at
-   * (spec rule #13). Not locked (Oracle rejects FETCH FIRST + FOR UPDATE, ORA-02014): save()'s
-   * conditional UPDATE makes the second of two dispatchers fail with a conflict instead.
+   * (spec rule #13), among the calls some active AVAILABLE agent may take: one who has not REJECTED it after
+   * `rejectedSince` (the reject cooldown), so a call cooling down does not hold up the calls behind it.
+   * Not locked (Oracle rejects FETCH FIRST + FOR UPDATE, ORA-02014): save()'s conditional UPDATE makes the
+   * second of two dispatchers fail with a conflict instead.
    */
-  findNextQueued(tx: Tx): Promise<CallSession | null>;
+  findNextQueued(tx: Tx, cooldown: { rejectedSince: Date }): Promise<CallSession | null>;
 
   /** Calls RINGING since before `cutoff`, by their latest RINGING event (spec rule #11). */
   findRingingSince(tx: Tx, cutoff: Date): Promise<CallSession[]>;
@@ -85,6 +87,18 @@ export interface CallSessionRepository {
   listQueuePositions(): Promise<{ uuid: string; position: number }[]>;
   /** ONGOING calls whose audio connected at least once (candidate_type is set), for restart recovery. */
   listOngoingWithMedia(): Promise<{ uuid: string; agentId: number }[]>;
+  /**
+   * Whether the SFU is recording this call: the newest of its RECORDING_STARTED / RECORDING_STOPPED events decides.
+   * `startedAt` is that RECORDING_STARTED time while active, otherwise null. Used when a socket rejoins.
+   */
+  findRecordingFlag(callUuid: string): Promise<{ active: boolean; startedAt: Date | null }>;
+  /**
+   * ONGOING calls whose caller gave consent at or before `consentBefore` but that have no RECORDING_STARTED event
+   * yet (arming failed or never ran), oldest consent first, at most `limit`. For the re-arm sweep.
+   */
+  listUnarmedRecordings(params: { consentBefore: Date; limit: number }): Promise<string[]>;
+  /** The call_uuid of a call id (primary key), for log lines that only have the id. null when unknown. */
+  findUuidById(callId: number): Promise<string | null>;
 }
 
 // Tables CALL_SESSION + CALL_EVENT (db/01-ddl.sql). Oracle returns column names in UPPERCASE.
@@ -198,10 +212,19 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
       return rows[0] ? toEntity(rows[0]) : null;
     },
 
-    async findNextQueued(tx) {
+    async findNextQueued(tx, { rejectedSince }) {
+      // CALL_EVENT is read through ix_call_event_call (call_id, event_type).
       const { rows = [] } = await query<CallSessionRow>(
-        `${SELECT_ALL} WHERE cs.status = 'QUEUED' ORDER BY ${PRIORITY("cs")}, cs.queued_at, cs.id FETCH FIRST 1 ROW ONLY`,
-        {},
+        `${SELECT_ALL}
+          WHERE cs.status = 'QUEUED'
+            AND EXISTS (
+              SELECT 1 FROM AGENT a JOIN STAFF_USER u ON u.id = a.user_id
+               WHERE u.is_active = 1 AND a.availability = 'AVAILABLE'
+                 AND NOT EXISTS (SELECT 1 FROM CALL_EVENT e
+                                  WHERE e.call_id = cs.id AND e.event_type = 'REJECTED'
+                                    AND e.actor_id = a.user_id AND e.created_at > :rejectedSince))
+          ORDER BY ${PRIORITY("cs")}, cs.queued_at, cs.id FETCH FIRST 1 ROW ONLY`,
+        { rejectedSince },
         {},
         tx,
       );
@@ -397,6 +420,38 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         detail: r.DETAIL,
         occurredAt: r.CREATED_AT,
       }));
+    },
+
+    async findRecordingFlag(callUuid) {
+      const { rows = [] } = await query<{ EVENT_TYPE: string; CREATED_AT: Date }>(
+        `SELECT e.event_type, e.created_at
+           FROM CALL_EVENT e JOIN CALL_SESSION cs ON cs.id = e.call_id
+          WHERE cs.call_uuid = :callUuid AND e.event_type IN ('RECORDING_STARTED', 'RECORDING_STOPPED')
+          ORDER BY e.created_at DESC, e.id DESC FETCH FIRST 1 ROW ONLY`,
+        { callUuid },
+      );
+      const latest = rows[0];
+      return latest?.EVENT_TYPE === "RECORDING_STARTED" ? { active: true, startedAt: latest.CREATED_AT } : { active: false, startedAt: null };
+    },
+
+    async listUnarmedRecordings({ consentBefore, limit }) {
+      // Few rows: ONGOING calls only (ix_call_status), each probed once for its RECORDING_STARTED event.
+      const { rows = [] } = await query<{ CALL_UUID: string }>(
+        `SELECT cs.call_uuid
+           FROM CALL_SESSION cs
+           JOIN RECORDING_CONSENT rc ON rc.call_id = cs.id
+          WHERE cs.status = 'ONGOING' AND rc.decision = 'GIVEN' AND rc.created_at <= :consentBefore
+            AND NOT EXISTS (SELECT 1 FROM CALL_EVENT e WHERE e.call_id = cs.id AND e.event_type = 'RECORDING_STARTED')
+          ORDER BY rc.created_at, cs.id
+          FETCH FIRST :limit ROWS ONLY`,
+        { consentBefore, limit },
+      );
+      return rows.map((r) => r.CALL_UUID);
+    },
+
+    async findUuidById(callId) {
+      const { rows = [] } = await query<{ CALL_UUID: string }>(`SELECT call_uuid FROM CALL_SESSION WHERE id = :callId`, { callId });
+      return rows[0]?.CALL_UUID ?? null;
     },
 
     async queuePosition(callId) {

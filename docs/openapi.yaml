@@ -13,7 +13,9 @@ info:
       (In `development` and `staging`, an additional `server_message` field is included for debugging.)
 
     ### Authentication Schemes
-    All tokens are sent via `Authorization: Bearer <token>` (never in query strings):
+    All tokens are sent via `Authorization: Bearer <token>` (never in query strings), with two exceptions for call
+    recordings: the short-lived playback token in `?token=` on `GET /api/recordings/{uuid}/audio`, and the media
+    server's `X-Api-Key` on `/internal/sfu/**`:
     - **Staff JWT** (`POST /api/auth/staff/login`) — `AGENT`, `SUPERVISOR`, `ADMIN`
     - **Wondr Customer JWT** (issued by Wondr Auth / `core-sim` `POST /wondr/auth/login`) — logged-in wondr customer
     - **Guest Session JWT** (`POST /api/guest/session`) — unauthenticated mobile caller (scoped to one `callUuid`)
@@ -50,6 +52,10 @@ tags:
     description: Agent availability, force-offline controls, and staff account administration
   - name: Customers (Staff)
     description: Staff customer directory and per-customer call history
+  - name: Call Recordings
+    description: Consent-gated call recordings for QA (SUPERVISOR, ADMIN; playback links SUPERVISOR only)
+  - name: Internal (Media Server)
+    description: Webhooks of the SFU (`/internal/sfu/**`, internal network only, `X-Api-Key`). Never expose `/internal` through the public reverse proxy.
 
 paths:
   # ===========================================================================
@@ -617,7 +623,7 @@ paths:
       tags: [Calls (Agent & Staff)]
       operationId: rejectCall
       summary: Reject a ringing call (AGENT)
-      description: Declines a `RINGING` call assigned to this agent; the call returns to `QUEUED` for re-dispatch and the agent returns to `AVAILABLE`.
+      description: Declines a `RINGING` call assigned to this agent; the call returns to `QUEUED` (original position) and is offered to the next available agent, and the agent returns to `AVAILABLE`. The call is not offered back to the rejecting agent for `CALL_REJECT_COOLDOWN_SEC` (default 30 s); with no other agent free it stays `QUEUED` until then.
       security:
         - staffBearer: []
       parameters:
@@ -1086,6 +1092,10 @@ paths:
         - If `category` is omitted, it defaults from the call's `callReason`.
         - If `priority` is omitted, `FRAUD_INVESTIGATION` and `CARD_REPLACEMENT` default to `HIGH`; others default to `MEDIUM`.
         - Emits a `ticket_created` Socket.IO event when the call is active.
+        - Once the call was answered, the caller must be `LOGGED_IN` or `VERIFIED` first, so the ticket always
+          names the customer (`customerId` is never null). Otherwise `409 CALLER_NOT_VERIFIED`. Only a call
+          nobody answered (`QUEUED`, `MISSED`, `CANCELLED`, a supervisor's callback ticket) may be ticketed
+          without a known customer.
       security:
         - staffBearer: []
       requestBody:
@@ -1921,6 +1931,347 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  # ===========================================================================
+  # Call Recordings
+  # ===========================================================================
+  /api/recordings:
+    get:
+      tags: [Call Recordings]
+      operationId: listRecordings
+      summary: List call recordings, newest first (SUPERVISOR, ADMIN)
+      description: Recordings whose object was purged at the end of retention are hidden unless `includePurged=true`.
+      security:
+        - staffBearer: []
+      parameters:
+        - name: from
+          in: query
+          description: Recording started at or after this instant
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Recording started before this instant
+          schema: { type: string, format: date-time }
+        - name: agentId
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: includePurged
+          in: query
+          schema: { type: string, enum: ["true", "false"], default: "false" }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated recordings
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/Recording"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/calls/{uuid}/recording:
+    get:
+      tags: [Call Recordings]
+      operationId: getRecording
+      summary: Recording metadata, consent proof and call timeline (SUPERVISOR, ADMIN)
+      description: |
+        For the synchronized player. `timeline[].offsetSec` is measured from the recording's `startedAt`
+        (negative = before it).
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Recording detail
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/RecordingDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/calls/{uuid}/recording/access:
+    get:
+      tags: [Call Recordings]
+      operationId: listRecordingAccess
+      summary: Who got a playback link or streamed this recording (SUPERVISOR, ADMIN)
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated access trail, newest first
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/PageMeta"
+                          - type: object
+                            required: [items]
+                            properties:
+                              items:
+                                type: array
+                                items:
+                                  $ref: "#/components/schemas/RecordingAccess"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/calls/{uuid}/recording-url:
+    get:
+      tags: [Call Recordings]
+      operationId: issuePlaybackUrl
+      summary: Get a short-lived playback URL (SUPERVISOR only)
+      description: |
+        Writes an `ISSUED` row to the access trail and returns a relative URL with a 5-minute (configurable)
+        recording token. ADMIN gets `403`. Responses are never cached. `503` when recording is disabled.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Playback URL
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PlaybackUrl"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /api/recordings/{uuid}/audio:
+    get:
+      tags: [Call Recordings]
+      operationId: streamRecording
+      summary: Stream the decrypted audio (recording token)
+      description: |
+        Authenticated by the `token` from `GET /api/calls/{uuid}/recording-url` (an `<audio>` element cannot send
+        `Authorization`); the token is valid for one call only. Supports one `Range` (`bytes=a-b`, `bytes=a-`,
+        `bytes=-n`) for seeking. The token must not be logged by proxies. Never cached.
+      security:
+        - recordingToken: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+        - name: token
+          in: query
+          required: true
+          schema: { type: string }
+        - name: Range
+          in: header
+          required: false
+          schema: { type: string, example: "bytes=0-1023" }
+      responses:
+        "200":
+          description: The whole recording
+          headers:
+            Accept-Ranges: { schema: { type: string, example: bytes } }
+            Cache-Control: { schema: { type: string, example: no-store } }
+            Content-Disposition: { schema: { type: string, example: inline } }
+          content:
+            audio/ogg;codecs=opus:
+              schema: { type: string, format: binary }
+        "206":
+          description: The requested byte range
+          headers:
+            Content-Range: { schema: { type: string, example: "bytes 0-1023/52311" } }
+            Accept-Ranges: { schema: { type: string, example: bytes } }
+          content:
+            audio/ogg;codecs=opus:
+              schema: { type: string, format: binary }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+        "416":
+          description: Range not satisfiable
+          headers:
+            Content-Range: { schema: { type: string, example: "bytes */52311" } }
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  # ===========================================================================
+  # Internal (Media Server)
+  # ===========================================================================
+  /internal/sfu/recordings/{uuid}:
+    post:
+      tags: [Internal (Media Server)]
+      operationId: ingestRecording
+      summary: Upload a finished recording (media server only)
+      description: |
+        Body is the plain Ogg Opus file; the backend encrypts it and stores it. `201` when new, `200` when the same
+        file (same checksum) was already stored (an SFU retry), `409` for a different checksum or a consent mismatch.
+        `503` when recording is disabled.
+      security:
+        - sfuApiKey: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+        - name: X-Recording-Consent-Id
+          in: header
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: X-Recording-Started-At
+          in: header
+          required: true
+          schema: { type: string, format: date-time, example: "2026-12-07T08:00:00.000Z" }
+        - name: X-Recording-Stopped-At
+          in: header
+          required: true
+          schema: { type: string, format: date-time, example: "2026-12-07T08:01:00.000Z" }
+        - name: X-Recording-Duration-Sec
+          in: header
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: X-Recording-Sha256
+          in: header
+          required: true
+          description: Lower-case hex SHA-256 of the plain body
+          schema: { type: string, pattern: "^[0-9a-f]{64}$" }
+        - name: X-Recording-Truncated
+          in: header
+          required: false
+          description: "`1` when the SFU stopped at its maximum length"
+          schema: { type: string, enum: ["1"] }
+      requestBody:
+        required: true
+        content:
+          audio/ogg;codecs=opus:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Already stored (idempotent duplicate)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StoredRecording"
+        "201":
+          description: Stored
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StoredRecording"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: Body larger than `RECORDING_MAX_BYTES`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /internal/sfu/recordings/{uuid}/failed:
+    post:
+      tags: [Internal (Media Server)]
+      operationId: markRecordingFailed
+      summary: Report an empty or failed recording (media server only)
+      description: Idempotent. Records `RECORDING_STOPPED` with the given result on the call.
+      security:
+        - sfuApiKey: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consentId, result, reason]
+              properties:
+                consentId: { type: integer, minimum: 1 }
+                result: { type: string, enum: [EMPTY, FAILED] }
+                reason: { type: string, maxLength: 200 }
+      responses:
+        "204":
+          description: Recorded
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+
 # =============================================================================
 # Reusable Components
 # =============================================================================
@@ -1941,6 +2292,17 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Caller token — Wondr Customer JWT, Guest Session JWT (`POST /api/guest/session`), or Call Token (`session.callToken`; Call Token cannot start a new call)
+
+    recordingToken:
+      type: apiKey
+      in: query
+      name: token
+      description: Playback token from `GET /api/calls/{uuid}/recording-url` (HS256, one call, about 5 minutes). Only for `GET /api/recordings/{uuid}/audio`.
+    sfuApiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+      description: Shared secret between the media server and the backend (`SFU_WEBHOOK_KEY`). Only for `/internal/sfu/**`.
 
   parameters:
     CallUuid:
@@ -2038,6 +2400,18 @@ components:
             error:
               code: INVALID_CALL_TRANSITION
               message: Call cannot go from ENDED to ONGOING
+            server_time: "2026-12-07T09:00:00.000Z"
+    Gone:
+      description: The recording was deleted at the end of its retention period
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            success: false
+            error:
+              code: GONE
+              message: This recording was deleted at the end of its retention period
             server_time: "2026-12-07T09:00:00.000Z"
     TooManyRequests:
       description: Rate limit exceeded
@@ -2577,7 +2951,7 @@ components:
           maxLength: 20
           example: "081234567890"
           description: |
-            Number the guest gave the agent. Replaces the guest's `guestPhone`; a logged-in or verified
+            Number to reach the caller on. Replaces the guest's `guestPhone`; a logged-in or verified
             customer's own phone is used instead when there is one. Not a phone number: `400`.
 
     UpdateTicketRequest:
@@ -2868,3 +3242,73 @@ components:
         cif: { type: string, nullable: true }
         endedAt: { type: string, format: date-time }
         ticketNumber: { type: string, nullable: true }
+
+    # ---- Call Recordings
+    Recording:
+      type: object
+      description: A recording for the QA screens. The storage path and checksum never leave the backend.
+      required: [callUuid, agentId, agentName, callReason, verificationStatus, consentTextVersion, mimeType, sizeBytes, durationSec, startedAt, stoppedAt, retainUntil, purgedAt]
+      properties:
+        callUuid: { type: string }
+        agentId: { type: integer, nullable: true }
+        agentName: { type: string, nullable: true }
+        callReason: { $ref: "#/components/schemas/CallReason" }
+        verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
+        consentTextVersion: { type: string, example: "v1.0" }
+        mimeType: { type: string, enum: ["audio/ogg;codecs=opus"] }
+        sizeBytes: { type: integer }
+        durationSec: { type: integer }
+        startedAt: { type: string, format: date-time }
+        stoppedAt: { type: string, format: date-time }
+        retainUntil: { type: string, format: date-time }
+        purgedAt: { type: string, format: date-time, nullable: true }
+
+    RecordingDetail:
+      type: object
+      required: [recording, consent, timeline]
+      properties:
+        recording: { $ref: "#/components/schemas/Recording" }
+        consent:
+          type: object
+          required: [textVersion, textHash, decidedAt]
+          properties:
+            textVersion: { type: string }
+            textHash: { type: string, description: SHA-256 of the consent text the caller saw }
+            decidedAt: { type: string, format: date-time }
+        timeline:
+          type: array
+          items:
+            type: object
+            required: [type, actorType, offsetSec, detail]
+            properties:
+              type: { type: string, description: "`CALL_EVENT` type, e.g. `RECORDING_STARTED`" }
+              actorType: { type: string, enum: [SYSTEM, CALLER, AGENT, SUPERVISOR, ADMIN] }
+              offsetSec: { type: number, description: Seconds from the recording's start (negative = before it) }
+              detail: { type: string, nullable: true }
+
+    RecordingAccess:
+      type: object
+      required: [action, staffId, staffName, clientIp, userAgent, createdAt]
+      properties:
+        action: { type: string, enum: [ISSUED, STREAMED] }
+        staffId: { type: integer }
+        staffName: { type: string }
+        clientIp: { type: string, nullable: true }
+        userAgent: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+
+    PlaybackUrl:
+      type: object
+      required: [url, expiresAt]
+      properties:
+        url: { type: string, description: "Relative URL of the audio route with `?token=`", example: "/api/recordings/01JEX.../audio?token=eyJ..." }
+        expiresAt: { type: string, format: date-time }
+
+    StoredRecording:
+      type: object
+      required: [callUuid, storagePath, sizeBytes, durationSec]
+      properties:
+        callUuid: { type: string }
+        storagePath: { type: string, description: Object key in the bucket (internal; the SFU is inside the media zone) }
+        sizeBytes: { type: integer }
+        durationSec: { type: integer }

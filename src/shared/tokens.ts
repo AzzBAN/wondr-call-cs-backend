@@ -1,7 +1,7 @@
 import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 
-// Our own HS256 tokens. Three kinds, each with its own audience, so a token of one kind can never pass
+// Our own HS256 tokens. Four kinds, each with its own audience, so a token of one kind can never pass
 // as another even though they share one secret. Verification pins the algorithm, issuer, audience and
 // requires an expiry; claims are validated again with zod before anyone trusts them.
 
@@ -11,14 +11,19 @@ export type GuestClaims = { callUuid: string; deviceId: string; guestName: strin
 /** Bound to one call, one side, one device. `staffId` is set for AGENT only; an agent's deviceId is `staff-<id>`. */
 export type CallClaims = { callUuid: string; role: CallRole; deviceId: string; staffId: number | null };
 
+/** A short-lived playback link for one recording, issued to one staff member. `tokenId` is the audit id of the issue. */
+export type RecordingClaims = { callUuid: string; staffId: number; tokenId: string };
+
 export interface TokenService {
   issueStaffToken(staffId: number): Promise<IssuedToken>;
   issueGuestToken(claims: GuestClaims): Promise<IssuedToken>;
   issueCallToken(claims: CallClaims): Promise<IssuedToken>;
+  issueRecordingToken(claims: RecordingClaims): Promise<IssuedToken>;
   /** null = not a valid token of this kind (bad signature, expired, wrong kind). Never throws for bad input. */
   verifyStaffToken(token: string): Promise<{ staffId: number; expiresAt: Date } | null>;
   verifyGuestToken(token: string): Promise<(GuestClaims & { expiresAt: Date }) | null>;
   verifyCallToken(token: string): Promise<(CallClaims & { expiresAt: Date }) | null>;
+  verifyRecordingToken(token: string): Promise<(RecordingClaims & { expiresAt: Date }) | null>;
 }
 
 export type TokenServiceConfig = {
@@ -26,12 +31,14 @@ export type TokenServiceConfig = {
   staffTtlSec: number;
   guestTtlSec: number;
   callTtlSec: number;
+  /** Default 300. */
+  recordingTtlSec?: number;
   clock?: () => Date;
 };
 
 const ISSUER = "wondr-cs-backend";
 const ALGORITHM = "HS256";
-const AUDIENCE = { staff: "cs-staff", guest: "cs-guest", call: "cs-call" } as const;
+const AUDIENCE = { staff: "cs-staff", guest: "cs-guest", call: "cs-call", recording: "wondr-care/recording" } as const;
 // Real tokens are a few hundred bytes; refusing big input early keeps garbage cheap.
 const MAX_TOKEN_LENGTH = 4096;
 const MIN_SECRET_LENGTH = 32;
@@ -44,6 +51,11 @@ const GuestPayload = z.object({
   gn: text(100).nullable(),
   gp: text(20).nullable(),
 });
+const RecordingPayload = z.object({
+  call: text(26),
+  sid: z.number().int().positive(),
+  tid: text(64),
+});
 const CallPayload = z
   .object({
     call: text(26),
@@ -53,7 +65,7 @@ const CallPayload = z
   })
   .refine((c) => (c.role === "AGENT" ? c.sid !== null && c.dev === `staff-${c.sid}` : c.sid === null));
 
-export function makeTokenService({ secret, staffTtlSec, guestTtlSec, callTtlSec, clock = () => new Date() }: TokenServiceConfig): TokenService {
+export function makeTokenService({ secret, staffTtlSec, guestTtlSec, callTtlSec, recordingTtlSec = 300, clock = () => new Date() }: TokenServiceConfig): TokenService {
   if (secret.length < MIN_SECRET_LENGTH) throw new Error(`JWT secret must be at least ${MIN_SECRET_LENGTH} characters`);
   const key = new TextEncoder().encode(secret);
 
@@ -92,6 +104,7 @@ export function makeTokenService({ secret, staffTtlSec, guestTtlSec, callTtlSec,
     issueStaffToken: (staffId) => issue(AUDIENCE.staff, staffTtlSec, {}, String(staffId)),
     issueGuestToken: (c) => issue(AUDIENCE.guest, guestTtlSec, { call: c.callUuid, dev: c.deviceId, gn: c.guestName, gp: c.guestPhone }),
     issueCallToken: (c) => issue(AUDIENCE.call, callTtlSec, { call: c.callUuid, role: c.role, dev: c.deviceId, sid: c.staffId }),
+    issueRecordingToken: (c) => issue(AUDIENCE.recording, recordingTtlSec, { call: c.callUuid, sid: c.staffId, tid: c.tokenId }),
 
     async verifyStaffToken(token) {
       const opened = await open(token, AUDIENCE.staff);
@@ -113,6 +126,14 @@ export function makeTokenService({ secret, staffTtlSec, guestTtlSec, callTtlSec,
       if (!opened || !claims.success) return null;
       const { call, role, dev, sid } = claims.data;
       return { callUuid: call, role, deviceId: dev, staffId: sid, expiresAt: opened.expiresAt };
+    },
+
+    async verifyRecordingToken(token) {
+      const opened = await open(token, AUDIENCE.recording);
+      const claims = RecordingPayload.safeParse(opened?.payload);
+      if (!opened || !claims.success) return null;
+      const { call, sid, tid } = claims.data;
+      return { callUuid: call, staffId: sid, tokenId: tid, expiresAt: opened.expiresAt };
     },
   };
   return Object.freeze(service);

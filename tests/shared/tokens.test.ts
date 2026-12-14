@@ -167,3 +167,44 @@ describe("makeTokenService", () => {
     expect((await tokens.issueStaffToken(7)).token).not.toBe((await tokens.issueStaffToken(7)).token);
   });
 });
+
+describe("recording tokens", () => {
+  const CLAIMS = { callUuid: "CALL-1", staffId: 7, tokenId: "tok-1" };
+
+  test("round trip with the configured TTL (default 300 s)", async () => {
+    const { tokens } = setup();
+    const issued = await tokens.issueRecordingToken(CLAIMS);
+    expect(issued.expiresAt).toEqual(new Date(T0.getTime() + 300_000));
+    expect(await tokens.verifyRecordingToken(issued.token)).toEqual({ ...CLAIMS, expiresAt: issued.expiresAt });
+  });
+
+  test("expires after its TTL", async () => {
+    const { tokens, advance } = setup();
+    const { token } = await tokens.issueRecordingToken(CLAIMS);
+    advance(301_000);
+    expect(await tokens.verifyRecordingToken(token)).toBeNull();
+  });
+
+  test("custom TTL", async () => {
+    const tokens = makeTokenService({ secret: SECRET, staffTtlSec: 1, guestTtlSec: 1, callTtlSec: 1, recordingTtlSec: 60, clock: () => T0 });
+    expect((await tokens.issueRecordingToken(CLAIMS)).expiresAt).toEqual(new Date(T0.getTime() + 60_000));
+  });
+
+  test("is not accepted as any other kind, and no other kind is accepted as a recording token", async () => {
+    const { tokens } = setup();
+    const { token } = await tokens.issueRecordingToken(CLAIMS);
+    expect(await tokens.verifyStaffToken(token)).toBeNull();
+    expect(await tokens.verifyGuestToken(token)).toBeNull();
+    expect(await tokens.verifyCallToken(token)).toBeNull();
+    expect(await tokens.verifyRecordingToken((await tokens.issueStaffToken(7)).token)).toBeNull();
+    expect(await tokens.verifyRecordingToken((await tokens.issueCallToken(AGENT)).token)).toBeNull();
+    expect(await tokens.verifyRecordingToken("garbage")).toBeNull();
+  });
+
+  test("a wrong audience or missing claims is refused", async () => {
+    const { tokens } = setup();
+    expect(await tokens.verifyRecordingToken(await sign({ call: "C", sid: 7, tid: "t" }, { aud: "cs-staff" }))).toBeNull();
+    expect(await tokens.verifyRecordingToken(await sign({ call: "C", sid: 7 }, { aud: "wondr-care/recording" }))).toBeNull();
+    expect(await tokens.verifyRecordingToken(await sign({ call: "C", sid: 7, tid: "t" }, { aud: "wondr-care/recording" }))).not.toBeNull();
+  });
+});

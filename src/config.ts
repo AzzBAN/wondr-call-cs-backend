@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseRecordingKeys } from "./gateways/recording-storage/recording-cipher";
 
 // The ONLY place that reads process.env. Bun loads .env automatically.
 
@@ -15,6 +16,8 @@ const list = (fallback: string) =>
         .map((item) => item.trim())
         .filter(Boolean),
     );
+
+const bool = z.preprocess((v) => (v === "" ? undefined : v), z.enum(["true", "false"]).default("false")).transform((v) => v === "true");
 
 const seconds = (fallback: number) => z.coerce.number().int().positive().default(fallback);
 
@@ -52,6 +55,24 @@ const EnvSchema = z.object({
   SFU_API_KEY: z.string().min(16),
   SFU_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
 
+  // Call recording (opt-in). Audio is AES-256-GCM encrypted before it goes to the S3 bucket (RustFS, rustfs/README.md).
+  RECORDING_ENABLED: bool,
+  S3_ENDPOINT: z.url().default("http://localhost:9000"),
+  S3_BUCKET: z.string().min(3).default("call-recordings"),
+  S3_REGION: z.string().min(1).default("us-east-1"),
+  S3_ACCESS_KEY_ID: optional,
+  S3_SECRET_ACCESS_KEY: optional,
+  // Deadline of one storage operation (put/get/delete/ping); no answer in time = 502, and the sweep moves on.
+  S3_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  // "k2026a:<base64 of 32 random bytes>,k2025b:<...>"; objects carry the id of the key that sealed them.
+  RECORDING_ENCRYPTION_KEYS: optional,
+  RECORDING_ACTIVE_KEY_ID: optional,
+  RECORDING_URL_TTL_SEC: seconds(300),
+  RECORDING_MAX_BYTES: z.coerce.number().int().positive().default(64 * 1024 * 1024),
+  RECORDING_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(365),
+  // Shared with the SFU (sent as X-Api-Key to /internal/sfu/**). Required when recording is enabled.
+  SFU_WEBHOOK_KEY: optional,
+
   // Wondr Core Service (core-sim/ locally). /mb/** needs the API key in production (spec §9).
   CORE_BANKING_URL: z.url().default("http://localhost:4000"),
   CORE_BANKING_API_KEY: optional,
@@ -60,6 +81,8 @@ const EnvSchema = z.object({
   // Call dispatch, timeouts and background sweeps (PRD §10 decision #4)
   CALL_SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
   CALL_RING_TIMEOUT_SEC: seconds(30),
+  // How long a rejected call is not offered back to the agent who rejected it (0 = at once).
+  CALL_REJECT_COOLDOWN_SEC: z.coerce.number().int().nonnegative().default(30),
   CALL_MISSED_EMERGENCY_SEC: seconds(180),
   CALL_MISSED_STANDARD_SEC: seconds(300),
   CALL_RECONNECT_GRACE_SEC: seconds(45),
@@ -75,6 +98,35 @@ const EnvSchema = z.object({
   RATE_LIMIT_STAFF_LOGIN_PER_IP: z.coerce.number().int().positive().default(30),
   RATE_LIMIT_SIGNALING_HANDSHAKE_PER_IP: z.coerce.number().int().positive().default(300),
 }).superRefine((env, ctx) => {
+  const problem = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+  const relaxed = env.NODE_ENV === "development" || env.NODE_ENV === "test";
+
+  if (env.RECORDING_ENABLED) {
+    if (!env.S3_ACCESS_KEY_ID) problem("S3_ACCESS_KEY_ID", "Required when RECORDING_ENABLED=true");
+    if (!env.S3_SECRET_ACCESS_KEY) problem("S3_SECRET_ACCESS_KEY", "Required when RECORDING_ENABLED=true");
+    if (!env.SFU_WEBHOOK_KEY || env.SFU_WEBHOOK_KEY.length < 16) {
+      problem("SFU_WEBHOOK_KEY", "Required (min 16 characters) when RECORDING_ENABLED=true");
+    }
+    if (!env.RECORDING_ENCRYPTION_KEYS || !env.RECORDING_ACTIVE_KEY_ID) {
+      problem("RECORDING_ENCRYPTION_KEYS", "RECORDING_ENCRYPTION_KEYS and RECORDING_ACTIVE_KEY_ID are required when RECORDING_ENABLED=true");
+    } else {
+      try {
+        parseRecordingKeys(env.RECORDING_ENCRYPTION_KEYS, env.RECORDING_ACTIVE_KEY_ID);
+      } catch (err) {
+        problem("RECORDING_ENCRYPTION_KEYS", err instanceof Error ? err.message : "invalid");
+      }
+    }
+    if (!relaxed) {
+      // RustFS ships with rustfsadmin/rustfsadmin; never accept it outside local development.
+      if (env.S3_ACCESS_KEY_ID === "rustfsadmin") problem("S3_ACCESS_KEY_ID", "The RustFS default key is not allowed here");
+      if (env.S3_SECRET_ACCESS_KEY === "rustfsadmin") problem("S3_SECRET_ACCESS_KEY", "The RustFS default key is not allowed here");
+    }
+    if (env.NODE_ENV === "production") {
+      if (!env.S3_ENDPOINT.startsWith("https://")) problem("S3_ENDPOINT", "Must be https:// in production");
+      if (env.SFU_WEBHOOK_KEY === env.SFU_API_KEY) problem("SFU_WEBHOOK_KEY", "Must differ from SFU_API_KEY in production");
+    }
+  }
+
   if (env.NODE_ENV === "production" && !env.CORE_BANKING_API_KEY) {
     ctx.addIssue({ code: "custom", path: ["CORE_BANKING_API_KEY"], message: "Required in production" });
   }
@@ -106,6 +158,7 @@ function loadConfig() {
       staffTtlSec: env.STAFF_TOKEN_TTL_SEC,
       guestTtlSec: env.GUEST_TOKEN_TTL_SEC,
       callTtlSec: env.CALL_TOKEN_TTL_SEC,
+      recordingTtlSec: env.RECORDING_URL_TTL_SEC,
     },
     wondrAuth: {
       jwksUrl: env.WONDR_JWKS_URL,
@@ -122,6 +175,23 @@ function loadConfig() {
       apiKey: env.SFU_API_KEY,
       timeoutMs: env.SFU_TIMEOUT_MS,
     },
+    recording: {
+      enabled: env.RECORDING_ENABLED,
+      storage: {
+        endpoint: env.S3_ENDPOINT,
+        bucket: env.S3_BUCKET,
+        region: env.S3_REGION,
+        accessKeyId: env.S3_ACCESS_KEY_ID ?? "",
+        secretAccessKey: env.S3_SECRET_ACCESS_KEY ?? "",
+      },
+      encryptionKeys: env.RECORDING_ENCRYPTION_KEYS ?? "",
+      activeKeyId: env.RECORDING_ACTIVE_KEY_ID ?? "",
+      urlTtlSec: env.RECORDING_URL_TTL_SEC,
+      maxBytes: env.RECORDING_MAX_BYTES,
+      storageTimeoutMs: env.S3_TIMEOUT_MS,
+      retentionDays: env.RECORDING_RETENTION_DAYS,
+      webhookKey: env.SFU_WEBHOOK_KEY ?? "",
+    },
     coreBanking: {
       baseUrl: env.CORE_BANKING_URL,
       apiKey: env.CORE_BANKING_API_KEY,
@@ -130,6 +200,7 @@ function loadConfig() {
     calls: {
       sweepIntervalMs: env.CALL_SWEEP_INTERVAL_MS,
       ringTimeoutMs: env.CALL_RING_TIMEOUT_SEC * 1000,
+      rejectCooldownMs: env.CALL_REJECT_COOLDOWN_SEC * 1000,
       missedEmergencyMs: env.CALL_MISSED_EMERGENCY_SEC * 1000,
       missedStandardMs: env.CALL_MISSED_STANDARD_SEC * 1000,
       reconnectGraceMs: env.CALL_RECONNECT_GRACE_SEC * 1000,

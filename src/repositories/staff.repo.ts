@@ -14,8 +14,12 @@ export interface StaffRepository {
   findById(tx: Tx, id: number): Promise<Staff | null>;
   /** By login email (compared lowercased, like ck_staff_user_email). Includes inactive accounts: the caller decides. */
   findByEmail(tx: Tx, email: string): Promise<Staff | null>;
-  /** Longest-idle active AVAILABLE agent (`ORDER BY a.status_changed_at, u.id`). Not locked (ORA-02014): save() checks availabilityWhenLoaded. */
-  findIdlestAvailableAgent(tx: Tx): Promise<Staff | null>;
+  /**
+   * Longest-idle active AVAILABLE agent (`ORDER BY a.status_changed_at, u.id`). With `notRejecting`, skips agents
+   * who REJECTED that call after `since` (the reject cooldown). Not locked (ORA-02014): save() checks
+   * availabilityWhenLoaded.
+   */
+  findIdlestAvailableAgent(tx: Tx, notRejecting?: { callId: number; since: Date }): Promise<Staff | null>;
   /**
    * Ids of agents in one of `availabilities`, optionally only those that have been in it since `since` or
    * longer. For sweeps: they reload each agent in its own transaction before acting.
@@ -140,13 +144,19 @@ export function makeStaffRepository({ query }: { query: Query }): StaffRepositor
       return rows.map((r) => r.USER_ID);
     },
 
-    async findIdlestAvailableAgent(tx) {
+    async findIdlestAvailableAgent(tx, notRejecting) {
+      // CALL_EVENT is read through ix_call_event_call (call_id, event_type).
+      const cooldown = notRejecting
+        ? `AND NOT EXISTS (SELECT 1 FROM CALL_EVENT e
+                            WHERE e.call_id = :callId AND e.event_type = 'REJECTED'
+                              AND e.actor_id = u.id AND e.created_at > :since)`
+        : "";
       const { rows = [] } = await query<StaffRow>(
         `${SELECT_ALL}
-         WHERE u.is_active = 1 AND a.availability = 'AVAILABLE'
+         WHERE u.is_active = 1 AND a.availability = 'AVAILABLE' ${cooldown}
          ORDER BY a.status_changed_at, u.id
          FETCH FIRST 1 ROW ONLY`,
-        {},
+        notRejecting ? { callId: notRejecting.callId, since: notRejecting.since } : {},
         {},
         tx,
       );

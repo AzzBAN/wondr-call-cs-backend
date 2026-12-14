@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { CallerNotVerified } from "../../src/entities/call/call.errors";
 import { CallSession } from "../../src/entities/call/call-session.entity";
 import { Cif, Customer } from "../../src/entities/customer/customer.entity";
 import { Staff, type StaffRole } from "../../src/entities/staff/staff.entity";
@@ -93,10 +94,14 @@ async function make() {
   });
 
   let n = 0;
-  /** A saved call. Each one gets its own device, customer-less unless `auth` is given, and the agent given. */
+  /**
+   * A saved call. Each one gets its own device and the agent given. A guest whose call was answered is verified as
+   * Citra (CIF-3, no phone of her own, so the guest's phone stays the contact) unless `verified` says otherwise:
+   * staff tickets need a known caller. `verified: false` keeps the guest unverified.
+   */
   async function seedCall(
     status: "QUEUED" | "RINGING" | "ONGOING" | "ENDED" | "FAILED" | "MISSED" | "CANCELLED",
-    o: { agent?: number; reason?: "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT"; auth?: Customer; guestPhone?: string | null; verified?: boolean; failedVerification?: boolean } = {},
+    o: { agent?: number; reason?: "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT"; auth?: Customer; guestPhone?: string | null; verified?: boolean | Customer; failedVerification?: boolean } = {},
   ) {
     const i = ++n;
     const agentId = o.agent ?? 1;
@@ -111,7 +116,8 @@ async function make() {
       if (status !== "RINGING") {
         call.answer(agentId, T0);
         // Verification only happens while ONGOING, so apply it before ending/failing the call.
-        if (o.verified) call.recordVerificationSuccess(agentId, o.auth ? o.auth.id! : 2, T0);
+        const verifyAs = o.auth || o.failedVerification || o.verified === false ? null : o.verified instanceof Customer ? o.verified : noPhoneCustomer;
+        if (verifyAs) call.recordVerificationSuccess(agentId, verifyAs.id!, T0);
         if (o.failedVerification) {
           for (let k = 0; k < 3; k++) call.recordVerificationFailure(agentId, T0);
         }
@@ -164,8 +170,8 @@ describe("createTicket", () => {
       callUuid: uuid,
       createdBy: 1,
       assignedTo: null,
-      contactPhone: "0812-0000-1111",
-      customer: null,
+      contactPhone: "0812-0000-1111", // the verified customer has no phone of their own
+      customer: { cif: "CIF-3", fullName: "Citra" },
       overdue: false,
     });
     expect(created.slaDueAt).toEqual(new Date(T0.getTime() + 72 * HOUR));
@@ -190,39 +196,50 @@ describe("createTicket", () => {
     expect(await t.create(AGENT1, uuid, { category: "TRANSACTION_DISPUTE", priority: "URGENT" })).toMatchObject({ category: "TRANSACTION_DISPUTE", priority: "URGENT" });
   });
 
-  test("the customer is linked when the call is LOGGED_IN or VERIFIED, with the customer's phone; an unverified guest stays a phone number", async () => {
+  test("the customer is linked when the call is LOGGED_IN or VERIFIED, with the customer's phone", async () => {
     const t = await make();
     const logged = await t.seedCall("ONGOING", { auth: t.customer, guestPhone: null });
     expect(await t.create(AGENT1, logged.uuid)).toMatchObject({ customer: { cif: "CIF-1", fullName: "Nadia" }, contactPhone: "+62 812-1111-2222" });
 
-    const verified = await t.seedCall("ONGOING", { agent: 2, verified: true, guestPhone: "0811-0000-0000" });
-    // The verified guest's customer (id 2 = CIF-2) wins over the phone the guest typed.
+    const verified = await t.seedCall("ONGOING", { agent: 2, verified: t.other, guestPhone: "0811-0000-0000" });
+    // The verified guest's customer (CIF-2) wins over the phone the guest typed.
     expect(await t.create(AGENT2, verified.uuid)).toMatchObject({ customer: { cif: "CIF-2" }, contactPhone: "081299990000" });
-
-    const unverified = await t.seedCall("ENDED", { agent: 2, guestPhone: "0811-0000-0000" });
-    expect(await t.create(AGENT2, unverified.uuid)).toMatchObject({ customer: null, contactPhone: "0811-0000-0000" });
-
-    const failed = await t.seedCall("ENDED", { agent: 2, guestPhone: "0813-0000-0000", failedVerification: true });
-    expect(await t.create(AGENT2, failed.uuid)).toMatchObject({ customer: null, contactPhone: "0813-0000-0000" });
   });
 
-  test("the phone the agent asked for makes an anonymous guest's ticket reachable", async () => {
+  test("an answered guest must be verified first, so the ticket never lacks a customer: 409, nothing written", async () => {
     const t = await make();
-    const anonymous = await t.seedCall("ONGOING");
-    const ticket = await t.create(AGENT1, anonymous.uuid, { contactPhone: " 0812-7777-8888 " });
-    expect(ticket).toMatchObject({ customer: null, contactPhone: "0812-7777-8888" });
-    expect(await t.lookupGuestTicket({ ticketNumber: ticket.ticketNumber, phone: "+62 81277778888" })).toMatchObject({ ticketNumber: ticket.ticketNumber });
+    const unverified = await t.seedCall("ONGOING", { verified: false, guestPhone: "0811-0000-0000" });
+    const ended = await t.seedCall("ENDED", { agent: 2, verified: false, guestPhone: "0811-0000-0000" });
+    const failed = await t.seedCall("ENDED", { agent: 2, guestPhone: "0813-0000-0000", failedVerification: true });
+    const dropped = await t.seedCall("FAILED", { agent: 2, verified: false });
+    for (const [actor, uuid] of [[AGENT1, unverified.uuid], [AGENT2, ended.uuid], [AGENT2, failed.uuid], [AGENT2, dropped.uuid], [SUP, ended.uuid]] as const) {
+      expect(await t.create(actor, uuid).catch((e: unknown) => e)).toBeInstanceOf(CallerNotVerified);
+    }
+    expect([...t.tickets.rows.keys()]).toEqual([]);
+    expect(t.calls.events.filter((e) => e.event.type === "TICKET_CREATED")).toHaveLength(0);
+    expect(t.published).toEqual([]);
+  });
 
-    // It replaces what the guest typed, never the phone of a customer we know.
+  test("the phone the agent asked for: a fallback when the customer has none, never over the customer's own", async () => {
+    const t = await make();
+    // Verified as Citra (no phone): the number the agent asked for wins over the one the guest typed.
     const typed = await t.seedCall("ENDED", { guestPhone: "0811-0000-0000" });
-    expect(await t.create(AGENT1, typed.uuid, { contactPhone: "0812-7777-8888" })).toMatchObject({ contactPhone: "0812-7777-8888" });
+    expect(await t.create(AGENT1, typed.uuid, { contactPhone: " 0812-7777-8888 " })).toMatchObject({ customer: { cif: "CIF-3" }, contactPhone: "0812-7777-8888" });
     const logged = await t.seedCall("ENDED", { auth: t.customer });
     expect(await t.create(AGENT1, logged.uuid, { contactPhone: "0812-7777-8888" })).toMatchObject({ contactPhone: "+62 812-1111-2222" });
 
-    // Still optional: a guest may refuse. But a number nobody can call or look up is a typo.
+    // Still optional. But a number nobody can call or look up is a typo.
     const refused = await t.seedCall("ENDED");
     expect(await t.create(AGENT1, refused.uuid)).toMatchObject({ contactPhone: null });
     expect((await reject(t.create(AGENT1, refused.uuid, { contactPhone: "abc" })))?.status).toBe(400);
+  });
+
+  test("a supervisor's callback ticket for a call nobody answered stays a phone number the guest can look up", async () => {
+    const t = await make();
+    const missed = await t.seedCall("MISSED");
+    const ticket = await t.create(SUP, missed.uuid, { contactPhone: " 0812-7777-8888 " });
+    expect(ticket).toMatchObject({ customer: null, contactPhone: "0812-7777-8888" });
+    expect(await t.lookupGuestTicket({ ticketNumber: ticket.ticketNumber, phone: "+62 81277778888" })).toMatchObject({ ticketNumber: ticket.ticketNumber });
   });
 
   test("an agent needs the call to be theirs and answered; a supervisor may use any call; an admin only reads", async () => {
@@ -315,7 +332,7 @@ describe("createTicket", () => {
   test("number race, for real: two requests at once end with two different numbers", async () => {
     const t = await make();
     const a = await t.seedCall("ONGOING", { agent: 1 });
-    const b = await t.seedCall("ONGOING", { agent: 2 });
+    const b = await t.seedCall("ONGOING", { agent: 2, verified: t.other }); // one active call per customer
     const [x, y] = await Promise.all([t.create(AGENT1, a.uuid), t.create(AGENT2, b.uuid)]);
     expect([x.ticketNumber, y.ticketNumber].sort()).toEqual(["TKT-20261207-0001", "TKT-20261207-0002"]);
   });

@@ -7,7 +7,13 @@
 #   3. sfu       (Surrounding)— mediasoup WebRTC Audio SFU (sfu/Dockerfile)
 #   4. coturn    (Surrounding)— STUN/TURN NAT Relay (coturn/Dockerfile)
 #   5. oracle    (Surrounding)— Oracle Free 23ai/26ai (official prebuilt image)
-#   +  migrate   (Init Job)   — Applies db/migrations/V1..V5 before backend starts
+#   6. rustfs    (Surrounding)— S3-compatible storage for encrypted call recordings (docs/rustfs-setup.md)
+#   +  migrate   (Init Job)   — Applies db/migrations/V1..V6 before backend starts
+#   +  rustfs-init (Init Job) — Creates the recordings bucket before backend starts
+#
+# SECURITY: /internal/** on the backend (SFU -> backend recording webhooks) must NOT be exposed through the
+# public reverse proxy / ingress. Only the sfu service on this internal network may reach it
+# (SFU_BACKEND_URL=http://backend:3000). Publish only /api, /health, /docs (non-prod) and /ws/signaling.
 # ==============================================================================
 
 name: wondr-cs
@@ -43,7 +49,7 @@ services:
     restart: unless-stopped
 
   # ----------------------------------------------------------------------------
-  # [Init] Schema Migrator (V1..V5) — reuses the Main App image
+  # [Init] Schema Migrator (V1..V6) — reuses the Main App image
   # ----------------------------------------------------------------------------
   migrate:
     image: ${IMAGE_PREFIX:-ghcr.io/azzban/wondr-cs}-backend:${IMAGE_TAG:-latest}
@@ -58,6 +64,50 @@ services:
       DB_USER: ${DB_USER:-CS_APP}
       DB_PASSWORD: ${DB_PASSWORD:-}
       DB_CONNECT_STRING: ${DOCKER_DB_CONNECT_STRING:-oracle:1521/FREEPDB1}
+    restart: "no"
+
+  # ----------------------------------------------------------------------------
+  # [6] Surrounding: RustFS (S3-compatible object storage for encrypted call recordings)
+  # Reachable only on the compose network (no published ports); the admin console is off.
+  # ----------------------------------------------------------------------------
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-}
+      RUSTFS_VOLUMES: /data/rustfs0
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes:
+      # Named volume: the container runs as UID 10001, a bind mount would need a chown.
+      - rustfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # [Init] Recordings bucket: created when missing, safe to re-run (like migrate).
+  # Uses the RustFS root key; the backend waits for it even with RECORDING_ENABLED=false, so RUSTFS_* must be set.
+  # ----------------------------------------------------------------------------
+  rustfs-init:
+    image: amazon/aws-cli:2.22.35
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-call-recordings}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null
+        || aws --endpoint-url http://rustfs:9000 s3api create-bucket --bucket "$$S3_BUCKET"
     restart: "no"
 
   # ----------------------------------------------------------------------------
@@ -106,6 +156,16 @@ services:
       SFU_WORKERS: ${SFU_WORKERS:-1}
       SFU_ANNOUNCED_IP: ${SFU_ANNOUNCED_IP:-127.0.0.1}
       SFU_LISTEN_IP: "0.0.0.0"
+      # Call recording: segments + merged files on the volume until the backend has them
+      SFU_RECORDING_ENABLED: ${SFU_RECORDING_ENABLED:-true}
+      SFU_RECORDING_DIR: /var/lib/wondr-sfu/recordings
+      # Merged file layout: stereo (customer left, agent right) | mono | blend (70/30 in both ears)
+      SFU_RECORDING_CHANNELS: ${SFU_RECORDING_CHANNELS:-stereo}
+      # Internal address on purpose: /internal/** is never published through the public proxy.
+      SFU_BACKEND_URL: http://backend:3000
+      SFU_WEBHOOK_KEY: ${SFU_WEBHOOK_KEY:-}
+    volumes:
+      - sfu-recordings:/var/lib/wondr-sfu/recordings
     ports:
       - "${SFU_RTC_PORT:-44400}:${SFU_RTC_PORT:-44400}/udp"
       - "${SFU_RTC_PORT:-44400}:${SFU_RTC_PORT:-44400}/tcp"
@@ -167,6 +227,8 @@ services:
         condition: service_healthy
       coturn:
         condition: service_started
+      rustfs-init:
+        condition: service_completed_successfully
     env_file:
       - path: .env
         required: false
@@ -180,6 +242,14 @@ services:
       WONDR_JWT_ISSUER: ${WONDR_JWT_ISSUER:-http://localhost:4000/wondr}
       WONDR_JWT_AUDIENCE: ${WONDR_JWT_AUDIENCE:-wondr-cs}
       SFU_URL: ${DOCKER_SFU_URL:-http://sfu:4100}
+      # Call recording: encrypted objects go to RustFS over the compose network. Keys, SFU_WEBHOOK_KEY and
+      # RECORDING_ENCRYPTION_KEYS come from .env.
+      RECORDING_ENABLED: ${RECORDING_ENABLED:-true}
+      S3_ENDPOINT: ${DOCKER_S3_ENDPOINT:-http://rustfs:9000}
+      # DEV ONLY: without S3_* the backend falls back to the RustFS ROOT key. Production must set a dedicated
+      # least-privilege key (docs/rustfs-setup.md §5.2).
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-${RUSTFS_ACCESS_KEY:-}}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-${RUSTFS_SECRET_KEY:-}}
     ports:
       - "${BACKEND_HOST_PORT:-3000}:3000"
     restart: unless-stopped
@@ -208,3 +278,7 @@ services:
 volumes:
   oracle-data:
     name: wondr-cs-oracle-data
+  sfu-recordings:
+    name: wondr-cs-sfu-recordings
+  rustfs-data:
+    name: wondr-cs-rustfs-data

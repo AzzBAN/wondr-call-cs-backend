@@ -16,8 +16,11 @@
     "db:status": "bun scripts/migrate.ts --status",
     "db:run": "bun scripts/run-sql.ts",
     "db:seed-dev-staff": "bun scripts/seed-dev-staff.ts",
+    "e2e:recording": "bun scripts/e2e-recording.ts",
     "turn:up": "sh coturn/local-up.sh",
     "turn:down": "docker compose -f coturn/docker-compose.local.yml down",
+    "storage:up": "sh rustfs/local-up.sh",
+    "storage:down": "docker compose -f rustfs/docker-compose.local.yml down",
     "postman:run": "sh -c 'SFU_KEY=$(sed -n \"s/^SFU_API_KEY=//p\" .env | tail -n 1); CORE_KEY=$(sed -n \"s/^CORE_BANKING_API_KEY=//p\" .env | tail -n 1); postman collection run postman/wondr-call-cs-e2e-runner.postman_collection.json -e postman/wondr-local.postman_environment.json --env-var \"sfuApiKey=$SFU_KEY\" --env-var \"coreApiKey=$CORE_KEY\"'",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
