@@ -90,7 +90,7 @@ export interface Page<T> {
 | `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `100kb` |
 | `429` | `TOO_MANY_REQUESTS` | Rate limit exceeded (`POST /api/auth/staff/login`, `POST /api/guest/session`, `POST /api/guest/tickets/lookup`, or Socket.IO handshake) |
 | `502` | `UPSTREAM_ERROR` | Core Banking call failed or timed out, or the recording object storage (RustFS/S3) failed or timed out (`S3_TIMEOUT_MS`) |
-| `503` | `SERVICE_UNAVAILABLE` | Oracle DB or SFU temporarily unavailable, or call recording is turned off (`RECORDING_ENABLED=false`) on `recording-url` / audio |
+| `503` | `SERVICE_UNAVAILABLE` | Oracle DB or SFU temporarily unavailable, or call recording is turned off (`RECORDING_ENABLED=false`) on `recording-url` / audio, and on the SFU webhooks `/internal/sfu/**` (`requireSfu`: recording disabled or no `SFU_WEBHOOK_KEY`) |
 
 ---
 
@@ -252,7 +252,7 @@ Consent-gated recordings (Button 1 `GIVEN`, see [`realtime-api.md`](./realtime-a
 | `GET` | `/api/calls/:uuid/recording` | `SUPERVISOR`, `ADMIN` | `200` / `404` | — | `RecordingDetail` (metadata, consent proof, call timeline with `offsetSec`) |
 | `GET` | `/api/calls/:uuid/recording/access` | `SUPERVISOR`, `ADMIN` | `200` | `?page=1&pageSize=20` | `Page<RecordingAccess>` (newest first) |
 | `GET` | `/api/calls/:uuid/recording-url` | **`SUPERVISOR` only** | `200` / `403` (ADMIN) / `404` / `410` / `503` | — | `{ url, expiresAt }` (`Cache-Control: no-store`) |
-| `GET` | `/api/recordings/:uuid/audio?token=` | Recording playback token | `200` / `206` (Range) / `401` / `410` / `416` / `502` / `503` | `Range: bytes=…` header | `audio/ogg;codecs=opus` bytes (`Accept-Ranges: bytes`, `Cache-Control: no-store`) |
+| `GET` | `/api/recordings/:uuid/audio?token=` | Recording playback token | `200` / `206` (Range) / `401` / `404` (no recording for the call) / `410` / `416` / `502` / `503` | `Range: bytes=…` header | `audio/ogg;codecs=opus` bytes (`Accept-Ranges: bytes`, `Cache-Control: no-store`) |
 
 - `url` is **relative** (`/api/recordings/<uuid>/audio?token=…`): prefix it with the API base and set it as `<audio src>`. The token works for that call only, for `RECORDING_URL_TTL_SEC` (default 5 minutes); after that the audio answers `401`, so ask for a new link. A player's many `Range` requests on one link log a single `STREAMED` row.
 - `AGENT` gets `403` on the four staff routes; requests without a valid Bearer token get `401` (the audio route answers `401` to a missing, expired or other-call token). `ADMIN` can list, read metadata and the access log (compliance) but **cannot** get a playback link (`403`), so hide the player for `ADMIN`.
