@@ -2,6 +2,7 @@
 import { createApp } from "./app";
 import { config } from "./config";
 import { closePool, initPool } from "./database";
+import { recordingStorage } from "./gateways/recording-storage";
 import { routes } from "./routes";
 import { assertSchemaCurrent } from "./schema-version";
 import { logger, setupLogger } from "./shared/logger";
@@ -39,6 +40,17 @@ try {
   logger.error(`Startup failed against Oracle (${config.db.user}@${config.db.connectString})`, err);
   await closePool().catch(() => undefined);
   process.exit(1);
+}
+
+if (config.recording.enabled) {
+  try {
+    await recordingStorage.ping();
+    logger.info(`Recording storage ready (bucket ${config.recording.storage.bucket})`);
+  } catch (err) {
+    logger.error(`Startup failed: recording storage unreachable at ${config.recording.storage.endpoint}`, err);
+    await closePool().catch(() => undefined);
+    process.exit(1);
+  }
 }
 
 const app = createApp({

@@ -188,7 +188,8 @@ export function makeRealtimeUseCases({
 
     async getRtpCapabilities({ claims }) {
       await ongoingCallOf(claims);
-      return mediaServer.openRoom(claims.callUuid);
+      const { rtpCapabilities } = await mediaServer.openRoom(claims.callUuid);
+      return { rtpCapabilities };
     },
 
     async createTransport({ claims, direction }) {

@@ -25,7 +25,9 @@ function make(over: { clock?: () => Date; mediaThrows?: Error } = {}) {
   const mediaCalls: string[] = [];
   const peers: MediaPeer[] = [];
   const media = {
-    openRoom: async (uuid: string) => (mediaCalls.push(`open:${uuid}`), { rtpCapabilities: { codecs: [] } }),
+    openRoom: async (uuid: string) => (mediaCalls.push(`open:${uuid}`), { rtpCapabilities: { codecs: [] }, created: true }),
+    startRecording: async () => ({ startedAt: T0, created: true }),
+    stopRecording: async () => undefined,
     closeRoom: async (uuid: string) => {
       mediaCalls.push(`close:${uuid}`);
       if (over.mediaThrows) throw over.mediaThrows;
