@@ -23,6 +23,7 @@ import { RECORDING_CHANNELS } from "../sfu/recording/merge";
 import { findChrome, launchChrome, type Chrome, type ChromePage } from "../tests/sfu/chrome";
 import { connect, describeTarget, type DbTarget } from "./lib/db";
 import { checkE2eDbTarget } from "./lib/e2e-db-guard";
+import { legBytes } from "./lib/recording-legs";
 
 // ---------------------------------------------------------------------------------------------- settings
 
@@ -300,6 +301,11 @@ async function runCall(label: string, agent: AgentSession, decision: "GIVEN" | "
     }
 
     await Bun.sleep(TALK_MS);
+    if (decision === "GIVEN") {
+      // Layout-independent: in mono/blend one voice alone passes the level checks on the merged file.
+      const legs = await legBytes(join(recordingDir, uuid));
+      check(`${label}: SFU wrote both legs (CALLER and AGENT segments non-empty)`, legs.caller > 0 && legs.agent > 0, JSON.stringify(legs));
+    }
     if (decision === "DECLINED") {
       check(`${label}: no recording_state active on either socket`, !active(await receivedBy(caller)) && !active(await receivedBy(agentPage)));
     }
@@ -410,7 +416,8 @@ async function phaseA(password: string, supervisor: string, admin: string, agent
     check("mono channel non-silent", peak > -40, `${peak} dB`);
   } else {
     const peaks = { caller: await channelPeakDb(plain, 0), agent: await channelPeakDb(plain, 1) };
-    check("both channels non-silent (caller left, agent right)", peaks.caller > -40 && peaks.agent > -40, JSON.stringify(peaks));
+    const sides = CHANNELS === "blend" ? "caller mostly left, agent mostly right" : "caller left, agent right";
+    check(`both channels non-silent (${sides})`, peaks.caller > -40 && peaks.agent > -40, JSON.stringify(peaks));
   }
 
   const access = await sql<{ ACTION: string; STAFF_ID: number }>("SELECT action, staff_id FROM recording_access WHERE call_id = :callId ORDER BY created_at, id", { callId: call.callId });
