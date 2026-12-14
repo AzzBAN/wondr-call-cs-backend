@@ -1,10 +1,10 @@
 // Room-level recording: one DirectTransport, one leg per (role, producer), and the persisted manifest.
 // media.ts drives it from inside the room's serialized queue; stop() hands the manifest to merge + delivery.
-import { mkdir } from "node:fs/promises";
 import type { types as ms } from "mediasoup";
 import type { MediaRole, SfuLog } from "../media";
 import { startLegRecorder, type LegRecorder, type SegmentSink } from "./leg-recorder";
-import { newManifest, readManifest, recordingDir, writeManifest, type Manifest } from "./manifest";
+import { errorLabel } from "./errors";
+import { newManifest, readManifest, recordingDir, removeRecordingDir, writeManifest, type Manifest } from "./manifest";
 
 const ROLES: readonly MediaRole[] = ["CALLER", "AGENT"];
 
@@ -53,9 +53,15 @@ export async function openRoomRecording(opts: RoomRecordingOptions): Promise<Ope
     manifest = newManifest(callUuid, opts.consentId, new Date(clock()));
   }
   const dir = recordingDir(root, callUuid);
-  await mkdir(dir, { recursive: true });
-  await writeManifest(root, manifest);
+  // Transport first: a router that is closing must not leave a RECORDING manifest behind.
   const transport = await router.createDirectTransport();
+  try {
+    await writeManifest(root, manifest);
+  } catch (err) {
+    transport.close();
+    if (!existing) await removeRecordingDir(root, callUuid).catch(() => undefined);
+    throw err;
+  }
 
   const startedAt = new Date(manifest.startedAt);
   const legs: { producerId: string; leg: LegRecorder }[] = [];
@@ -68,7 +74,7 @@ export async function openRoomRecording(opts: RoomRecordingOptions): Promise<Ope
   const persist = () => {
     saving = saving
       .then(() => writeManifest(root, manifest))
-      .catch((err) => log.error(`recording manifest write failed: ${err instanceof Error ? err.message : "error"}`));
+      .catch((err) => log.error(`recording manifest write failed: ${errorLabel(err)}`));
     return saving;
   };
 
@@ -99,6 +105,10 @@ export async function openRoomRecording(opts: RoomRecordingOptions): Promise<Ope
             manifest.segments.push(segment);
             void persist();
           },
+          onFailed: () => {
+            manifest.degraded = true;
+            void persist();
+          },
         });
         if (!leg) return;
         if (stopped) {
@@ -108,7 +118,7 @@ export async function openRoomRecording(opts: RoomRecordingOptions): Promise<Ope
         legs.push({ producerId, leg });
       } catch (err) {
         // The producer may close while we attach; the live call must not care.
-        log.warn(`recording leg ${role} not attached: ${err instanceof Error ? err.message : "error"}`);
+        log.warn(`recording leg ${role} not attached: ${errorLabel(err)}`);
       }
     },
 
@@ -122,6 +132,7 @@ export async function openRoomRecording(opts: RoomRecordingOptions): Promise<Ope
         manifest.state = "MERGING";
         manifest.stoppedAt = stoppedAt.toISOString();
         manifest.truncated = manifest.truncated || capped || legs.some((l) => l.leg.truncated);
+        manifest.degraded = manifest.degraded || legs.some((l) => l.leg.failed);
         await persist();
       })();
       return stopping;

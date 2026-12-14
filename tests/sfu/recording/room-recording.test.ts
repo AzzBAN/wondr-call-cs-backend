@@ -2,7 +2,7 @@
 // (caller 440 Hz, agent 880 Hz) → DirectTransport legs → Ogg Opus segments → ffmpeg stereo merge.
 // Skipped when ffmpeg/ffprobe are missing.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as mediasoup from "mediasoup";
@@ -126,6 +126,7 @@ maybe("room recording with a real mediasoup worker", () => {
       expect(manifest!.consentId).toBe(42);
       expect(manifest!.segments.map((s) => s.role).sort()).toEqual(["AGENT", "CALLER", "CALLER"]);
       for (const s of manifest!.segments) expect(s.file).toBe(`${s.role}-${s.startedAtMs}.ogg`);
+      expect((await stat(join(root, "REC-SINE-1"))).mode & 0o777).toBe(0o700); // plaintext audio: owner only
       const files = (await readdir(join(root, "REC-SINE-1"))).sort();
       expect(files).toContain(MANIFEST_FILE);
       expect(files.filter((f) => f.endsWith(".ogg"))).toHaveLength(3);
@@ -187,7 +188,8 @@ maybe("room recording with a real mediasoup worker", () => {
     src.transport.close();
   });
 
-  test("a disk error marks the leg failed and the live producer is unaffected", async () => {
+  test("a disk error marks the leg failed, closes the file, flags the manifest degraded; the live producer is unaffected", async () => {
+    let ended = 0;
     const opened = await openRoomRecording({
       callUuid: "REC-DISK",
       consentId: 3,
@@ -201,7 +203,10 @@ maybe("room recording with a real mediasoup worker", () => {
           throw new Error("ENOSPC");
         },
         flush: () => 0,
-        end: () => 0,
+        end: () => {
+          ended++;
+          return 0;
+        },
       }),
     });
     if (!opened.ok) throw new Error("not opened");
@@ -210,7 +215,9 @@ maybe("room recording with a real mediasoup worker", () => {
     await src.done();
     expect(src.producer.closed).toBe(false);
     expect(opened.recording.view().legs.find((l) => l.role === "CALLER")!.packets).toBe(0);
+    expect(ended).toBe(1); // the sink is released even though writing failed
     await opened.recording.stop();
+    expect((await readManifest(root, "REC-DISK"))!.degraded).toBe(true);
     src.transport.close();
   });
 });

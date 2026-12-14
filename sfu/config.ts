@@ -7,6 +7,8 @@ const optionalString = z.preprocess((v) => (v === "" ? undefined : v), z.string(
 const emptyIsUnset = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === "" ? undefined : v), schema);
 const booleanFlag = z.enum(["true", "false", "1", "0"]).transform((v) => v === "true" || v === "1");
 
+export const WEBHOOK_KEY_MIN = 16;
+
 const SfuEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "staging", "production"]).default("development"),
   SFU_HOST: z.string().min(1).default("127.0.0.1"),
@@ -22,7 +24,8 @@ const SfuEnvSchema = z.object({
   SFU_RECORDING_MAX_SEC: emptyIsUnset(z.coerce.number().int().min(1).max(86_400).default(7200)),
   SFU_RECORDING_ORPHAN_MS: emptyIsUnset(z.coerce.number().int().min(0).max(24 * 60 * 60_000).default(120_000)),
   SFU_BACKEND_URL: emptyIsUnset(z.url({ protocol: /^https?$/ }).default("http://localhost:3000")),
-  SFU_WEBHOOK_KEY: emptyIsUnset(z.string().min(16).optional()),
+  // Not validated here: a missing or short key disables recording (with a warning) instead of stopping the SFU.
+  SFU_WEBHOOK_KEY: emptyIsUnset(z.string().optional()),
 });
 
 export type SfuConfig = {
@@ -50,7 +53,7 @@ export type SfuRecordingConfig = {
   orphanMs: number;
   /** Where the delivery outbox posts recordings (the backend). */
   backendUrl: string;
-  /** X-Api-Key for the backend's ingest webhook; null only when recording is disabled. */
+  /** X-Api-Key for the backend's ingest webhook. null when missing or shorter than 16 chars: no recording, no delivery. */
   webhookKey: string | null;
 };
 
@@ -75,10 +78,6 @@ export function loadSfuConfig(
     throw new Error(`Invalid SFU environment variables (see .env.example):\n${problems}`);
   }
   const env = parsed.data;
-
-  if (env.SFU_RECORDING_ENABLED && env.SFU_WEBHOOK_KEY === undefined) {
-    throw new Error("Invalid SFU environment variables: SFU_WEBHOOK_KEY (min 16 chars) is required when SFU_RECORDING_ENABLED=true");
-  }
 
   if (env.SFU_RTC_PORT + env.SFU_WORKERS - 1 > 65535) {
     throw new Error("Invalid SFU environment variables: SFU_RTC_PORT + SFU_WORKERS exceeds port 65535");
@@ -110,7 +109,7 @@ export function loadSfuConfig(
       maxSec: env.SFU_RECORDING_MAX_SEC,
       orphanMs: env.SFU_RECORDING_ORPHAN_MS,
       backendUrl: env.SFU_BACKEND_URL,
-      webhookKey: env.SFU_WEBHOOK_KEY ?? null,
+      webhookKey: env.SFU_WEBHOOK_KEY !== undefined && env.SFU_WEBHOOK_KEY.length >= WEBHOOK_KEY_MIN ? env.SFU_WEBHOOK_KEY : null,
     },
   };
 }

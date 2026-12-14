@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import type { types as ms } from "mediasoup";
 import type { MediaRole, SfuLog } from "../media";
+import { errorLabel } from "./errors";
 import type { SegmentInfo } from "./manifest";
 import { createOggOpusWriter, type OggOpusWriter } from "./ogg-opus-writer";
 import { parseRtp } from "./rtp";
@@ -29,6 +30,8 @@ export type LegRecorderOptions = {
   log: SfuLog;
   /** The first packet arrived and the segment file was created. */
   onSegment(segment: SegmentInfo): void;
+  /** A disk error ended this leg early. */
+  onFailed?(): void;
   openSink?: (path: string) => SegmentSink;
 };
 
@@ -68,10 +71,15 @@ export async function startLegRecorder(opts: LegRecorderOptions): Promise<LegRec
     if (r instanceof Promise) r.catch(onDiskError);
   };
 
-  function onDiskError(err: unknown) {
+  function markFailed(err: unknown) {
     if (failed) return;
     failed = true;
-    log.error(`recording leg ${role} disk error: ${err instanceof Error ? err.message : "error"}`);
+    log.error(`recording leg ${role} disk error: ${errorLabel(err)}`);
+    opts.onFailed?.();
+  }
+
+  function onDiskError(err: unknown) {
+    markFailed(err);
     void finish("disk-error");
   }
 
@@ -80,14 +88,17 @@ export async function startLegRecorder(opts: LegRecorderOptions): Promise<LegRec
     endReason = reason;
     consumer.removeListener("rtp", onRtp);
     if (!consumer.closed) consumer.close();
-    if (writer && sink) {
+    if (sink) {
       try {
-        writer.close();
-        await sink.end();
+        writer?.close();
       } catch (err) {
-        if (!failed) {
-          failed = true;
-          log.error(`recording leg ${role} disk error: ${err instanceof Error ? err.message : "error"}`);
+        markFailed(err);
+      } finally {
+        // Always release the file handle, even after a write error.
+        try {
+          await sink.end();
+        } catch (err) {
+          markFailed(err);
         }
       }
     }

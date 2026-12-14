@@ -3,6 +3,7 @@
 import { rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { MediaRole } from "../media";
+import { errorLabel } from "./errors";
 import { MERGED_FILE, recordingDir, type Manifest, type SegmentInfo } from "./manifest";
 
 export type SpawnedProcess = {
@@ -18,7 +19,10 @@ export const defaultSpawn: SpawnFn = (cmd) => Bun.spawn(cmd, { stdin: "ignore", 
 export type MergeResult =
   | { result: "STORED"; durationSec: number; sha256: string; sizeBytes: number }
   | { result: "EMPTY" }
-  | { result: "FAILED"; reason: string };
+  /** Deterministic: ffmpeg rejected these segments. Not retried. */
+  | { result: "FAILED"; reason: string }
+  /** Transient: timeout, process could not start, disk/IO error. The outbox retries with backoff. */
+  | { result: "RETRY"; reason: string };
 
 export type MergeOptions = {
   root: string;
@@ -28,7 +32,7 @@ export type MergeOptions = {
   /** Recording length cap (SFU_RECORDING_MAX_SEC). */
   maxDurationMs: number;
   spawn?: SpawnFn;
-  /** Default 2 min. */
+  /** Default mergeTimeoutMs(D). */
   timeoutMs?: number;
   /** Run ffmpeg under `nice -n 10`. Default true. */
   nice?: boolean;
@@ -36,13 +40,16 @@ export type MergeOptions = {
 };
 
 const STDERR_LIMIT = 4096;
-const DEFAULT_TIMEOUT_MS = 2 * 60_000;
+const MIN_TIMEOUT_MS = 2 * 60_000;
+
+/** ffmpeg time budget for a recording of `durationMs`: 2 min, or D/20 for long calls (2 h → 6 min). */
+export const mergeTimeoutMs = (durationMs: number) => Math.max(MIN_TIMEOUT_MS, Math.ceil(durationMs / 20));
 const ROLES: readonly MediaRole[] = ["CALLER", "AGENT"];
 const LABEL: Record<MediaRole, string> = { CALLER: "caller", AGENT: "agent" };
 
 export const ffprobeNextTo = (ffmpegPath: string) => ffmpegPath.replace(/ffmpeg(\.exe)?$/, "ffprobe$1");
 
-type RunResult = { code: number; timedOut: boolean; stdout: string; stderr: string };
+type RunResult = { code: number; timedOut: boolean; spawnFailed: boolean; stdout: string; stderr: string };
 
 /** Keeps only the last `limit` bytes of a stream. */
 async function tail(stream: ReadableStream<Uint8Array>, limit: number): Promise<string> {
@@ -64,7 +71,7 @@ async function run(spawn: SpawnFn, cmd: string[], timeoutMs: number): Promise<Ru
   try {
     proc = spawn(cmd);
   } catch {
-    return { code: -1, timedOut: false, stdout: "", stderr: "cannot start process" };
+    return { code: -1, timedOut: false, spawnFailed: true, stdout: "", stderr: "" };
   }
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -73,7 +80,7 @@ async function run(spawn: SpawnFn, cmd: string[], timeoutMs: number): Promise<Ru
   }, timeoutMs);
   try {
     const [code, stdout, stderr] = await Promise.all([proc.exited, tail(proc.stdout, STDERR_LIMIT), tail(proc.stderr, STDERR_LIMIT)]);
-    return { code, timedOut, stdout, stderr };
+    return { code, timedOut, spawnFailed: false, stdout, stderr };
   } finally {
     clearTimeout(timer);
   }
@@ -153,8 +160,19 @@ export async function sha256File(path: string): Promise<string> {
   return hasher.digest("hex");
 }
 
-/** Merges the manifest's segments into `merged.ogg`. Never throws: failures are a FAILED result with a short reason. */
+/**
+ * Merges the manifest's segments into `merged.ogg`. Never throws: a deterministic ffmpeg failure is FAILED,
+ * anything transient (timeout, spawn or disk error) is RETRY.
+ */
 export async function mergeRecording(manifest: Manifest, opts: MergeOptions): Promise<MergeResult> {
+  try {
+    return await merge(manifest, opts);
+  } catch (err) {
+    return { result: "RETRY", reason: `merge I/O error (${errorLabel(err)})` };
+  }
+}
+
+async function merge(manifest: Manifest, opts: MergeOptions): Promise<MergeResult> {
   const spawn = opts.spawn ?? defaultSpawn;
   const dir = recordingDir(opts.root, manifest.callUuid);
   const startedMs = Date.parse(manifest.startedAt);
@@ -174,19 +192,16 @@ export async function mergeRecording(manifest: Manifest, opts: MergeOptions): Pr
   const partial = `${output}.part`;
   const args = buildMergeArgs(dir, placed, durationMs, partial);
   const cmd = opts.nice === false ? [opts.ffmpegPath, ...args] : ["nice", "-n", "10", opts.ffmpegPath, ...args];
-  const r = await run(spawn, cmd, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  if (r.timedOut) return { result: "FAILED", reason: "ffmpeg merge timed out" };
+  const r = await run(spawn, cmd, opts.timeoutMs ?? mergeTimeoutMs(durationMs));
+  if (r.timedOut) return { result: "RETRY", reason: "ffmpeg merge timed out" };
+  if (r.spawnFailed) return { result: "RETRY", reason: "ffmpeg could not be started" };
   if (r.code !== 0) {
     // stderr can name this call's files: strip the directory before it reaches the log.
     const detail = r.stderr.split(dir).join("<rec>").trim().split("\n").slice(-3).join(" | ");
     opts.log?.warn(`ffmpeg merge failed (exit ${r.code}): ${detail.slice(-500)}`);
     return { result: "FAILED", reason: `ffmpeg merge failed (exit ${r.code})` };
   }
-  try {
-    await rename(partial, output);
-  } catch {
-    return { result: "FAILED", reason: "merged file missing" };
-  }
+  await rename(partial, output);
 
   const fallbackSec = Math.max(1, Math.round(durationMs / 1000));
   let durationSec = fallbackSec;

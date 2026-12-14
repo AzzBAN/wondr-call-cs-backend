@@ -157,11 +157,13 @@ describe("delivery outbox", () => {
     expect(outbox.pending()).toBe(0);
   });
 
-  test("a truncated recording says so", async () => {
+  test("a truncated recording (max duration, or a leg lost to a disk error) says so", async () => {
     await stoppedRecording("CALL-T", { truncated: true });
+    await stoppedRecording("CALL-D", { degraded: true });
     outbox.submit("CALL-T");
+    outbox.submit("CALL-D");
     await outbox.idle();
-    expect(received[0]!.headers["x-recording-truncated"]).toBe("1");
+    expect(received.map((r) => r.headers["x-recording-truncated"])).toEqual(["1", "1"]);
   });
 
   test("5xx and network errors retry with exponential backoff (5 s doubling, capped at 10 min)", async () => {
@@ -205,12 +207,15 @@ describe("delivery outbox", () => {
     expect(outbox.pending()).toBe(0);
   });
 
-  test("409 naming the same checksum counts as delivered; a plain 409 is FAILED, reported, and the files kept", async () => {
+  test("every 409 is rejected, even one whose body echoes our checksum: FAILED, reported, files kept, no retry", async () => {
     await stoppedRecording("CALL-5");
-    replies = [{ status: 409, body: JSON.stringify({ error: { code: "CONFLICT", details: { checksum: SHA } } }) }];
+    replies = [{ status: 409, body: JSON.stringify({ error: { code: "CONFLICT", details: { stored: "f".repeat(64), received: SHA } } }) }, 204];
     outbox.submit("CALL-5");
     await outbox.idle();
-    expect(await exists("CALL-5")).toBe(false);
+    expect(await exists("CALL-5")).toBe(true);
+    expect((await readManifest(root, "CALL-5"))!).toMatchObject({ state: "FAILED", reason: "backend answered 409" });
+    expect(await Bun.file(join(recordingDir(root, "CALL-5"), MERGED_FILE)).exists()).toBe(true);
+    expect(logs.some((l) => l.level === "error" && l.message.includes("409"))).toBe(true);
 
     await stoppedRecording("CALL-6");
     received = [];
@@ -256,9 +261,62 @@ describe("delivery outbox", () => {
     await fireTimers();
     expect(received.map((r) => r.path)).toEqual(["/internal/sfu/recordings/CALL-9/failed", "/internal/sfu/recordings/CALL-9/failed"]);
     expect(JSON.parse(new TextDecoder().decode(received[1]!.body))).toEqual({ consentId: 77, result: "FAILED", reason: "ffmpeg merge failed (exit 1)" });
-    expect((await readManifest(root, "CALL-9"))!).toMatchObject({ state: "FAILED", notifyFailure: false, attempts: 2 });
+    expect((await readManifest(root, "CALL-9"))!).toMatchObject({ state: "FAILED", notifyFailure: false, attempts: 3 }); // 1 merge + 2 notices
     expect(await exists("CALL-9")).toBe(true);
     expect(merges).toEqual(["CALL-9"]);
+  });
+
+  test("transient merge failures go back to MERGING with the outbox backoff, then deliver", async () => {
+    await stoppedRecording("CALL-R");
+    let calls = 0;
+    const stored = mergeResult;
+    mergeResult = async (m) => (++calls <= 2 ? { result: "RETRY", reason: "ffmpeg merge timed out" } : stored(m));
+    outbox.submit("CALL-R");
+    await outbox.idle();
+    expect((await readManifest(root, "CALL-R"))!).toMatchObject({ state: "MERGING", attempts: 1 });
+    await fireTimers();
+    await fireTimers();
+    expect(delays).toEqual([5_000, 10_000]);
+    expect(merges).toEqual(["CALL-R", "CALL-R", "CALL-R"]);
+    expect(received).toHaveLength(1);
+    expect(await exists("CALL-R")).toBe(false);
+  });
+
+  test("a merge that keeps failing transiently gives up after 24 h: FAILED, reported, files kept", async () => {
+    await stoppedRecording("CALL-G");
+    mergeResult = async () => ({ result: "RETRY", reason: "merge I/O error (ENOSPC)" });
+    replies = [204];
+    outbox.submit("CALL-G");
+    await outbox.idle();
+    let rounds = 0;
+    while (timers.length > 0 && rounds++ < 500) await fireTimers();
+    const m = (await readManifest(root, "CALL-G"))!;
+    expect(m).toMatchObject({ state: "FAILED", reason: "merge gave up after 24 h", notifyFailure: false });
+    expect(received.map((r) => r.path)).toEqual(["/internal/sfu/recordings/CALL-G/failed"]);
+    expect(JSON.parse(new TextDecoder().decode(received[0]!.body))).toMatchObject({ result: "FAILED", reason: "merge gave up after 24 h" });
+    expect(await exists("CALL-G")).toBe(true);
+    expect(merges.length).toBeGreaterThan(100);
+  });
+
+  test("without ffmpeg (merge null) MERGING waits on disk while READY recordings are still delivered", async () => {
+    await stoppedRecording("NO-FF-MERGING");
+    await stoppedRecording("NO-FF-READY", { state: "READY", result: "STORED", durationSec: 12, sha256: SHA, sizeBytes: AUDIO.length });
+    await Bun.write(join(recordingDir(root, "NO-FF-READY"), MERGED_FILE), AUDIO);
+    const o = createRecordingOutbox({
+      root,
+      backendUrl: `http://127.0.0.1:${backend.port}`,
+      webhookKey: KEY,
+      orphanMs: 1000,
+      roomStatus: () => "absent",
+      merge: null,
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    });
+    outboxes.push(o);
+    await o.resume();
+    await o.idle();
+    expect(received.map((r) => r.path)).toEqual(["/internal/sfu/recordings/NO-FF-READY"]);
+    expect((await readManifest(root, "NO-FF-MERGING"))!.state).toBe("MERGING");
+    expect(o.pending()).toBe(0);
   });
 
   test("resume after a restart: MERGING merges again, READY delivers again, FAILED-and-reported stays put", async () => {

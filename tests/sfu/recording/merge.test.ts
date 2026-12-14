@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newManifest, recordingDir, type Manifest } from "../../../sfu/recording/manifest";
-import { buildMergeArgs, checkFfmpeg, ffprobeNextTo, mergeRecording, type SpawnFn } from "../../../sfu/recording/merge";
+import { buildMergeArgs, checkFfmpeg, ffprobeNextTo, mergeRecording, mergeTimeoutMs, type SpawnFn } from "../../../sfu/recording/merge";
 
 const T0 = Date.parse("2026-12-14T03:00:00Z");
 
@@ -140,11 +140,32 @@ describe("mergeRecording", () => {
     expect(warnings[0]!.length).toBeLessThan(600);
   });
 
-  test("a hung ffmpeg is killed at the timeout", async () => {
+  test("transient failures are RETRY, not FAILED: hung ffmpeg killed at the timeout, spawn error, missing output (I/O)", async () => {
     const m = await manifestWith([{ role: "CALLER", offsetMs: 0 }]);
-    const { spawn } = fakeSpawn(() => ({ code: 0, hang: true }));
-    const r = await mergeRecording(m, { root, ffmpegPath: "ffmpeg", maxDurationMs: 60_000, spawn, timeoutMs: 30 });
-    expect(r).toEqual({ result: "FAILED", reason: "ffmpeg merge timed out" });
+    const hung = fakeSpawn(() => ({ code: 0, hang: true }));
+    expect(await mergeRecording(m, { root, ffmpegPath: "ffmpeg", maxDurationMs: 60_000, spawn: hung.spawn, timeoutMs: 30 })).toEqual({
+      result: "RETRY",
+      reason: "ffmpeg merge timed out",
+    });
+    const throwing: SpawnFn = () => {
+      throw Object.assign(new Error(`spawn ${root}/x ENOENT`), { code: "ENOENT" });
+    };
+    expect(await mergeRecording(m, { root, ffmpegPath: "ffmpeg", maxDurationMs: 60_000, spawn: throwing })).toEqual({
+      result: "RETRY",
+      reason: "ffmpeg could not be started",
+    });
+    // ffmpeg "succeeded" but no output landed (disk full, volume gone): the rename fails → I/O error, retried.
+    const noOutput = fakeSpawn(() => ({ code: 0 }));
+    const r = await mergeRecording(m, { root, ffmpegPath: "ffmpeg", maxDurationMs: 60_000, spawn: noOutput.spawn });
+    expect(r).toEqual({ result: "RETRY", reason: "merge I/O error (ENOENT)" });
+    expect(JSON.stringify(r)).not.toContain(root);
+  });
+
+  test("the timeout grows with the recording: 2 min minimum, D/20 above (2 h → 6 min)", () => {
+    expect(mergeTimeoutMs(0)).toBe(120_000);
+    expect(mergeTimeoutMs(600_000)).toBe(120_000);
+    expect(mergeTimeoutMs(7_200_000)).toBe(360_000);
+    expect(mergeTimeoutMs(3_600_001)).toBe(180_001);
   });
 
   test("checkFfmpeg and ffprobeNextTo", async () => {

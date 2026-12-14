@@ -4,7 +4,9 @@ import { createSfuApp } from "./app";
 import { loadSfuConfig } from "./config";
 import { createMediaServer, type MediaServer } from "./media";
 import { createRecordingOutbox, type RecordingOutbox } from "./recording/delivery";
+import { ensureRecordingDir } from "./recording/manifest";
 import { checkFfmpeg, mergeRecording } from "./recording/merge";
+import { recordingMode } from "./recording/mode";
 
 process.on("uncaughtException", (err) => {
   console.error("[sfu] Uncaught exception:", err);
@@ -18,11 +20,17 @@ process.on("unhandledRejection", (reason) => {
 
 const config = loadSfuConfig();
 const rec = config.recording;
+const log = {
+  info: (m: string) => console.info(`[sfu] ${m}`),
+  warn: (m: string) => console.warn(`[sfu] ${m}`),
+  error: (m: string) => console.error(`[sfu] ${m}`),
+};
 
-// Without ffmpeg there is no merge: recording is off, live calls keep working.
-const ffmpeg = rec.enabled ? await checkFfmpeg(rec.ffmpegPath) : false;
-if (rec.enabled && !ffmpeg) console.warn(`[sfu] ffmpeg not found (SFU_FFMPEG_PATH); call recording is disabled`);
-const recordingOn = rec.enabled && ffmpeg && rec.webhookKey !== null;
+// Recording is armed only with a webhook key and ffmpeg; otherwise it is off and live calls keep working.
+const ffmpeg = rec.webhookKey !== null ? await checkFfmpeg(rec.ffmpegPath) : false;
+const mode = recordingMode(rec, ffmpeg);
+for (const warning of mode.warnings) log.warn(warning);
+const recordingOn = mode.armed;
 const recordingRoot = resolve(rec.dir);
 const maxDurationMs = rec.maxSec * 1000;
 
@@ -36,25 +44,20 @@ const media: MediaServer = createMediaServer({
     ? { root: recordingRoot, maxDurationMs, onStopped: (callUuid) => outbox?.submit(callUuid) }
     : undefined,
 });
-if (recordingOn) {
+// The outbox runs whenever it can reach the backend, so recordings left on disk are still delivered
+// (or wait for ffmpeg to merge them) even while new recordings are off.
+if (mode.outbox && rec.webhookKey !== null) {
+  await ensureRecordingDir(recordingRoot);
   outbox = createRecordingOutbox({
     root: recordingRoot,
     backendUrl: rec.backendUrl,
-    webhookKey: rec.webhookKey!,
+    webhookKey: rec.webhookKey,
     orphanMs: rec.orphanMs,
     roomStatus: (callUuid) => media.recordingRoomStatus(callUuid),
-    merge: (manifest) =>
-      mergeRecording(manifest, {
-        root: recordingRoot,
-        ffmpegPath: rec.ffmpegPath,
-        maxDurationMs,
-        log: { warn: (m) => console.warn(`[sfu] ${m}`) },
-      }),
-    log: {
-      info: (m) => console.info(`[sfu] ${m}`),
-      warn: (m) => console.warn(`[sfu] ${m}`),
-      error: (m) => console.error(`[sfu] ${m}`),
-    },
+    merge: mode.merge
+      ? (manifest) => mergeRecording(manifest, { root: recordingRoot, ffmpegPath: rec.ffmpegPath, maxDurationMs, log })
+      : null,
+    log,
   });
 }
 
@@ -71,7 +74,7 @@ await outbox?.resume();
 const app = createSfuApp({
   media,
   apiKey: config.apiKey,
-  recordingHealth: () => ({ enabled: rec.enabled, ffmpeg, pendingDeliveries: outbox?.pending() ?? 0 }),
+  recordingHealth: () => ({ enabled: recordingOn, ffmpeg, pendingDeliveries: outbox?.pending() ?? 0 }),
 });
 const server = app.listen(config.port, config.host, () => {
   console.info(
@@ -89,9 +92,9 @@ async function shutdown(signal: string) {
   shuttingDown = true;
   console.info(`[sfu] ${signal} received, shutting down`);
   server.close();
-  // Stopped recordings are persisted as MERGING; the next start merges and delivers them.
-  await media.close();
+  // Outbox first: recordings stopped by media.close() are persisted as MERGING and resume on the next start.
   outbox?.close();
+  await media.close();
   process.exit(0);
 }
 

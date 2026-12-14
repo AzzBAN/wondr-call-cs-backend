@@ -1,6 +1,7 @@
 // mediasoup rooms for the SFU. No HTTP here: app.ts calls this, tests can drive it directly.
 import * as mediasoup from "mediasoup";
 import type { types as ms } from "mediasoup";
+import { errorLabel } from "./recording/errors";
 import type { SegmentSink } from "./recording/leg-recorder";
 import { openRoomRecording, type RecordingStateView, type RoomRecording } from "./recording/room-recording";
 
@@ -274,7 +275,7 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
   function finishRecording(callUuid: string, recording: RoomRecording): Promise<void> {
     const done = recording.stop().then(
       () => opts.recording?.onStopped(callUuid),
-      (err) => log.error(`recording stop failed: ${err instanceof Error ? err.message : "error"}`),
+      (err) => log.error(`recording stop failed: ${errorLabel(err)}`),
     );
     finishing.add(done);
     void done.finally(() => finishing.delete(done));

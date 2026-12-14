@@ -24,6 +24,8 @@ export type Manifest = {
   segments: SegmentInfo[];
   /** A leg hit SFU_RECORDING_MAX_SEC. */
   truncated: boolean;
+  /** A leg stopped early on a disk error: the file misses audio. */
+  degraded: boolean;
   /** Set by the merge. EMPTY = nothing was recorded (no file). */
   result: "STORED" | "EMPTY" | null;
   durationSec: number | null;
@@ -55,6 +57,7 @@ export function newManifest(callUuid: string, consentId: number, startedAt: Date
     stoppedAt: null,
     segments: [],
     truncated: false,
+    degraded: false,
     result: null,
     durationSec: null,
     sha256: null,
@@ -68,10 +71,18 @@ export function newManifest(callUuid: string, consentId: number, startedAt: Date
 
 export const recordingDir = (root: string, callUuid: string) => join(root, callUuid);
 
+/** Plaintext audio: owner-only directories (applies to the root too when it is created here). */
+export const DIR_MODE = 0o700;
+
+export async function ensureRecordingDir(root: string, callUuid?: string): Promise<string> {
+  const dir = callUuid === undefined ? root : recordingDir(root, callUuid);
+  await mkdir(dir, { recursive: true, mode: DIR_MODE });
+  return dir;
+}
+
 /** Atomic write: a crash leaves either the old or the new manifest, never half of one. */
 export async function writeManifest(root: string, manifest: Manifest): Promise<void> {
-  const dir = recordingDir(root, manifest.callUuid);
-  await mkdir(dir, { recursive: true });
+  const dir = await ensureRecordingDir(root, manifest.callUuid);
   const path = join(dir, MANIFEST_FILE);
   const tmp = `${path}.tmp`;
   await Bun.write(tmp, JSON.stringify(manifest, null, 2));

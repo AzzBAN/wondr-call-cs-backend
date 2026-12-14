@@ -65,9 +65,10 @@ describe("sfu config", () => {
     expect(loadSfuConfig({ ...base, SFU_ANNOUNCED_IP: "" }, () => "10.0.0.5").announcedIp).toBe("10.0.0.5");
   });
 
-  test("recording settings: on by default, the webhook key is required only while recording is enabled", () => {
-    expect(() => loadSfuConfig({ SFU_API_KEY: "0123456789abcdef" }, () => "10.0.0.5")).toThrow(/SFU_WEBHOOK_KEY/);
-    expect(() => loadSfuConfig({ ...base, SFU_WEBHOOK_KEY: "short" }, () => "10.0.0.5")).toThrow(/SFU_WEBHOOK_KEY/);
+  test("recording settings: on by default; a missing or short webhook key never stops the SFU (recording just stays off)", () => {
+    expect(loadSfuConfig({ SFU_API_KEY: "0123456789abcdef" }, () => "10.0.0.5").recording).toMatchObject({ enabled: true, webhookKey: null });
+    expect(loadSfuConfig({ ...base, SFU_WEBHOOK_KEY: "short" }, () => "10.0.0.5").recording).toMatchObject({ enabled: true, webhookKey: null });
+    expect(loadSfuConfig({ ...base, SFU_WEBHOOK_KEY: "" }, () => "10.0.0.5").recording.webhookKey).toBeNull();
     const off = loadSfuConfig({ SFU_API_KEY: "0123456789abcdef", SFU_RECORDING_ENABLED: "false" }, () => "10.0.0.5");
     expect(off.recording).toMatchObject({ enabled: false, webhookKey: null });
     const custom = loadSfuConfig(

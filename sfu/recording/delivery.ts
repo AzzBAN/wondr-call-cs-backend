@@ -2,6 +2,7 @@
 // Runs detached from the rooms. Clock, timers and fetch are injected so tests are fast and deterministic.
 import { join } from "node:path";
 import type { SfuLog } from "../media";
+import { errorLabel } from "./errors";
 import { listRecordingDirs, MERGED_FILE, readManifest, recordingDir, removeRecordingDir, writeManifest, type Manifest } from "./manifest";
 import type { MergeResult } from "./merge";
 
@@ -19,7 +20,8 @@ export type RecordingOutboxOptions = {
   backendUrl: string;
   /** SFU_WEBHOOK_KEY, sent as X-Api-Key. */
   webhookKey: string;
-  merge(manifest: Manifest): Promise<MergeResult>;
+  /** null when merging is unavailable (no ffmpeg, recording disabled): MERGING recordings wait on disk. */
+  merge: ((manifest: Manifest) => Promise<MergeResult>) | null;
   /** Whether the call's room exists again (and records again) in this process. */
   roomStatus(callUuid: string): RoomStatus;
   /** SFU_RECORDING_ORPHAN_MS: how long a RECORDING left by a crash waits for its room to be re-armed. */
@@ -108,7 +110,7 @@ export function createRecordingOutbox(opts: RecordingOutboxOptions): RecordingOu
       return;
     }
     job.running = runJob(uuid)
-      .catch((err) => log.error(`recording outbox error: ${err instanceof Error ? err.message : "error"}`))
+      .catch((err) => log.error(`recording outbox error: ${errorLabel(err)}`))
       .finally(() => {
         job.running = null;
         if (job.again) {
@@ -141,13 +143,22 @@ export function createRecordingOutbox(opts: RecordingOutboxOptions): RecordingOu
           continue;
         }
         case "MERGING": {
-          const run = mergeChain.then(() => opts.merge(m));
+          const merge = opts.merge;
+          if (!merge) return; // kept on disk until an SFU with ffmpeg starts
+          m.attempts++;
+          m.firstAttemptAt ??= clock();
+          await save(m);
+          const run = mergeChain.then(() => merge(m));
           mergeChain = run.catch(() => undefined);
           let r: MergeResult;
           try {
             r = await run;
           } catch (err) {
-            r = { result: "FAILED", reason: `merge error: ${err instanceof Error ? err.name : "error"}` };
+            r = { result: "RETRY", reason: `merge error (${errorLabel(err)})` };
+          }
+          if (r.result === "RETRY") {
+            log.warn(`recording merge will be retried: ${r.reason}`);
+            return retryLater(m);
           }
           if (r.result === "FAILED") {
             m.state = "FAILED";
@@ -157,6 +168,9 @@ export function createRecordingOutbox(opts: RecordingOutboxOptions): RecordingOu
           } else {
             m.state = "READY";
             m.result = r.result;
+            // Delivery gets its own backoff and 24 h budget.
+            m.attempts = 0;
+            m.firstAttemptAt = null;
             if (r.result === "STORED") {
               m.durationSec = r.durationSec;
               m.sha256 = r.sha256;
@@ -211,33 +225,38 @@ export function createRecordingOutbox(opts: RecordingOutboxOptions): RecordingOu
   async function retryLater(m: Manifest): Promise<void> {
     const now = clock();
     if (m.firstAttemptAt !== null && now - m.firstAttemptAt >= giveUpMs) {
+      const merging = m.state === "MERGING";
       m.state = "FAILED";
-      m.reason = "delivery gave up after 24 h";
-      m.notifyFailure = false;
+      m.reason = merging ? "merge gave up after 24 h" : "delivery gave up after 24 h";
+      // A merge that never succeeded is reported (the backend may well be reachable); a backend that was
+      // unreachable for 24 h is not asked again.
+      m.notifyFailure = merging;
       await save(m);
-      log.error("recording delivery gave up after 24 h; files kept for manual recovery");
+      log.error(`recording ${merging ? "merge" : "delivery"} gave up after 24 h; files kept for manual recovery`);
+      if (merging) start(m.callUuid);
       return;
     }
     await save(m);
     schedule(m.callUuid, Math.min(initialBackoff * 2 ** Math.max(0, m.attempts - 1), maxBackoff));
   }
 
-  async function post(m: Manifest, url: string, init: RequestInit): Promise<{ status: number; text: string } | null> {
+  async function post(m: Manifest, url: string, init: RequestInit): Promise<{ status: number } | null> {
     m.attempts++;
     m.firstAttemptAt ??= clock();
     await save(m);
     try {
       const res = await fetchFn(url, { ...init, method: "POST", signal: AbortSignal.timeout(requestTimeoutMs) });
-      return { status: res.status, text: await res.text().catch(() => "") };
+      await res.arrayBuffer().catch(() => undefined); // drain, never logged
+      return { status: res.status };
     } catch {
       return null;
     }
   }
 
-  function classify(r: { status: number } | null, sameChecksum = false): Outcome {
+  /** Any 2xx = delivered (a same-checksum duplicate is a 200). 5xx/network = retry. Every 4xx, 409 included, = rejected. */
+  function classify(r: { status: number } | null): Outcome {
     if (r === null || r.status >= 500) return "retry";
     if (r.status >= 200 && r.status < 300) return "delivered";
-    if (r.status === 409 && sameChecksum) return "delivered";
     return { rejected: `backend answered ${r.status}` };
   }
 
@@ -255,10 +274,9 @@ export function createRecordingOutbox(opts: RecordingOutboxOptions): RecordingOu
       "X-Recording-Duration-Sec": String(m.durationSec),
       "X-Recording-Sha256": m.sha256,
     };
-    if (m.truncated) headers["X-Recording-Truncated"] = "1";
-    const r = await post(m, ingestUrl(m.callUuid), { headers, body: file });
-    // A 409 that names our checksum means this very file is already stored (an earlier attempt's reply was lost).
-    return classify(r, r?.status === 409 && r.text.includes(m.sha256));
+    // Not the whole call: the max duration was hit, or a leg lost audio to a disk error.
+    if (m.truncated || m.degraded) headers["X-Recording-Truncated"] = "1";
+    return classify(await post(m, ingestUrl(m.callUuid), { headers, body: file }));
   }
 
   async function sendFailure(m: Manifest, result: "EMPTY" | "FAILED", reason: string): Promise<Outcome> {
@@ -281,6 +299,10 @@ export function createRecordingOutbox(opts: RecordingOutboxOptions): RecordingOu
         }
         if (m.state === "RECORDING") schedule(uuid, opts.orphanMs);
         else if (m.state === "FAILED" && !m.notifyFailure) continue;
+        else if (m.state === "MERGING" && !opts.merge) {
+          log.warn("recording waiting for a merge: ffmpeg is unavailable");
+          continue;
+        }
         else start(uuid);
       }
     },
