@@ -54,7 +54,9 @@ export class CallRecording {
     if (input.consent.decision !== "GIVEN") throw new RecordingWithoutConsent();
     if (!CHECKSUM_PATTERN.test(input.checksum)) throw new InvalidRecordingInput("checksum must be a lowercase SHA-256 hex digest");
     if (!(RECORDING_MIME_TYPES as readonly string[]).includes(input.mimeType)) throw new InvalidRecordingInput("mimeType is not supported");
-    if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0) throw new InvalidRecordingInput("sizeBytes must be greater than 0");
+    if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes <= 0 || input.sizeBytes >= 1e15) {
+      throw new InvalidRecordingInput("sizeBytes must be a whole number from 1 to 999999999999999");
+    }
     if (!(input.stoppedAt.getTime() > input.startedAt.getTime())) throw new InvalidRecordingInput("stoppedAt must be after startedAt");
     const windowSec = Math.ceil((input.stoppedAt.getTime() - input.startedAt.getTime()) / 1000);
     if (!Number.isInteger(input.durationSec) || input.durationSec < 1 || input.durationSec > windowSec + DURATION_SLACK_SEC) {

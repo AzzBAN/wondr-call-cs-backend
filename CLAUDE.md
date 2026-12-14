@@ -151,7 +151,7 @@ src/
 sfu/                             # dedicated mediasoup SFU process (index.ts, app.ts, config.ts, media.ts)
 core-sim/                        # simulated Wondr Core Service (/wondr/auth/**, /mb/**)
 coturn/                          # STUN/TURN server (production + docker-compose.local.yml + local-up.sh)
-db/migrations/                   # versioned Oracle migrations (V1__init .. V5__guest_name_optional)
+db/migrations/                   # versioned Oracle migrations (V1__init .. V6__recording_access_and_retention)
 scripts/                         # migrate.ts, run-sql.ts, seed-dev-staff.ts
 tests/                           # mirrors src/, sfu/, scripts/, core-sim/ (no DB needed)
 ```
@@ -211,7 +211,8 @@ Update this table whenever a piece is written.
 | Mini-Tickets (`ticket.use-cases.ts`, `/api/tickets`, `/api/me/tickets`, `/api/guest/tickets/lookup`, `/api/calls/:uuid/callback`) | ✅ Done, tested (`tests/entities/ticket.entity.test.ts`, `tests/use-cases/ticket.use-cases.test.ts`, `tests/routes/ticket.routes.test.ts`) |
 | Supervisor Dashboard (`dashboard.use-cases.ts`, `dashboard-stream.ts`, `/api/dashboard/stream` SSE, `/snapshot`, `/callbacks`) | ✅ Done, tested (`tests/use-cases/dashboard*.test.ts`, `tests/routes/dashboard.routes.test.ts`) |
 | `core-sim/` | ✅ Done, tested (`tests/core-sim/core-sim.test.ts`; `/health`, `/mb/**`, `/wondr/auth/**`, `/wondr/.well-known/jwks.json`) |
-| Phase 2+: `CallFeedback`, `CallQuality`, `CallRecording` (SFU recording + playback), reports, Redis, Kafka | ⬜ Out of scope for Phase 1.5 (tables created by V2/V3 migrations) |
+| Call recording foundation (V6 migration `RECORDING_ACCESS` + retention columns, `CallRecording` entity, `call-recordings.repo.ts`, `RECORDING_STARTED`/`STOPPED` events on `CallSession`) | ✅ Done, tested (`tests/entities/call-recording.entity.test.ts`) + SQL verified on Oracle. SFU recorder, storage, use cases and routes: 🚧 in progress |
+| Phase 2+: `CallFeedback`, `CallQuality`, reports, Redis, Kafka | ⬜ Out of scope for Phase 1.5 (tables created by V2/V3 migrations) |
 
 ## Business rules (entities)
 

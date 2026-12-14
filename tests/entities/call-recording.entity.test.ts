@@ -55,6 +55,8 @@ describe("CallRecording.create", () => {
     ["unsupported mime type", { mimeType: "audio/mpeg" }],
     ["zero size", { sizeBytes: 0 }],
     ["negative size", { sizeBytes: -1 }],
+    ["fractional size", { sizeBytes: 10.5 }],
+    ["size beyond NUMBER(15)", { sizeBytes: 1e15 }],
     ["stoppedAt equals startedAt", { stoppedAt: T0 }],
     ["stoppedAt before startedAt", { stoppedAt: at(-5) }],
     ["fractional duration", { durationSec: 59.5 }],

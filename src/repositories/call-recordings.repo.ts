@@ -183,7 +183,7 @@ export function makeCallRecordingRepository({ query }: { query: Query }): CallRe
             staffId: access.staffId,
             action: access.action,
             tokenId: access.tokenId,
-            clientIp: access.clientIp,
+            clientIp: access.clientIp?.slice(0, 45) ?? null,
             userAgent: access.userAgent?.slice(0, 200) ?? null,
             createdAt: access.at,
           },
