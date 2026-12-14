@@ -40,6 +40,16 @@ export class FakeRecordingConsentRepository implements RecordingConsentRepositor
     return this.rows.find((r) => r.callId === callId)?.decision ?? null;
   }
 
+  async findConsentProof(callId: number) {
+    const row = this.rows.find((r) => r.callId === callId);
+    return row ? { id: row.id!, decision: row.decision, textVersion: row.textVersion, textHash: row.textHash, decidedAt: row.createdAt } : null;
+  }
+
+  /** GIVEN consents with their time, for FakeCallSessionRepository.givenConsents. */
+  givenConsents() {
+    return this.rows.filter((r) => r.decision === "GIVEN").map((r) => ({ callId: r.callId, createdAt: r.createdAt }));
+  }
+
   async findCurrentText(now: Date): Promise<ConsentText | null> {
     const effective = this.texts.filter((t) => t.effectiveFrom.getTime() <= now.getTime());
     effective.sort((a, b) => b.effectiveFrom.getTime() - a.effectiveFrom.getTime());

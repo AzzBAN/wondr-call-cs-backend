@@ -92,6 +92,11 @@ export interface CallSessionRepository {
    * `startedAt` is that RECORDING_STARTED time while active, otherwise null. Used when a socket rejoins.
    */
   findRecordingFlag(callUuid: string): Promise<{ active: boolean; startedAt: Date | null }>;
+  /**
+   * ONGOING calls whose caller gave consent at or before `consentBefore` but that have no RECORDING_STARTED event
+   * yet (arming failed or never ran), oldest consent first, at most `limit`. For the re-arm sweep.
+   */
+  listUnarmedRecordings(params: { consentBefore: Date; limit: number }): Promise<string[]>;
 }
 
 // Tables CALL_SESSION + CALL_EVENT (db/01-ddl.sql). Oracle returns column names in UPPERCASE.
@@ -425,6 +430,21 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
       );
       const latest = rows[0];
       return latest?.EVENT_TYPE === "RECORDING_STARTED" ? { active: true, startedAt: latest.CREATED_AT } : { active: false, startedAt: null };
+    },
+
+    async listUnarmedRecordings({ consentBefore, limit }) {
+      // Few rows: ONGOING calls only (ix_call_status), each probed once for its RECORDING_STARTED event.
+      const { rows = [] } = await query<{ CALL_UUID: string }>(
+        `SELECT cs.call_uuid
+           FROM CALL_SESSION cs
+           JOIN RECORDING_CONSENT rc ON rc.call_id = cs.id
+          WHERE cs.status = 'ONGOING' AND rc.decision = 'GIVEN' AND rc.created_at <= :consentBefore
+            AND NOT EXISTS (SELECT 1 FROM CALL_EVENT e WHERE e.call_id = cs.id AND e.event_type = 'RECORDING_STARTED')
+          ORDER BY rc.created_at, cs.id
+          FETCH FIRST :limit ROWS ONLY`,
+        { consentBefore, limit },
+      );
+      return rows.map((r) => r.CALL_UUID);
     },
 
     async queuePosition(callId) {

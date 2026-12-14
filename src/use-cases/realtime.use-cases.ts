@@ -59,11 +59,16 @@ export interface RealtimeUseCases {
   joinCall(input: { claims: CallClaims }): Promise<CallSessionSummary>;
   /** Screen-pop data for a call that rings. */
   getIncomingCall(input: { uuid: string }): Promise<AgentIncomingCall>;
+  /** Whether the SFU records this call right now (the REC badge), for a socket that (re)joins. */
+  getRecordingState(input: { uuid: string }): Promise<{ active: boolean; startedAt: Date | null }>;
   /** The call that rings for this agent right now, or null (an agent that connects mid-ring still gets the screen-pop). */
   getAgentRingingCall(input: { agentId: number }): Promise<AgentIncomingCall | null>;
 
   // ---- signaling: media. Each checks the call is ONGOING and the side still belongs to it.
-  /** Opens the call's room when missing. A client starts over from here after an SFU restart (NOT_FOUND). */
+  /**
+   * Opens the call's room when missing. A client starts over from here after an SFU restart (NOT_FOUND). A room
+   * that had to be created (first join, or the SFU lost it) is handed to `onRoomCreated` to re-arm its recording.
+   */
   getRtpCapabilities(input: { claims: CallClaims }): Promise<{ rtpCapabilities: unknown }>;
   createTransport(input: { claims: CallClaims; direction: "send" | "recv" }): Promise<TransportParams>;
   connectTransport(input: { claims: CallClaims; transportId: string; dtlsParameters: unknown }): Promise<void>;
@@ -84,7 +89,7 @@ export interface RealtimeUseCases {
 
 export type RealtimeUseCaseDeps = {
   callUseCases: Pick<CallUseCases, "getCall" | "getCallerCall" | "getIncomingCall">;
-  callSessionRepository: Pick<CallSessionRepository, "findActiveByAgent" | "listEvents">;
+  callSessionRepository: Pick<CallSessionRepository, "findActiveByAgent" | "listEvents" | "findRecordingFlag">;
   transaction: Transaction;
   tokens: Pick<TokenService, "issueCallToken">;
   iceServers: IceServerIssuer;
@@ -95,6 +100,11 @@ export type RealtimeUseCaseDeps = {
   /** How long after the end a call can still be joined (and its sockets stay open): the agent's wrap-up. */
   finishedLingerMs?: number;
   signalingPath?: string;
+  /**
+   * A call's media room was just created (recordingUseCases.armRecording): a call with GIVEN consent gets its
+   * recording armed again after the SFU lost the room. Not awaited; failures are logged.
+   */
+  onRoomCreated?: (callUuid: string) => Promise<unknown>;
 };
 
 const DEFAULT_LINGER_MS = 60_000;
@@ -115,6 +125,7 @@ export function makeRealtimeUseCases({
   ringTimeoutMs,
   finishedLingerMs = DEFAULT_LINGER_MS,
   signalingPath = DEFAULT_SIGNALING_PATH,
+  onRoomCreated,
 }: RealtimeUseCaseDeps): RealtimeUseCases {
   /** Someone else's call looks like a missing one (404), so call ids cannot be probed. */
   function assertSideOf(call: CallSessionSummary, claims: CallClaims): void {
@@ -180,6 +191,8 @@ export function makeRealtimeUseCases({
 
     getIncomingCall: ({ uuid }) => incomingCall(uuid),
 
+    getRecordingState: ({ uuid }) => callSessionRepository.findRecordingFlag(CallUuid.of(uuid).value),
+
     async getAgentRingingCall({ agentId }) {
       const active = await transaction((tx) => callSessionRepository.findActiveByAgent(tx, agentId));
       if (!active || active.status !== "RINGING") return null;
@@ -188,7 +201,11 @@ export function makeRealtimeUseCases({
 
     async getRtpCapabilities({ claims }) {
       await ongoingCallOf(claims);
-      const { rtpCapabilities } = await mediaServer.openRoom(claims.callUuid);
+      const { rtpCapabilities, created } = await mediaServer.openRoom(claims.callUuid);
+      if (created && onRoomCreated) {
+        const rearm = async () => onRoomCreated(claims.callUuid);
+        void rearm().catch((err: unknown) => logger.warn(`Re-arming the recording of call ${claims.callUuid} failed (${err instanceof Error ? err.name : "error"})`));
+      }
       return { rtpCapabilities };
     },
 

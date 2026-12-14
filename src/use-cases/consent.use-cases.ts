@@ -40,7 +40,8 @@ export interface ConsentUseCases {
   /**
    * "Tombol 1" (PRD §4.4.B): stores the decision with the text hash and the call's current verification status,
    * and the RECORDING_CONSENT_GIVEN/DECLINED event, in one transaction. A second decision is a 409. Declining
-   * never ends the call. Recording is Phase 2: nothing is started here.
+   * never ends the call. After the commit, a GIVEN decision asks `onConsentGiven` to arm the recording (not awaited:
+   * the SFU never delays or fails the answer).
    */
   recordConsent(input: RecordConsentInput): Promise<{ decision: ConsentDecision }>;
 }
@@ -53,6 +54,8 @@ export type ConsentUseCaseDeps = {
   bus: AppEventBus;
   /** Secret for the nonces, from deriveConsentNonceKey(): never the same key material as the JWT key. */
   nonceKey: string;
+  /** Called after a GIVEN decision committed (recordingUseCases.armRecording). Failures are logged, never thrown. */
+  onConsentGiven?: (callUuid: string) => Promise<unknown>;
 };
 
 // =============================================================================
@@ -100,6 +103,7 @@ export function makeConsentUseCases({
   clock,
   bus,
   nonceKey,
+  onConsentGiven,
 }: ConsentUseCaseDeps): ConsentUseCases {
   const unitOfWork = makeUnitOfWork({ transaction, bus, dispatch: undefined });
 
@@ -148,10 +152,15 @@ export function makeConsentUseCases({
           clientIp,
           now,
         });
-        // Both rows or neither (PRD §4.4.B). Recording is Phase 2: nothing is started here.
+        // Both rows or neither (PRD §4.4.B). Recording starts only after this commit (below).
         await saveCall(tx, unit, callSessionRepository, call);
         await recordingConsentRepository.save(tx, consent);
       });
+      if (decision === "GIVEN" && onConsentGiven) {
+        // Committed: now the SFU may be armed. Started, not awaited, so the caller's answer is never held up.
+        const arm = async () => onConsentGiven(callUuid);
+        void arm().catch((err: unknown) => logger.warn(`Arming the recording of call ${callUuid} after consent failed (${err instanceof Error ? err.name : "error"})`));
+      }
       return { decision };
     },
   };

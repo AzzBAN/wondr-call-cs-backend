@@ -8,7 +8,8 @@ export const RECORDING_MIME_TYPES = ["audio/ogg;codecs=opus"] as const;
 export type RecordingMimeType = (typeof RECORDING_MIME_TYPES)[number];
 
 const CHECKSUM_PATTERN = /^[0-9a-f]{64}$/;
-const STORAGE_PATH_PATTERN = /^recordings\/\d{4}\/\d{2}\/[0-9A-Za-z-]{1,26}\.ogg\.enc$/;
+/** recordings/<yyyy>/<mm>/<callUuid>[-<epoch ms>].ogg.enc, as RecordingStorage.put() names it. */
+const STORAGE_PATH_PATTERN = /^recordings\/\d{4}\/\d{2}\/[0-9A-Za-z-]{1,26}(?:-\d{1,15})?\.ogg\.enc$/;
 const MAX_STORAGE_PATH = 500;
 const MAX_RETENTION_DAYS = 3650;
 const DAY_MS = 24 * 60 * 60 * 1000;

@@ -252,6 +252,25 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     return latest?.event.type === "RECORDING_STARTED" ? { active: true, startedAt: latest.event.occurredAt } : { active: false, startedAt: null };
   }
 
+  /**
+   * The RECORDING_CONSENT side of listUnarmedRecordings' join: GIVEN consents with their time. null (default) means
+   * none. Point it at a FakeRecordingConsentRepository's rows.
+   */
+  givenConsents: (() => { callId: number; createdAt: Date }[]) | null = null;
+
+  async listUnarmedRecordings({ consentBefore, limit }: { consentBefore: Date; limit: number }) {
+    const consents = (this.givenConsents?.() ?? []).filter((c) => c.createdAt.getTime() <= consentBefore.getTime());
+    consents.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.callId - b.callId);
+    const uuids: string[] = [];
+    for (const consent of consents) {
+      const row = [...this.rows.values()].find(({ call }) => call.id === consent.callId);
+      if (!row || row.call.status !== "ONGOING") continue;
+      if (this.events.some((e) => e.callId === consent.callId && e.event.type === "RECORDING_STARTED")) continue;
+      uuids.push(row.call.uuid.value);
+    }
+    return uuids.slice(0, limit);
+  }
+
   /** Simulates dispatch in isolated call tests without recording RINGING in `events`. */
   ring(uuid: string, agentId: number, at = DEFAULT_T0) {
     const row = this.rows.get(uuid)!;

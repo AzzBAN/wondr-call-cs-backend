@@ -17,7 +17,10 @@ export class FakeRecordingStorage implements RecordingStorage {
 
   async put({ callUuid, startedAt, plain }: { callUuid: string; startedAt: Date; plain: Uint8Array }) {
     this.maybeFail("put");
-    const storagePath = `recordings/${callUuid}-${startedAt.getTime()}.ogg.enc`;
+    // Same layout as the S3 gateway: recordings/<yyyy>/<mm>/<callUuid>-<epoch ms>.ogg.enc (UTC).
+    const yyyy = String(startedAt.getUTCFullYear()).padStart(4, "0");
+    const mm = String(startedAt.getUTCMonth() + 1).padStart(2, "0");
+    const storagePath = `recordings/${yyyy}/${mm}/${callUuid}-${startedAt.getTime()}.ogg.enc`;
     this.objects.set(storagePath, { callUuid, plain });
     return { storagePath };
   }

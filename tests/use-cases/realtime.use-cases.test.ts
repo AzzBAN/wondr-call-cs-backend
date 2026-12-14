@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CallSession, toCallSessionSummary } from "../../src/entities/call/call-session.entity";
+import { CallSession, CallUuid, toCallSessionSummary } from "../../src/entities/call/call-session.entity";
 import type { MediaServerClient, MediaPeer } from "../../src/gateways/media-server/media-server.client";
 import { AppError, notFound } from "../../src/shared/app-error";
 import { makeIceServers } from "../../src/shared/ice-servers";
@@ -19,13 +19,13 @@ const DEVICE = "dev-1";
 
 const code = async (p: Promise<unknown>) => (await p.then(() => null, (e: unknown) => e)) as AppError | null;
 
-function make(over: { clock?: () => Date; mediaThrows?: Error } = {}) {
+function make(over: { clock?: () => Date; mediaThrows?: Error; roomCreated?: boolean; onRoomCreated?: (uuid: string) => Promise<unknown> } = {}) {
   const calls = new FakeCallSessionRepository();
   const clock = over.clock ?? (() => T0);
   const mediaCalls: string[] = [];
   const peers: MediaPeer[] = [];
   const media = {
-    openRoom: async (uuid: string) => (mediaCalls.push(`open:${uuid}`), { rtpCapabilities: { codecs: [] }, created: true }),
+    openRoom: async (uuid: string) => (mediaCalls.push(`open:${uuid}`), { rtpCapabilities: { codecs: [] }, created: over.roomCreated ?? true }),
     startRecording: async () => ({ startedAt: T0, created: true }),
     stopRecording: async () => undefined,
     closeRoom: async (uuid: string) => {
@@ -72,6 +72,7 @@ function make(over: { clock?: () => Date; mediaThrows?: Error } = {}) {
     reconnectGraceMs: 45_000,
     ringTimeoutMs: 30_000,
     finishedLingerMs: 60_000,
+    onRoomCreated: over.onRoomCreated,
   });
 
   let seq = 0;
@@ -234,5 +235,40 @@ describe("housekeeping", () => {
     expect(await t.getAgentRingingCall({ agentId: 12345 })).toBeNull();
     // keep the entity helper honest
     expect(toCallSessionSummary(CallSession.startGuest({ uuid: "Z", deviceId: "d", guestName: "x", callReason: "GENERAL", now: T0 })).status).toBe("QUEUED");
+  });
+});
+
+describe("recording re-arm and state", () => {
+  test("a room the SFU had to create is handed to onRoomCreated; an existing one is not", async () => {
+    const rearmed: string[] = [];
+    const t = make({ roomCreated: true, onRoomCreated: async (uuid) => void rearmed.push(uuid) });
+    const c = await t.seedCall("ONGOING");
+    expect(await t.getRtpCapabilities({ claims: t.callerClaims(c) })).toEqual({ rtpCapabilities: { codecs: [] } });
+    expect(rearmed).toEqual([c.uuid]);
+
+    const existing = make({ roomCreated: false, onRoomCreated: async (uuid) => void rearmed.push(uuid) });
+    const other = await existing.seedCall("ONGOING");
+    await existing.getRtpCapabilities({ claims: existing.agentClaims(other) });
+    expect(rearmed).toEqual([c.uuid]);
+  });
+
+  test("a failing or slow re-arm never fails or holds up getRtpCapabilities", async () => {
+    const t = make({ roomCreated: true, onRoomCreated: () => Promise.reject(new Error("sfu down")) });
+    const c = await t.seedCall("ONGOING");
+    expect(await t.getRtpCapabilities({ claims: t.callerClaims(c) })).toEqual({ rtpCapabilities: { codecs: [] } });
+
+    const slow = make({ roomCreated: true, onRoomCreated: () => new Promise(() => {}) });
+    const d = await slow.seedCall("ONGOING");
+    expect(await slow.getRtpCapabilities({ claims: slow.callerClaims(d) })).toEqual({ rtpCapabilities: { codecs: [] } });
+  });
+
+  test("getRecordingState reads the call's recording flag", async () => {
+    const t = make();
+    const c = await t.seedCall("ONGOING");
+    expect(await t.getRecordingState({ uuid: c.uuid })).toEqual({ active: false, startedAt: null });
+    const call = (await t.calls.findByUuid({} as never, CallUuid.of(c.uuid)))!;
+    call.recordRecordingStarted(T0);
+    await t.calls.save({} as never, call);
+    expect(await t.getRecordingState({ uuid: c.uuid })).toEqual({ active: true, startedAt: T0 });
   });
 });

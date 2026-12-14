@@ -36,6 +36,11 @@ describe("CallRecording.create", () => {
     expect(r.isPurged).toBe(false);
   });
 
+  test("accepts the path RecordingStorage.put() returns: a 26-char call uuid plus -<epoch ms>", () => {
+    const storagePath = `recordings/2026/12/01KCDQ4F5ZJ2X7M9P3R8T6V0WY-${T0.getTime()}.ogg.enc`;
+    expect(CallRecording.create(input({ storagePath })).snapshot().storagePath).toBe(storagePath);
+  });
+
   test("without a GIVEN consent it is refused (a DomainError, so 409)", () => {
     const err = (() => {
       try {
@@ -66,6 +71,7 @@ describe("CallRecording.create", () => {
     ["path with traversal", { storagePath: "recordings/2026/12/../abc.ogg.enc" }],
     ["path with a plain .ogg", { storagePath: "recordings/2026/12/abc.ogg" }],
     ["path file name over 26 chars", { storagePath: `recordings/2026/12/${"a".repeat(27)}.ogg.enc` }],
+    ["path with a non-numeric suffix after 26 chars", { storagePath: `recordings/2026/12/${"a".repeat(26)}-x1.ogg.enc` }],
     ["retentionDays 0", { retentionDays: 0 }],
     ["retentionDays 3651", { retentionDays: 3651 }],
     ["fractional retentionDays", { retentionDays: 1.5 }],
