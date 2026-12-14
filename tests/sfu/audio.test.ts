@@ -1,12 +1,19 @@
 // Real audio proof: two headless Chromium pages (mediasoup-client, fake microphone) talk through the real
 // SFU over real ICE/DTLS/SRTP. Skipped when no Chrome for Testing is installed.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRecordingOutbox, type RecordingOutbox } from "../../sfu/recording/delivery";
+import { mergeRecording } from "../../sfu/recording/merge";
 import { findChrome, launchChrome, type Chrome } from "./chrome";
 import { API_KEY, startTestSfu, stopAllTestSfus, type TestSfu } from "./helpers";
 
 const chromePath = findChrome();
 const maybe = chromePath ? describe : describe.skip;
+const ffmpegPath = Bun.which("ffmpeg") ?? Bun.which("ffmpeg", { PATH: "/opt/homebrew/bin:/usr/local/bin" });
+const ffprobePath = Bun.which("ffprobe") ?? Bun.which("ffprobe", { PATH: "/opt/homebrew/bin:/usr/local/bin" });
+const maybeRecording = chromePath && ffmpegPath && ffprobePath ? describe : describe.skip;
 
 type Stats = {
   inboundBytes: number;
@@ -22,6 +29,8 @@ type Stats = {
 let sfu: TestSfu;
 let chrome: Chrome;
 let web: ReturnType<typeof Bun.serve>;
+/** The SFU the page's /api proxy talks to (the recording test swaps in its own). */
+let upstream = () => sfu.baseUrl;
 
 beforeAll(async () => {
   if (!chromePath) return;
@@ -42,12 +51,12 @@ beforeAll(async () => {
       }
       if (url.pathname === "/peer.js") return new Response(script, { headers: { "Content-Type": "text/javascript" } });
       if (url.pathname.startsWith("/api/")) {
-        const upstream = await fetch(sfu.baseUrl + url.pathname.slice(4) + url.search, {
+        const response = await fetch(upstream() + url.pathname.slice(4) + url.search, {
           method: req.method,
           headers: { "X-API-Key": API_KEY, "Content-Type": "application/json" },
           body: req.method === "GET" || req.method === "DELETE" ? undefined : await req.text(),
         });
-        return new Response(await upstream.text(), { status: upstream.status, headers: { "Content-Type": "application/json" } });
+        return new Response(await response.text(), { status: response.status, headers: { "Content-Type": "application/json" } });
       }
       return new Response("not found", { status: 404 });
     },
@@ -137,5 +146,170 @@ maybe("two browsers through the SFU (real audio)", () => {
       await b.close();
     },
     30_000,
+  );
+});
+
+type Delivery = { headers: Headers; body: Uint8Array } | { failure: unknown };
+
+async function run(cmd: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(cmd, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  return { code, stdout, stderr };
+}
+
+/** Peak level (dBFS) of one channel of `file`, optionally from `fromSec` on. -Infinity for digital silence. */
+async function channelPeakDb(file: string, channel: 0 | 1, fromSec = 0): Promise<number> {
+  const r = await run([ffmpegPath!, "-hide_banner", "-nostdin", "-ss", String(fromSec), "-i", file, "-af", `pan=mono|c0=c${channel},volumedetect`, "-f", "null", "-"]);
+  expect(r.code).toBe(0);
+  const m = r.stderr.match(/max_volume:\s*(-?[\d.]+|-inf) dB/);
+  if (!m) return Number.NEGATIVE_INFINITY;
+  return m[1] === "-inf" ? Number.NEGATIVE_INFINITY : Number.parseFloat(m[1]!);
+}
+
+maybeRecording("recording a real call through the SFU (Chromium fake mic + ffmpeg)", () => {
+  test(
+    "armed mid-call, caller producer renewed once, room closed → one stereo Ogg Opus file posted to the backend webhook",
+    async () => {
+      const WEBHOOK_KEY = "test-webhook-key-0123456789";
+      const room = "AUDIO-REC-PROOF";
+      const consentId = 4242;
+      const root = await mkdtemp(join(tmpdir(), "sfu-rec-audio-"));
+      const delivered = Promise.withResolvers<Delivery>();
+      // Fake backend: the ingest webhook of R-PF3.
+      const backend = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          const url = new URL(req.url);
+          if (req.headers.get("x-api-key") !== WEBHOOK_KEY) return new Response("unauthorized", { status: 401 });
+          if (req.method === "POST" && url.pathname === `/internal/sfu/recordings/${room}`) {
+            delivered.resolve({ headers: req.headers, body: new Uint8Array(await req.arrayBuffer()) });
+            return Response.json({ ok: true }, { status: 201 });
+          }
+          if (req.method === "POST" && url.pathname === `/internal/sfu/recordings/${room}/failed`) {
+            delivered.resolve({ failure: await req.json() });
+            return new Response(null, { status: 204 });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      });
+      const quiet = { info: () => {}, warn: () => {}, error: (m: string) => console.error(m) };
+      let outbox: RecordingOutbox | null = null;
+      const recSfu = await startTestSfu({ recording: { root, maxDurationMs: 60_000, onStopped: (uuid) => outbox?.submit(uuid) } });
+      outbox = createRecordingOutbox({
+        root,
+        backendUrl: `http://127.0.0.1:${backend.port}`,
+        webhookKey: WEBHOOK_KEY,
+        orphanMs: 120_000,
+        roomStatus: (uuid) => recSfu.media.recordingRoomStatus(uuid),
+        merge: (m) => mergeRecording(m, { root, ffmpegPath: ffmpegPath!, ffprobePath: ffprobePath!, maxDurationMs: 60_000, log: quiet }),
+        log: quiet,
+      });
+      upstream = () => recSfu.baseUrl;
+      const sfuApi = (method: string, path: string, body?: unknown) =>
+        fetch(recSfu.baseUrl + path, {
+          method,
+          headers: { "X-API-Key": API_KEY, "Content-Type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+
+      try {
+        const origin = `http://127.0.0.1:${web.port}/`;
+        const a = await chrome.newPage(origin);
+        const b = await chrome.newPage(origin);
+        for (const page of [a, b]) {
+          expect(await until(() => page.evaluate<string>("typeof renewSend"), (t) => t === "function", 5000)).toBe("function");
+        }
+        const started = await Promise.all([
+          a.evaluate<{ ok: boolean; recv: string }>(`startPeer({room:"${room}",role:"CALLER"})`),
+          b.evaluate<{ ok: boolean; recv: string }>(`startPeer({room:"${room}",role:"AGENT"})`),
+        ]);
+        expect(started.every((s) => s.ok)).toBe(true);
+        await Promise.all([
+          a.evaluate(`consumeFromOther({room:"${room}",role:"CALLER",transportId:"${started[0].recv}",timeoutMs:5000})`),
+          b.evaluate(`consumeFromOther({room:"${room}",role:"AGENT",transportId:"${started[1].recv}",timeoutMs:5000})`),
+        ]);
+        const flowing = (s: Stats) => s.inboundBytes > 2000 && s.outboundBytes > 2000;
+        await Promise.all([until(() => a.evaluate<Stats>("mediaStats()"), flowing, 6000), until(() => b.evaluate<Stats>("mediaStats()"), flowing, 6000)]);
+
+        // Mid-call: the backend arms the room (consent GIVEN). Both producers already exist.
+        const armedAt = Date.now();
+        const arm = await sfuApi("PUT", `/rooms/${room}/recording`, { consentId });
+        expect(arm.status).toBe(201);
+        await Bun.sleep(2000);
+
+        // Reconnect: the caller's producer is replaced; its old leg closes and a new leg (segment) starts.
+        type RecState = { active: boolean; legs: { role: string; segments: number; packets: number }[] };
+        const recState = async () => (await (await sfuApi("GET", `/rooms/${room}/recording`)).json()) as RecState;
+        const renewed = await a.evaluate<{ ok: boolean; producerId: string }>(`renewSend({room:"${room}",role:"CALLER"})`);
+        expect(renewed.ok).toBe(true);
+        // A segment is added on a leg's first packet: two caller segments = the renewed producer's audio arrives.
+        const newLegFlowing = (s: RecState) => (s.legs.find((l) => l.role === "CALLER")?.segments ?? 0) >= 2;
+        const afterRenew = await until(recState, newLegFlowing, 10_000);
+        expect(newLegFlowing(afterRenew)).toBe(true);
+        // From here on, the caller's channel can only come from the renewed producer.
+        const renewedAtSec = (Date.now() - armedAt) / 1000;
+        await Bun.sleep(3000);
+        const state = await recState();
+        expect(state.active).toBe(true);
+        expect(state.legs.find((l) => l.role === "CALLER")?.segments).toBe(2);
+        expect(state.legs.filter((l) => l.role === "AGENT").every((l) => l.packets > 0)).toBe(true);
+
+        // Hang up: the room closes, the recording stops, merge + delivery run in the background.
+        const closeRes = await sfuApi("DELETE", `/rooms/${room}`);
+        expect(closeRes.status).toBe(204);
+        const talkSec = (Date.now() - armedAt) / 1000;
+        await a.close();
+        await b.close();
+
+        const delivery = await Promise.race([delivered.promise, Bun.sleep(30_000).then(() => null)]);
+        if (!delivery) throw new Error("the SFU never called the backend webhook");
+        if ("failure" in delivery) throw new Error(`the SFU reported a failure: ${JSON.stringify(delivery.failure)}`);
+        const { headers, body } = delivery;
+        expect(headers.get("content-type")).toBe("audio/ogg;codecs=opus");
+        expect(headers.get("x-recording-consent-id")).toBe(String(consentId));
+        expect(headers.get("x-recording-sha256")).toBe(new Bun.CryptoHasher("sha256").update(body).digest("hex"));
+        const startedAt = Date.parse(headers.get("x-recording-started-at")!);
+        const stoppedAt = Date.parse(headers.get("x-recording-stopped-at")!);
+        const windowSec = (stoppedAt - startedAt) / 1000;
+        expect(Math.abs(windowSec - talkSec)).toBeLessThan(0.5);
+        expect(Number(headers.get("x-recording-duration-sec"))).toBe(Math.max(1, Math.round(windowSec)));
+        expect(headers.get("x-recording-truncated")).toBeNull();
+
+        const file = join(root, "delivered.ogg");
+        await Bun.write(file, body);
+        const probe = await run([ffprobePath!, "-v", "error", "-show_entries", "format=format_name,duration:stream=codec_name,channels", "-of", "json", file]);
+        expect(probe.code).toBe(0);
+        const info = JSON.parse(probe.stdout) as { format: { format_name: string; duration: string }; streams: { codec_name: string; channels: number }[] };
+        console.log("recording", JSON.stringify({ talkSec, windowSec, renewedAtSec, ...info }));
+        expect(info.format.format_name).toBe("ogg");
+        expect(info.streams).toHaveLength(1);
+        expect(info.streams[0]!.codec_name).toBe("opus");
+        expect(info.streams[0]!.channels).toBe(2);
+        expect(Math.abs(Number.parseFloat(info.format.duration) - windowSec)).toBeLessThan(0.5);
+
+        // Both channels carry the fake microphone's beep (left = caller, right = agent), not silence;
+        // the caller's channel still does after its producer was renewed.
+        const peaks = {
+          caller: await channelPeakDb(file, 0),
+          agent: await channelPeakDb(file, 1),
+          callerAfterRenew: await channelPeakDb(file, 0, renewedAtSec),
+        };
+        console.log("channel peaks dBFS", JSON.stringify(peaks));
+        expect(peaks.caller).toBeGreaterThan(-40);
+        expect(peaks.agent).toBeGreaterThan(-40);
+        expect(peaks.callerAfterRenew).toBeGreaterThan(-40);
+
+        // Delivered → the SFU removes its plaintext copy.
+        await outbox.idle();
+        expect(await Bun.file(join(root, room, "manifest.json")).exists()).toBe(false);
+      } finally {
+        upstream = () => sfu.baseUrl;
+        outbox.close();
+        await backend.stop(true);
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    60_000,
   );
 });
