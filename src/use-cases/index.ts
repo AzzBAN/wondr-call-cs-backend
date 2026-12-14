@@ -55,6 +55,7 @@ export const callUseCases = makeCallUseCases({
   ringTimeoutMs: config.calls.ringTimeoutMs,
   missedEmergencyMs: config.calls.missedEmergencyMs,
   missedStandardMs: config.calls.missedStandardMs,
+  rejectCooldownMs: config.calls.rejectCooldownMs,
 });
 
 export const staffUseCases = makeStaffUseCases({

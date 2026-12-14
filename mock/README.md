@@ -5,6 +5,10 @@ Two complete interactive views wired directly to the real Phase 1 + Phase 1.5 ba
 1. **Full Agents Workspace** (`http://localhost:5173/agent`) — Staff login (Agent, Supervisor, Admin), 5-state availability (`WRAP_UP` + Ready Now), Socket.IO incoming call screen-pop, real 2-way WebRTC voice + VU meters, zero-knowledge guest verification, debit card blocking, fraud reporting, call audit timeline, Mini-Ticket creation & triage board, live Supervisor SSE wallboard + real-time alerts, callbacks queue, and Admin staff management.
 2. **Full Client View** (`http://localhost:5173/client`) — wondr Mobile frame with Guest & Authenticated Wondr RS256 modes, contextual transaction deep-linking, priority waiting room + callback ticket, real 2-way WebRTC voice (Direct or forced `coturn` relay), Button-1 recording consent, live action cards (`card_blocked`, `ticket_created`), 3-step Mini-Ticket progress tracker + reply, Guest ticket lookup, and Call History.
 
+## UI kit
+
+Styled with [Astabyte UI](https://ui.astabyte.com) (plain HTML + CSS build, v0.14.0, MIT), vendored at `vendor/asta-ui/asta.css` and served as `/asta.css` so the mockup works offline and in Docker. `shared/styles.css` holds the wondr theme (teal brand, BNI orange accent, light and dark) and draws the classes that `agent.ts` / `client.ts` render at runtime (`btn`, `badge`, `alert-box`…) in the Astabyte style. `shared/theme.js` sets the theme before first paint; the moon/sun button toggles it.
+
 ## Running
 
 1. Start local `coturn` and all backend services:

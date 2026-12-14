@@ -46,7 +46,7 @@ export type CreateTicketInput = {
   priority?: TicketPriority;
   subject: string;
   description: string;
-  /** The number a guest gave the agent. Replaces the one the guest typed; a known customer's own phone wins over both. */
+  /** A number to reach the caller on. Replaces the one a guest typed; a known customer's own phone wins over both. */
   contactPhone?: string;
 };
 
@@ -98,8 +98,9 @@ export interface TicketUseCases {
   /**
    * PRD 6.4: writes the ticket, its CREATED event and the call's TICKET_CREATED event in one transaction. An agent
    * needs a call assigned to them that is ONGOING, ENDED or FAILED (403 / 409), a supervisor may use any; an admin
-   * only reads. The customer is linked only when the call is LOGGED_IN or VERIFIED; without `contactPhone` a guest
-   * who gave no number can be neither called back nor look the ticket up.
+   * only reads. Once the call was answered, the caller must be LOGGED_IN or VERIFIED first (409 CALLER_NOT_VERIFIED),
+   * so the ticket always names the customer. Only a call nobody answered (a supervisor's callback ticket) may stay a
+   * phone number; without `contactPhone` such a guest can be neither called back nor look the ticket up.
    */
   createTicket(input: CreateTicketInput): Promise<StaffTicketDetail>;
   /** Most urgent first: open before closed, then by SLA date. */
@@ -304,6 +305,7 @@ export function makeTicketUseCases({
             if (call.agentId !== actor.staffId) throw forbidden("You can only create tickets for your own calls");
             if (!(AGENT_TICKET_STATUSES as readonly string[]).includes(call.status)) throw conflict("A ticket can be created once the call is answered");
           }
+          call.assertCanCreateStaffTicket();
           const now = clock();
           const { customerId, customerPhone, guestPhone } = await contactOf(tx, call);
           const ticket = await openForCall(tx, unit, call, {

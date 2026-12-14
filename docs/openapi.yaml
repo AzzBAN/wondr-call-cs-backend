@@ -617,7 +617,7 @@ paths:
       tags: [Calls (Agent & Staff)]
       operationId: rejectCall
       summary: Reject a ringing call (AGENT)
-      description: Declines a `RINGING` call assigned to this agent; the call returns to `QUEUED` for re-dispatch and the agent returns to `AVAILABLE`.
+      description: Declines a `RINGING` call assigned to this agent; the call returns to `QUEUED` (original position) and is offered to the next available agent, and the agent returns to `AVAILABLE`. The call is not offered back to the rejecting agent for `CALL_REJECT_COOLDOWN_SEC` (default 30 s); with no other agent free it stays `QUEUED` until then.
       security:
         - staffBearer: []
       parameters:
@@ -1086,6 +1086,10 @@ paths:
         - If `category` is omitted, it defaults from the call's `callReason`.
         - If `priority` is omitted, `FRAUD_INVESTIGATION` and `CARD_REPLACEMENT` default to `HIGH`; others default to `MEDIUM`.
         - Emits a `ticket_created` Socket.IO event when the call is active.
+        - Once the call was answered, the caller must be `LOGGED_IN` or `VERIFIED` first, so the ticket always
+          names the customer (`customerId` is never null). Otherwise `409 CALLER_NOT_VERIFIED`. Only a call
+          nobody answered (`QUEUED`, `MISSED`, `CANCELLED`, a supervisor's callback ticket) may be ticketed
+          without a known customer.
       security:
         - staffBearer: []
       requestBody:
@@ -2577,7 +2581,7 @@ components:
           maxLength: 20
           example: "081234567890"
           description: |
-            Number the guest gave the agent. Replaces the guest's `guestPhone`; a logged-in or verified
+            Number to reach the caller on. Replaces the guest's `guestPhone`; a logged-in or verified
             customer's own phone is used instead when there is one. Not a phone number: `400`.
 
     UpdateTicketRequest:

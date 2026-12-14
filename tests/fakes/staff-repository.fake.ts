@@ -39,10 +39,19 @@ export class FakeStaffRepository implements StaffRepository {
       .map((s) => s.id!);
   }
 
-  async findIdlestAvailableAgent(_tx: Tx): Promise<Staff | null> {
+  /** The CALL_EVENT side of findIdlestAvailableAgent's cooldown check; null (default) = nobody rejected anything. */
+  hasRejected: ((callId: number, agentId: number, since: Date) => boolean) | null = null;
+
+  /** Ids of active AVAILABLE agents (what findNextQueued's join sees). */
+  availableAgentIds(): number[] {
+    return [...this.rows.values()].filter((s) => s.snapshot().isActive && s.snapshot().agent?.availability === "AVAILABLE").map((s) => s.id!);
+  }
+
+  async findIdlestAvailableAgent(_tx: Tx, notRejecting?: { callId: number; since: Date }): Promise<Staff | null> {
     const candidates = [...this.rows.values()].filter((s) => {
       const snap = s.snapshot();
-      return snap.isActive && snap.agent?.availability === "AVAILABLE";
+      if (!snap.isActive || snap.agent?.availability !== "AVAILABLE") return false;
+      return !notRejecting || !this.hasRejected?.(notRejecting.callId, s.id!, notRejecting.since);
     });
     candidates.sort((a, b) => {
       const diff = a.snapshot().agent!.statusChangedAt.getTime() - b.snapshot().agent!.statusChangedAt.getTime();

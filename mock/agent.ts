@@ -8,7 +8,9 @@ import {
   fmtDateTime,
   fmtDuration,
   fmtTime,
+  MicrophoneError,
   VoiceEngine,
+  type MicState,
   type RealtimeSession,
   type VoiceStats,
 } from "./shared/api";
@@ -251,6 +253,8 @@ const state = {
 
   logCount: 0,
   logOpen: false,
+  /** Logs out when the staff token expires. */
+  sessionExpiryTimer: null as ReturnType<typeof setTimeout> | null,
 };
 
 // =============================================================================
@@ -420,17 +424,29 @@ type ApiEnvelope<T> = { success: true; data: T; server_time: string };
 
 async function staffApi<T>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
   if (!state.token) throw new Error("Not authenticated");
-  const env = await apiFetch<ApiEnvelope<T>>(`${backendUrl()}${path}`, {
-    method: opts.method ?? "GET",
-    token: state.token,
-    body: opts.body,
-  });
-  return env.data;
+  const token = state.token;
+  try {
+    const env = await apiFetch<ApiEnvelope<T>>(`${backendUrl()}${path}`, {
+      method: opts.method ?? "GET",
+      token,
+      body: opts.body,
+    });
+    return env.data;
+  } catch (err) {
+    // 401 = the token itself is no longer accepted (expired, account deactivated). 403 is a role check: stay in.
+    if ((err as { status?: number }).status === 401 && state.token === token) {
+      handleLogout("Session expired, please sign in again");
+    }
+    throw err;
+  }
 }
 
 // =============================================================================
 // Voice Engine (WebRTC + mediasoup-client)
 // =============================================================================
+
+/** Last mic state from the voice engine (drives the Mute / Enable Mic button). */
+let micStateNow: MicState = "IDLE";
 
 const voice = new VoiceEngine({
   onLog: (msg, detail) => addLog(`[Voice] ${msg}`, detail),
@@ -455,6 +471,10 @@ const voice = new VoiceEngine({
       pill.className = "badge badge-green";
       pill.textContent = "WebRTC: Connected";
     }
+  },
+  onMicState: (micState) => {
+    micStateNow = micState;
+    updateMuteButtonUi();
   },
   onStats: (stats: VoiceStats) => {
     const pill = byId("hdrWebrtcPill");
@@ -502,6 +522,114 @@ function updateRecBadge(decision: ConsentDecision | null): void {
 // Login, Logout & Role Workspace Setup
 // =============================================================================
 
+// The staff session survives a page reload until Logout or the token's expiresAt (mock only: a real console
+// would keep the token in an httpOnly cookie, not in localStorage where any injected script can read it).
+const STAFF_SESSION_KEY = "wondr_mock_staff_session";
+type SavedStaffSession = { token: string; expiresAt: string; backendUrl: string; icePolicy: string };
+
+function saveStaffSession(session: SavedStaffSession): void {
+  try {
+    localStorage.setItem(STAFF_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // storage blocked: the session just won't survive a reload
+  }
+}
+
+function clearStaffSession(): void {
+  try {
+    localStorage.removeItem(STAFF_SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** The saved session, or null when there is none, it is malformed, or its token has expired. */
+function loadStaffSession(): SavedStaffSession | null {
+  try {
+    const raw = localStorage.getItem(STAFF_SESSION_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as Partial<SavedStaffSession>;
+    const expiresMs = typeof saved.expiresAt === "string" ? Date.parse(saved.expiresAt) : NaN;
+    if (typeof saved.token !== "string" || !Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+      clearStaffSession();
+      return null;
+    }
+    return {
+      token: saved.token,
+      expiresAt: saved.expiresAt!,
+      backendUrl: typeof saved.backendUrl === "string" ? saved.backendUrl : "",
+      icePolicy: saved.icePolicy === "relay" ? "relay" : "all",
+    };
+  } catch {
+    clearStaffSession();
+    return null;
+  }
+}
+
+function isAuthFailure(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status;
+  return status === 401 || status === 403;
+}
+
+/** Shows the workspace for a signed-in staff member (fresh login or a session restored after a reload). */
+function enterWorkspace(session: SavedStaffSession, staff: StaffDto, restored: boolean): void {
+  state.token = session.token;
+  state.staff = staff;
+
+  // Sync header config inputs with login form values
+  byId<HTMLInputElement>("hdrBackendUrl").value = session.backendUrl;
+  byId<HTMLSelectElement>("hdrIcePolicy").value = session.icePolicy;
+  byId("statPolicy").textContent = session.icePolicy;
+
+  byId("loginView").classList.add("hidden");
+  byId("workspaceView").classList.remove("hidden");
+
+  if (state.sessionExpiryTimer) clearTimeout(state.sessionExpiryTimer);
+  // setTimeout overflows past ~24.8 days; staff tokens live hours, the clamp only guards odd configs.
+  const msLeft = Math.min(Date.parse(session.expiresAt) - Date.now(), 2_147_000_000);
+  state.sessionExpiryTimer = setTimeout(() => handleLogout("Session expired, please sign in again"), Math.max(0, msLeft));
+
+  renderHeaderForStaff(staff);
+  const verb = restored ? "Session restored" : "Signed in";
+  addLog(`${verb}: ${staff.fullName} (${staff.role})`, { id: staff.id, email: staff.email, expiresAt: session.expiresAt });
+  showToast(`${verb} as ${staff.fullName} (${staff.role})`);
+
+  if (staff.role === "AGENT") {
+    connectAgentSocket();
+    switchTab("softphone");
+    void recoverOngoingAgentCall();
+  } else {
+    switchTab("wallboard");
+    void fetchDashboardSnapshot();
+    void fetchCallbacks();
+  }
+}
+
+/** On page load: re-enter the workspace with the saved token if the backend still accepts it. */
+async function restoreStaffSession(): Promise<void> {
+  const saved = loadStaffSession();
+  if (!saved) return;
+  byId<HTMLInputElement>("loginBackendUrl").value = saved.backendUrl;
+  byId<HTMLSelectElement>("loginIcePolicy").value = saved.icePolicy;
+  const errBox = byId("loginError");
+  try {
+    const env = await apiFetch<ApiEnvelope<StaffDto>>(`${saved.backendUrl || defaultBackendOrigin()}/api/auth/staff/me`, {
+      token: saved.token,
+    });
+    enterWorkspace(saved, env.data, true);
+  } catch (err) {
+    if (isAuthFailure(err)) {
+      // Revoked, deactivated, or signed with an old secret: the saved session is useless.
+      clearStaffSession();
+      errBox.textContent = "Your session has ended, please sign in again.";
+    } else {
+      // Backend down or unreachable: keep the session so the next reload can try again.
+      errBox.textContent = `Could not restore your session (${errorMessage(err)}). Reload to retry, or sign in.`;
+    }
+    errBox.classList.remove("hidden");
+  }
+}
+
 async function handleLogin(ev: Event): Promise<void> {
   ev.preventDefault();
   const errBox = byId("loginError");
@@ -523,31 +651,9 @@ async function handleLogin(ev: Event): Promise<void> {
       body: { email, password },
     });
     const res = env.data;
-
-    state.token = res.token;
-    state.staff = res.staff;
-
-    // Sync header config inputs with login form values
-    byId<HTMLInputElement>("hdrBackendUrl").value = rawUrl;
-    byId<HTMLSelectElement>("hdrIcePolicy").value = policy;
-    byId("statPolicy").textContent = policy;
-
-    byId("loginView").classList.add("hidden");
-    byId("workspaceView").classList.remove("hidden");
-
-    renderHeaderForStaff(res.staff);
-    addLog(`Logged in as ${res.staff.fullName} (${res.staff.role})`, { id: res.staff.id, email: res.staff.email });
-    showToast(`Signed in as ${res.staff.fullName} (${res.staff.role})`);
-
-    if (res.staff.role === "AGENT") {
-      connectAgentSocket();
-      switchTab("softphone");
-      void recoverOngoingAgentCall();
-    } else {
-      switchTab("wallboard");
-      void fetchDashboardSnapshot();
-      void fetchCallbacks();
-    }
+    const session: SavedStaffSession = { token: res.token, expiresAt: res.expiresAt, backendUrl: rawUrl, icePolicy: policy === "relay" ? "relay" : "all" };
+    saveStaffSession(session);
+    enterWorkspace(session, res.staff, false);
   } catch (err) {
     errBox.textContent = errorMessage(err);
     errBox.classList.remove("hidden");
@@ -598,7 +704,13 @@ function renderHeaderForStaff(staff: StaffDto): void {
   }
 }
 
-function handleLogout(): void {
+/** Logout button, token expiry, or the backend refusing the token (401/403). */
+function handleLogout(reason?: string): void {
+  clearStaffSession();
+  if (state.sessionExpiryTimer) {
+    clearTimeout(state.sessionExpiryTimer);
+    state.sessionExpiryTimer = null;
+  }
   disconnectSseStream();
   disconnectAgentSocket();
   voice.stopAll();
@@ -621,7 +733,7 @@ function handleLogout(): void {
 
   byId("workspaceView").classList.add("hidden");
   byId("loginView").classList.remove("hidden");
-  showToast("Logged out");
+  showToast(reason ?? "Logged out", reason ? "warn" : undefined);
 }
 
 function switchTab(tab: TabId): void {
@@ -889,7 +1001,8 @@ async function handleAnswerIncoming(): Promise<void> {
 
 async function handleRejectIncoming(): Promise<void> {
   if (!state.incoming) return;
-  const uuid = state.incoming.call.uuid;
+  const inc = state.incoming;
+  const uuid = inc.call.uuid;
   const ansBtn = byId<HTMLButtonElement>("incAnswerBtn");
   const rejBtn = byId<HTMLButtonElement>("incRejectBtn");
   ansBtn.disabled = true;
@@ -897,7 +1010,9 @@ async function handleRejectIncoming(): Promise<void> {
 
   try {
     await staffApi<CallDto>(`/api/calls/${encodeURIComponent(uuid)}/reject`, { method: "POST" });
-    stopIncomingModal();
+    // The reject's dispatch may already have rung this agent with another call (its incoming_call arrives before
+    // this HTTP response): only close the popup if it still shows the call we rejected.
+    if (state.incoming === inc) stopIncomingModal();
     addLog("Call rejected", { uuid });
     showToast(`Rejected call ${uuid}`);
   } catch (err) {
@@ -950,7 +1065,7 @@ async function attachVoiceToCall(session: RealtimeSession): Promise<void> {
     await voice.startMedia(session, icePolicy());
     updateMuteButtonUi();
   } catch (err) {
-    showToast(`WebRTC media error: ${errorMessage(err)}`, "danger");
+    mediaErrorToast("WebRTC media error", err);
     addLog("WebRTC media start error", { error: errorMessage(err) });
   }
 }
@@ -996,8 +1111,29 @@ function startElapsedTimer(call: CallDto): void {
 
 function updateMuteButtonUi(): void {
   const btn = byId<HTMLButtonElement>("muteBtn");
-  btn.textContent = voice.muted ? "🔇 Unmute" : "🎙️ Mute";
-  btn.className = voice.muted ? "btn btn-orange btn-sm" : "btn btn-secondary btn-sm";
+  // Without a live mic (prompt open, refused, or no device) the button asks for it again instead of muting.
+  const micOff = micStateNow === "REQUESTING" || micStateNow === "BLOCKED";
+  btn.disabled = micStateNow === "REQUESTING";
+  btn.textContent =
+    micStateNow === "REQUESTING" ? "⏳ Waiting for mic permission…" : micOff ? "🎤 Enable Mic" : voice.muted ? "🔇 Unmute" : "🎙️ Mute";
+  btn.className = voice.muted || micOff ? "btn btn-orange btn-sm" : "btn btn-secondary btn-sm";
+}
+
+const MIC_BLOCKED_HINT = "Microphone not allowed: you can still hear the caller. Allow the mic in the browser, then click 🎤 Enable Mic.";
+
+/** Toast for a failed media start: a refused mic still leaves the call listening. */
+function mediaErrorToast(prefix: string, err: unknown): void {
+  if (err instanceof MicrophoneError) showToast(MIC_BLOCKED_HINT, "warn");
+  else showToast(`${prefix}: ${errorMessage(err)}`, "danger");
+}
+
+async function handleEnableMicrophone(): Promise<void> {
+  try {
+    await voice.enableMicrophone();
+    showToast("Microphone active");
+  } catch (err) {
+    mediaErrorToast("Enabling the mic failed", err);
+  }
 }
 
 function renderActiveCallPanel(): void {
@@ -1024,6 +1160,7 @@ function renderActiveCallPanel(): void {
     byId("verifStatusBadge").className = "badge";
     byId("verifStatusBadge").textContent = "—";
     byId("callEventsList").innerHTML = `<div class="small muted">No call selected.</div>`;
+    setTicketNeedsVerification(false);
     return;
   }
 
@@ -1103,6 +1240,8 @@ function renderCustomer360Panel(call: CallDto): void {
 
   verifyPanel.classList.toggle("hidden", !isGuestUnverified);
   failedBanner.classList.toggle("hidden", !isFailed);
+  // The backend refuses a ticket for an answered call until the caller is known (409 CALLER_NOT_VERIFIED).
+  setTicketNeedsVerification(!isVerified);
   actionsPanel.classList.toggle("hidden", !isVerified);
 
   if (isGuestUnverified) {
@@ -1119,6 +1258,12 @@ function renderCustomer360Panel(call: CallDto): void {
     byId<HTMLButtonElement>("fraudSubmitBtn").disabled = !ongoing;
     renderCardsTable(ongoing);
   }
+}
+
+/** Locks the follow-up ticket form while the active call's caller is still unverified. */
+function setTicketNeedsVerification(needed: boolean): void {
+  byId<HTMLButtonElement>("createTicketBtn").disabled = needed;
+  byId("ticketVerifyHint").classList.toggle("hidden", !needed);
 }
 
 function prefillTicketDrawerForCall(call: CallDto): void {
@@ -1164,7 +1309,7 @@ async function handleRejoinVoice(): Promise<void> {
     await attachVoiceToCall(res.session);
     showToast("Rejoined call audio session");
   } catch (err) {
-    showToast(`Rejoin voice failed: ${errorMessage(err)}`, "danger");
+    mediaErrorToast("Rejoin voice failed", err);
   }
 }
 
@@ -1395,7 +1540,7 @@ function renderCallEventsInto(container: HTMLElement, events: CallEventDto[]): v
           </div>
           <span class="small muted mono">${escapeHtml(fmtTime(e.occurredAt))}</span>
         </div>
-        ${e.detail ? `<div class="small mono" style="color:#cbd5e1;word-break:break-word;">${escapeHtml(e.detail)}</div>` : ""}
+        ${e.detail ? `<div class="small mono" style="color:var(--ink-2);word-break:break-word;">${escapeHtml(e.detail)}</div>` : ""}
       </div>`;
     })
     .join("");
@@ -1436,7 +1581,7 @@ async function handleCreateMiniTicket(ev: Event): Promise<void> {
     fb.classList.remove("hidden");
     showToast(errorMessage(err), "danger");
   } finally {
-    btn.disabled = false;
+    btn.disabled = !byId("ticketVerifyHint").classList.contains("hidden");
   }
 }
 
@@ -1900,7 +2045,7 @@ function renderAlertsFeed(): void {
       const title = a.kind === "FRAUD_REPORTED" ? "🚨 FRAUD_REPORTED" : "🔒 VERIFICATION_FAILED (Locked)";
       return `<div class="alert-item">
         <div class="row" style="justify-content:space-between;">
-          <strong style="color:#fecaca;font-size:12.5px;">${escapeHtml(title)}</strong>
+          <strong style="color:var(--danger);font-size:12.5px;">${escapeHtml(title)}</strong>
           <span class="small mono muted">${escapeHtml(fmtTime(a.at))}</span>
         </div>
         <div class="small">
@@ -2216,7 +2361,7 @@ function wireEvents(): void {
   });
 
   byId("loginForm").addEventListener("submit", (e) => void handleLogin(e));
-  byId("logoutBtn").addEventListener("click", handleLogout);
+  byId("logoutBtn").addEventListener("click", () => handleLogout());
 
   // Sync ICE policy badge in stats when header select changes
   byId<HTMLSelectElement>("hdrIcePolicy").addEventListener("change", () => {
@@ -2247,6 +2392,10 @@ function wireEvents(): void {
 
   // Active Call Console
   byId("muteBtn").addEventListener("click", () => {
+    if (!voice.microphoneActive) {
+      void handleEnableMicrophone();
+      return;
+    }
     voice.toggleMute();
     updateMuteButtonUi();
   });
@@ -2415,3 +2564,4 @@ function wireEvents(): void {
 
 wireEvents();
 addLog("wondr Care Full Agents Workspace initialized");
+void restoreStaffSession();

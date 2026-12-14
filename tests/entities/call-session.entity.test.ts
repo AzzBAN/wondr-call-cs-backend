@@ -379,6 +379,34 @@ describe("consent and ticket events", () => {
   });
 });
 
+describe("staff tickets need a known caller", () => {
+  test("an answered guest must be verified first; LOGGED_IN and VERIFIED pass, also after the call ended", () => {
+    const unverified = ongoingGuest();
+    expect(() => unverified.assertCanCreateStaffTicket()).toThrow(CallerNotVerified);
+
+    const locked = ongoingGuest();
+    for (let i = 0; i < 3; i++) locked.recordVerificationFailure(AGENT, at(10 + i));
+    expect(() => locked.assertCanCreateStaffTicket()).toThrow(CallerNotVerified);
+
+    const verified = ongoingGuest();
+    verified.recordVerificationSuccess(AGENT, 42, at(10));
+    verified.endByAgent(AGENT, at(20));
+    expect(() => verified.assertCanCreateStaffTicket()).not.toThrow();
+
+    const logged = authCall();
+    logged.ring(AGENT, at(1));
+    logged.answer(AGENT, at(5));
+    expect(() => logged.assertCanCreateStaffTicket()).not.toThrow();
+  });
+
+  test("a call nobody answered had nobody to verify: a callback ticket is allowed", () => {
+    const missed = guestCall();
+    missed.markMissed(at(30));
+    expect(() => missed.assertCanCreateStaffTicket()).not.toThrow();
+    expect(() => guestCall().assertCanCreateStaffTicket()).not.toThrow(); // still QUEUED
+  });
+});
+
 describe("changed columns (what the repository may UPDATE)", () => {
   const stored = () => CallSession.restore(ongoingGuest().snapshot(), 0);
 

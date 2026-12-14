@@ -105,12 +105,24 @@ export function emitAck<T = any>(socket: Socket, event: string, payload?: unknow
   });
 }
 
+/** IDLE: no call media · REQUESTING: the browser's mic prompt is open · ACTIVE: producing · BLOCKED: refused or no mic. */
+export type MicState = "IDLE" | "REQUESTING" | "ACTIVE" | "BLOCKED";
+
 export type VoiceEngineCallbacks = {
   onLog: (message: string, detail?: unknown) => void;
   onStats?: (stats: VoiceStats) => void;
   onLevels?: (localPct: number, remotePct: number) => void;
   onMediaState?: (state: "IDLE" | "CONNECTING" | "CONNECTED" | "RECONNECTING") => void;
+  onMicState?: (state: MicState) => void;
 };
+
+/** The microphone could not be captured (prompt dismissed or denied, no device). The call still hears the other side. */
+export class MicrophoneError extends Error {
+  constructor(readonly reason: string, options?: { cause?: unknown }) {
+    super(`Microphone unavailable (${reason})`, options);
+    this.name = "MicrophoneError";
+  }
+}
 
 /**
  * Full WebRTC voice leg talking to CS Backend `/ws/signaling` -> mediasoup SFU (+ optional coturn relay).
@@ -130,7 +142,12 @@ export class VoiceEngine {
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private meterTimer: ReturnType<typeof setInterval> | null = null;
   private consuming = false;
+  /** The other side produced again (e.g. refreshed its page) since our consumer was made: replace it. */
+  private peerProducerRenewed = false;
   private mediaStarted = false;
+  /** The pending mic prompt + produce, shared by concurrent `enableMicrophone` calls. */
+  private micRequest: Promise<void> | null = null;
+  private permissionWatched = false;
   muted = false;
 
   constructor(private readonly cb: VoiceEngineCallbacks) {}
@@ -151,7 +168,7 @@ export class VoiceEngine {
     s.on("disconnect", (reason) => this.cb.onLog("Call socket disconnected", { reason }));
     s.on("producer_ready", (p) => {
       this.cb.onLog("Event: producer_ready", p);
-      void this.tryConsume();
+      void this.onPeerProduced();
     });
     s.on("peer_connection", (p) => this.cb.onLog("Event: peer_connection", p));
     attachListeners(s);
@@ -207,41 +224,159 @@ export class VoiceEngine {
       recvT.on("connect", ({ dtlsParameters }, callback, errback) => {
         emitAck(s, "connect_transport", { transportId: recvT.id, dtlsParameters }).then(() => callback(), errback);
       });
-      recvT.on("connectionstatechange", (state) => this.cb.onLog("Recv transport", { state }));
-
-      this.localStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      recvT.on("connectionstatechange", (state) => {
+        this.cb.onLog("Recv transport", { state });
+        // Listening only (mic not granted yet): the recv leg alone carries the call's audio.
+        if (state === "connected" && this.sendTransport?.connectionState !== "connected") {
+          this.cb.onMediaState?.("CONNECTED");
+          void this.reportCandidateType();
+        }
       });
-      const track = this.localStream.getAudioTracks()[0]!;
-      this.producer = await sendT.produce({ track });
-      this.muted = false;
-      this.cb.onLog("Microphone active", { device: track.label || "Default Mic" });
 
-      this.startMeters();
+      // Listen before asking for the mic: the other side is heard while the prompt is open, and after it was refused.
       await this.tryConsume();
       this.startStatsLoop();
     } catch (err) {
-      this.mediaStarted = false;
-      this.cb.onMediaState?.("IDLE");
+      this.releaseMedia();
+      throw err;
+    }
+    try {
+      await this.enableMicrophone();
+    } catch (err) {
+      // A refused mic keeps the call listening; any other failure (e.g. the SFU rejected `produce`) starts over cleanly.
+      if (!(err instanceof MicrophoneError)) this.releaseMedia();
       throw err;
     }
   }
 
+  /** True once our microphone is captured and sent to the SFU. */
+  get microphoneActive(): boolean {
+    return this.producer !== null;
+  }
+
+  /**
+   * Captures the mic and produces it on the existing send transport. Safe to call again after the prompt was dismissed
+   * or denied (a button, or the permission turning `granted`). It never rebuilds the transports: on the SFU that would
+   * close our consumer and leave this side silent. Throws `MicrophoneError` when the browser refuses the mic.
+   */
+  enableMicrophone(): Promise<void> {
+    if (!this.sendTransport || this.producer) return Promise.resolve();
+    this.micRequest ??= this.captureAndProduce().finally(() => {
+      this.micRequest = null;
+    });
+    return this.micRequest;
+  }
+
+  private async captureAndProduce(): Promise<void> {
+    const sendT = this.sendTransport!;
+    this.cb.onMicState?.("REQUESTING");
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.name || err.message : String(err);
+      if (this.sendTransport === sendT) {
+        this.cb.onMicState?.("BLOCKED");
+        this.cb.onLog("Microphone unavailable: still listening. Allow the mic to talk", { reason });
+        this.watchMicPermission();
+      }
+      throw new MicrophoneError(reason, { cause: err });
+    }
+    // The call ended or media restarted while the prompt was open.
+    if (this.sendTransport !== sendT || sendT.closed) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    let producer: Producer;
+    try {
+      const track = stream.getAudioTracks()[0]!;
+      producer = await sendT.produce({ track });
+      this.cb.onLog("Microphone active", { device: track.label || "Default Mic" });
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      this.cb.onMicState?.("BLOCKED");
+      throw err;
+    }
+    this.localStream = stream;
+    this.producer = producer;
+    this.muted = false;
+    this.cb.onMicState?.("ACTIVE");
+
+    this.startMeters();
+    // The other side was consumed before the mic was live, so its play() may have run without a fresh user gesture or
+    // active capture, which Safari/iOS block (tapping "Allow" in the prompt is not a page click). Capture is live now,
+    // which permits playback: start it again, and hook up the remote meter skipped while no AudioContext existed.
+    if (this.audioEl && this.consumer) {
+      if (this.audioEl.paused) {
+        await this.audioEl.play().then(
+          () => this.cb.onLog("Remote peer audio playing after mic permission"),
+          (err) => this.cb.onLog("Remote audio still blocked: click anywhere on the page to hear the other side", String(err)),
+        );
+      }
+      if (!this.remoteAnalyser) this.attachRemoteMeter(new MediaStream([this.consumer.track]));
+    }
+  }
+
+  /** After a refused prompt, the user may allow the mic from the address bar: enable it then, without a click. */
+  private watchMicPermission(): void {
+    if (this.permissionWatched || !navigator.permissions?.query) return;
+    this.permissionWatched = true;
+    navigator.permissions.query({ name: "microphone" as PermissionName }).then(
+      (status) => {
+        status.onchange = () => {
+          if (status.state !== "granted" || !this.mediaStarted || this.producer) return;
+          this.cb.onLog("Microphone permission granted: enabling the mic");
+          void this.enableMicrophone().catch((err) => this.cb.onLog("Enabling the mic failed", String(err)));
+        };
+      },
+      () => {
+        this.permissionWatched = false; // e.g. Firefox before 131: no "microphone" permission name.
+      },
+    );
+  }
+
+  /**
+   * `producer_ready`: the other side has a (new) producer. When it reconnected, the SFU already closed our consumer of
+   * its old producer, but our client-side consumer object is still set and would block `tryConsume`, leaving this
+   * side silent. Mark it stale and consume again (after any consume already in flight).
+   */
+  async onPeerProduced(): Promise<void> {
+    this.peerProducerRenewed = true;
+    await this.tryConsume();
+  }
+
+  /** Closes our consumer and its <audio> element (the SFU side is replaced by the next `consume`). */
+  private dropConsumer(): void {
+    this.consumer?.close();
+    this.audioEl?.remove();
+    this.consumer = null;
+    this.audioEl = null;
+    this.remoteAnalyser = null;
+  }
+
   async tryConsume(): Promise<void> {
-    if (!this.socket || !this.recvTransport || !this.device || this.consumer || this.consuming) return;
+    const { socket, recvTransport: recvT, device } = this;
+    if (!socket || !recvT || !device || this.consuming) return;
+    if (this.consumer && !this.peerProducerRenewed) return;
     this.consuming = true;
+    this.peerProducerRenewed = false;
+    this.dropConsumer();
     try {
       const { consumer: params } = await emitAck<{
         consumer: { id: string; producerId: string; kind: "audio"; rtpParameters: any } | null;
-      }>(this.socket, "consume", {
-        transportId: this.recvTransport.id,
-        rtpCapabilities: this.device.rtpCapabilities,
+      }>(socket, "consume", {
+        transportId: recvT.id,
+        rtpCapabilities: device.rtpCapabilities,
       });
       if (!params) {
         this.cb.onLog("Waiting for other side to produce audio...");
         return;
       }
-      const consumer = await this.recvTransport.consume(params);
+      if (this.recvTransport !== recvT) return; // media was released or restarted meanwhile
+      const consumer = await recvT.consume(params);
       this.consumer = consumer;
 
       const remoteStream = new MediaStream([consumer.track]);
@@ -250,13 +385,25 @@ export class VoiceEngine {
       audio.srcObject = remoteStream;
       document.body.appendChild(audio);
       this.audioEl = audio;
-      await audio.play().catch((err) => this.cb.onLog("Click anywhere if browser paused autoplay", String(err)));
+      await audio.play().catch((err) => {
+        // Typical right after a reload that resumed the call: no click on the page yet, so autoplay is blocked.
+        this.cb.onLog("Browser blocked audio autoplay: click anywhere on the page to hear the other side", String(err));
+        const retry = () => {
+          if (this.audioEl === audio) void audio.play().catch(() => undefined);
+        };
+        document.addEventListener("pointerdown", retry, { once: true });
+        document.addEventListener("keydown", retry, { once: true });
+      });
 
-      await emitAck(this.socket, "resume_consumer", { consumerId: consumer.id });
+      await emitAck(socket, "resume_consumer", { consumerId: consumer.id });
       this.cb.onLog("Remote peer audio playing!");
       this.attachRemoteMeter(remoteStream);
     } finally {
-      this.consuming = false;
+      if (this.recvTransport === recvT) {
+        this.consuming = false;
+        // producer_ready arrived while this consume was in flight: it may have consumed the old producer.
+        if (this.peerProducerRenewed) void this.tryConsume();
+      }
     }
   }
 
@@ -284,8 +431,10 @@ export class VoiceEngine {
   }
 
   private async detectCandidate(): Promise<{ candidateType: "DIRECT" | "RELAY"; rawLocalType: string; relayProtocol: string | null; rttMs: number | null }> {
-    if (!this.sendTransport) return { candidateType: "DIRECT", rawLocalType: "—", relayProtocol: null, rttMs: null };
-    const stats = await this.sendTransport.getStats();
+    // The send leg normally; the recv leg while listening only (no mic yet).
+    const transport = this.sendTransport?.connectionState === "connected" ? this.sendTransport : (this.recvTransport ?? this.sendTransport);
+    if (!transport) return { candidateType: "DIRECT", rawLocalType: "—", relayProtocol: null, rttMs: null };
+    const stats = await transport.getStats();
     let selectedPairId: string | null = null;
     const pairs = new Map<string, any>();
     const locals = new Map<string, any>();
@@ -390,7 +539,15 @@ export class VoiceEngine {
     }, 1000);
   }
 
+  /** Ends the call socket and all media. */
   stopAll(): void {
+    this.releaseMedia();
+    this.socket?.disconnect();
+    this.socket = null;
+  }
+
+  /** Closes all media (transports, producer, consumer, mic, meters) but keeps the call socket, so `startMedia` can run again. */
+  private releaseMedia(): void {
     if (this.statsTimer) clearInterval(this.statsTimer);
     if (this.meterTimer) clearInterval(this.meterTimer);
     this.statsTimer = this.meterTimer = null;
@@ -402,12 +559,14 @@ export class VoiceEngine {
     this.localStream?.getTracks().forEach((t) => t.stop());
     this.audioEl?.remove();
     void this.audioCtx?.close().catch(() => undefined);
-    this.socket?.disconnect();
-    this.socket = this.device = this.sendTransport = this.recvTransport = this.producer = this.consumer = this.localStream = this.audioEl = this.audioCtx = null;
+    this.device = this.sendTransport = this.recvTransport = this.producer = this.consumer = this.localStream = this.audioEl = this.audioCtx = null;
     this.consuming = false;
+    this.peerProducerRenewed = false;
     this.mediaStarted = false;
+    this.micRequest = null;
     this.muted = false;
     this.cb.onLevels?.(0, 0);
     this.cb.onMediaState?.("IDLE");
+    this.cb.onMicState?.("IDLE");
   }
 }

@@ -43,8 +43,25 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     return row ? CallSession.restore(row.call.snapshot(), row.failed) : null;
   }
 
-  async findNextQueued(_tx: Tx) {
-    const queued = [...this.rows.values()].filter(({ call }) => call.status === "QUEUED");
+  /**
+   * The AGENT side of findNextQueued's join: ids of active AVAILABLE agents. null (default) skips the check, so
+   * tests that have no staff fake see every QUEUED call.
+   */
+  availableAgentIds: (() => number[]) | null = null;
+
+  /** Whether `agentId` REJECTED call `callId` after `since` (the CALL_EVENT side of the cooldown). */
+  hasRejected(callId: number, agentId: number, since: Date): boolean {
+    return this.events.some(
+      ({ callId: id, event }) =>
+        id === callId && event.type === "REJECTED" && "id" in event.actor && event.actor.id === agentId && event.occurredAt.getTime() > since.getTime(),
+    );
+  }
+
+  async findNextQueued(_tx: Tx, { rejectedSince }: { rejectedSince: Date }) {
+    const agents = this.availableAgentIds?.() ?? null;
+    const queued = [...this.rows.values()].filter(
+      ({ call }) => call.status === "QUEUED" && (agents === null || agents.some((agentId) => !this.hasRejected(call.id!, agentId, rejectedSince))),
+    );
     queued.sort((a, b) => {
       const pa = isPriorityReason(a.call.callReason) ? 0 : 1;
       const pb = isPriorityReason(b.call.callReason) ? 0 : 1;

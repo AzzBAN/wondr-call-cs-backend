@@ -43,10 +43,12 @@ export interface CallSessionRepository {
 
   /**
    * Next call to dispatch: status QUEUED, BLOCK_CARD/FRAUD_REPORT first, then oldest queued_at
-   * (spec rule #13). Not locked (Oracle rejects FETCH FIRST + FOR UPDATE, ORA-02014): save()'s
-   * conditional UPDATE makes the second of two dispatchers fail with a conflict instead.
+   * (spec rule #13), among the calls some active AVAILABLE agent may take: one who has not REJECTED it after
+   * `rejectedSince` (the reject cooldown), so a call cooling down does not hold up the calls behind it.
+   * Not locked (Oracle rejects FETCH FIRST + FOR UPDATE, ORA-02014): save()'s conditional UPDATE makes the
+   * second of two dispatchers fail with a conflict instead.
    */
-  findNextQueued(tx: Tx): Promise<CallSession | null>;
+  findNextQueued(tx: Tx, cooldown: { rejectedSince: Date }): Promise<CallSession | null>;
 
   /** Calls RINGING since before `cutoff`, by their latest RINGING event (spec rule #11). */
   findRingingSince(tx: Tx, cutoff: Date): Promise<CallSession[]>;
@@ -198,10 +200,19 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
       return rows[0] ? toEntity(rows[0]) : null;
     },
 
-    async findNextQueued(tx) {
+    async findNextQueued(tx, { rejectedSince }) {
+      // CALL_EVENT is read through ix_call_event_call (call_id, event_type).
       const { rows = [] } = await query<CallSessionRow>(
-        `${SELECT_ALL} WHERE cs.status = 'QUEUED' ORDER BY ${PRIORITY("cs")}, cs.queued_at, cs.id FETCH FIRST 1 ROW ONLY`,
-        {},
+        `${SELECT_ALL}
+          WHERE cs.status = 'QUEUED'
+            AND EXISTS (
+              SELECT 1 FROM AGENT a JOIN STAFF_USER u ON u.id = a.user_id
+               WHERE u.is_active = 1 AND a.availability = 'AVAILABLE'
+                 AND NOT EXISTS (SELECT 1 FROM CALL_EVENT e
+                                  WHERE e.call_id = cs.id AND e.event_type = 'REJECTED'
+                                    AND e.actor_id = a.user_id AND e.created_at > :rejectedSince))
+          ORDER BY ${PRIORITY("cs")}, cs.queued_at, cs.id FETCH FIRST 1 ROW ONLY`,
+        { rejectedSince },
         {},
         tx,
       );

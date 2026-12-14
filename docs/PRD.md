@@ -289,7 +289,7 @@ The Web App is a unified single-page application (HTTPS required for Browser Web
   - **Wait Time in Queue:** Live counter since `queued_at`.
 - **Actions & No-Answer Protection (PDF Page 7 Adjustment):**
   - **Answer (`POST /api/calls/{uuid}/answer`):** Issues Agent's scoped `callToken` + TURN credentials, negotiates WebRTC audio with SFU, transitions `RINGING` → `ONGOING`, logs `ANSWERED`.
-  - **Reject (`POST /api/calls/{uuid}/reject`):** Logs `REJECTED`, returns call to **its original queue position** (`queued_at` preserved), and routes to the next available agent.
+  - **Reject (`POST /api/calls/{uuid}/reject`):** Logs `REJECTED`, returns call to **its original queue position** (`queued_at` preserved), and routes to the next available agent. The rejecting agent is skipped for that call for `CALL_REJECT_COOLDOWN_SEC` (default 30 s), so a lone agent is not re-rung with the call they just declined.
   - **30s Ring Timeout (Adjusted Rule #11 & #15):** If an agent fails to answer within `30s`, scheduler logs `RING_TIMEOUT`, returns the call to its **original queue position (`QUEUED` with original `queued_at`)**, and automatically transitions the unresponsive agent to **`AWAY` (unavailable)** rather than `AVAILABLE`—preventing unattended browsers from trapping queued callers!
 
 #### C. Customer 360 & Core Banking Zero-Knowledge Verification
@@ -317,7 +317,7 @@ Unlocked **only** when `verification_status IN ('LOGGED_IN', 'VERIFIED')` (Rule 
 #### E. Call Notes, Audit Timeline & Mini-Ticket Creation
 - **Live Event Feed:** Chronological `CALL_EVENT` sidebar during the call.
 - **Agent Notes (`PUT /api/calls/{uuid}/notes`):** Auto-saving/editable summary (`1000` chars).
-- **Create Follow-Up Ticket Drawer:** Pre-fills `call_id`, `customer_id` (if verified/authenticated), `category` (mapped from `call_reason`), and initial description so the agent can issue a ticket number in `< 15 seconds` before hanging up!
+- **Create Follow-Up Ticket Drawer:** Available once the caller is `LOGGED_IN` or `VERIFIED` (an answered guest must pass verification first, so an in-call ticket never has a NULL `customer_id`; otherwise `409 CALLER_NOT_VERIFIED`). Pre-fills `call_id`, `customer_id`, `category` (mapped from `call_reason`), and initial description so the agent can issue a ticket number in `< 15 seconds` before hanging up!
 
 ---
 

@@ -9,7 +9,9 @@ import {
   fmtDateTime,
   fmtDuration,
   fmtTime,
+  MicrophoneError,
   VoiceEngine,
+  type MicState,
   type RealtimeSession,
   type VoiceStats,
 } from "./shared/api";
@@ -144,6 +146,8 @@ const STORAGE_KEYS = {
   coreUrl: "wondr_mock_core_url",
   icePolicy: "wondr_mock_ice_policy",
   callTokens: "wondr_mock_call_tokens",
+  /** uuid of the call this browser is in, so a reload can rejoin it with the remembered call token. */
+  activeCall: "wondr_mock_client_active_call",
 } as const;
 
 const CALL_REASON_LABELS: Record<CallReason, string> = {
@@ -210,6 +214,7 @@ const state: {
   callbackTicket: CustomerTicketDetailResponse | null;
   lastStats: VoiceStats | null;
   mediaState: "IDLE" | "CONNECTING" | "CONNECTED" | "RECONNECTING";
+  micState: MicState;
   peerConn: PeerConnectionEvent | null;
   elapsedSec: number;
   ongoingStartedMs: number | null;
@@ -239,6 +244,7 @@ const state: {
   callbackTicket: null,
   lastStats: null,
   mediaState: "IDLE",
+  micState: "IDLE",
   peerConn: null,
   elapsedSec: 0,
   ongoingStartedMs: null,
@@ -283,6 +289,32 @@ function rememberCallToken(callUuid: string, callToken: string): void {
     localStorage.setItem(STORAGE_KEYS.callTokens, JSON.stringify(map));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+function rememberActiveCall(callUuid: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.activeCall, callUuid);
+  } catch {
+    // storage blocked: a reload simply won't resume
+  }
+}
+
+function forgetActiveCall(callUuid?: string): void {
+  try {
+    if (callUuid === undefined || localStorage.getItem(STORAGE_KEYS.activeCall) === callUuid) {
+      localStorage.removeItem(STORAGE_KEYS.activeCall);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function getRememberedActiveCall(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.activeCall);
+  } catch {
+    return null;
   }
 }
 
@@ -414,6 +446,10 @@ const voice = new VoiceEngine({
   onStats: (stats) => {
     state.lastStats = stats;
     renderWebRtcPills();
+  },
+  onMicState: (micState) => {
+    state.micState = micState;
+    updateMuteButton();
   },
 });
 
@@ -705,13 +741,13 @@ function renderActionCardsHtml(): string {
     parts.push(`
       <div class="action-card-block">
         <div class="row" style="justify-content:space-between;">
-          <strong style="font-size:13px;color:#fed7aa;">🛡️ Kartu Berhasil Diblokir</strong>
+          <strong style="font-size:13px;color:var(--accent);">🛡️ Kartu Berhasil Diblokir</strong>
           <span class="badge badge-green">CONFIRMED</span>
         </div>
-        <div class="small">Kartu: <code class="mono" style="color:#fff;">${escapeHtml(b.maskedNumber)}</code></div>
+        <div class="small">Kartu: <code class="mono" style="color:var(--ink);">${escapeHtml(b.maskedNumber)}</code></div>
         <div class="small muted">Waktu: ${escapeHtml(fmtDateTime(b.blockedAt))}</div>
         <div class="row" style="justify-content:space-between;margin-top:2px;">
-          <span class="small">Ref: <code class="mono" style="color:#fef3c7;">${escapeHtml(b.blockRef)}</code></span>
+          <span class="small">Ref: <code class="mono" style="color:var(--ink);">${escapeHtml(b.blockRef)}</code></span>
           <button type="button" class="btn btn-secondary btn-sm" data-copy-ref="${escapeHtml(b.blockRef)}">📋 Salin Ref</button>
         </div>
       </div>
@@ -721,12 +757,12 @@ function renderActionCardsHtml(): string {
     parts.push(`
       <div class="action-card-ticket">
         <div class="row" style="justify-content:space-between;">
-          <strong style="font-size:13px;color:#99f6e4;">🎫 Tiket Tindak Lanjut Dibuat</strong>
+          <strong style="font-size:13px;color:var(--brand);">🎫 Tiket Tindak Lanjut Dibuat</strong>
           <span class="badge badge-teal">NEW</span>
         </div>
         <div class="small" style="font-weight:600;">${escapeHtml(t.subject)}</div>
         <div class="row" style="justify-content:space-between;margin-top:2px;">
-          <code class="mono" style="color:#5eead4;">${escapeHtml(t.ticketNumber)}</code>
+          <code class="mono" style="color:var(--brand);">${escapeHtml(t.ticketNumber)}</code>
           <button type="button" class="btn btn-sm" data-jump-ticket="${escapeHtml(t.ticketNumber)}">Lihat di Tiket →</button>
         </div>
       </div>
@@ -799,12 +835,12 @@ function renderSummaryView(call: CallerCallResponse): void {
     const t = state.callbackTicket;
     cbCard.innerHTML = `
       <div class="row" style="justify-content:space-between;">
-        <strong style="font-size:13px;color:#99f6e4;">📲 Permintaan Callback Terdaftar</strong>
+        <strong style="font-size:13px;color:var(--brand);">📲 Permintaan Callback Terdaftar</strong>
         <span class="badge badge-teal">${escapeHtml(t.stageLabel)}</span>
       </div>
       <div class="small">${escapeHtml(t.subject)}</div>
       <div class="row" style="justify-content:space-between;margin-top:2px;">
-        <code class="mono" style="color:#5eead4;">${escapeHtml(t.ticketNumber)}</code>
+        <code class="mono" style="color:var(--brand);">${escapeHtml(t.ticketNumber)}</code>
         <button type="button" class="btn btn-sm" data-jump-ticket="${escapeHtml(t.ticketNumber)}">Lihat Tiket →</button>
       </div>
     `;
@@ -837,9 +873,25 @@ function renderSummaryView(call: CallerCallResponse): void {
 
 function updateMuteButton(): void {
   const btn = byId<HTMLButtonElement>("btnMute");
-  btn.textContent = voice.muted ? "🔇 Unmute" : "🎙️ Mute";
-  btn.classList.toggle("btn-orange", voice.muted);
-  btn.classList.toggle("btn-secondary", !voice.muted);
+  // Without a live mic (prompt open, refused, or no device) the button asks for it again instead of muting.
+  const micOff = state.micState === "REQUESTING" || state.micState === "BLOCKED";
+  btn.disabled = state.micState === "REQUESTING";
+  btn.textContent =
+    state.micState === "REQUESTING" ? "⏳ Menunggu izin mikrofon…" : micOff ? "🎤 Aktifkan Mikrofon" : voice.muted ? "🔇 Unmute" : "🎙️ Mute";
+  btn.classList.toggle("btn-orange", voice.muted || micOff);
+  btn.classList.toggle("btn-secondary", !voice.muted && !micOff);
+}
+
+const MIC_BLOCKED_HINT =
+  "Mikrofon belum diizinkan: Anda tetap bisa mendengar agen. Izinkan mikrofon di browser, lalu klik 🎤 Aktifkan Mikrofon.";
+
+async function handleEnableMicrophone(): Promise<void> {
+  try {
+    await voice.enableMicrophone();
+    toast("🎙️ Mikrofon aktif");
+  } catch (err) {
+    toast(err instanceof MicrophoneError ? MIC_BLOCKED_HINT : err instanceof Error ? err.message : String(err), "warn");
+  }
 }
 
 // =============================================================================
@@ -946,13 +998,15 @@ async function applyCallState(next: CallerCallResponse): Promise<void> {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logEvent("WebRTC startMedia failed", msg);
-        toast(`Audio gagal dimulai (${msg}). Kontrol panggilan tetap aktif.`, "warn");
+        if (err instanceof MicrophoneError) toast(MIC_BLOCKED_HINT, "warn");
+        else toast(`Audio gagal dimulai (${msg}). Kontrol panggilan tetap aktif.`, "warn");
       }
     }
     return;
   }
 
   if (isFinalStatus(next.status)) {
+    forgetActiveCall(next.uuid);
     const sessionForLinger = state.activeSession;
     stopCallTimer();
     voice.stopAll();
@@ -990,6 +1044,7 @@ async function attachCallSocketAndEnter(call: CallerCallResponse, session: Realt
   state.ongoingStartedMs = null;
 
   rememberCallToken(call.uuid, session.callToken);
+  rememberActiveCall(call.uuid);
   renderCallView();
   setSocketStatus("Connecting...", "warn");
 
@@ -1298,6 +1353,35 @@ async function handleRejoinActiveCall(): Promise<void> {
   }
 }
 
+/**
+ * After a reload (or a crashed tab) the page forgot its call, but the backend still holds it ONGOING/QUEUED for the
+ * reconnect grace period. Rejoin it with the remembered call token, like the real app does on launch. A guest has no
+ * other way back: a new guest session's 409 does not reveal the active call.
+ */
+async function resumeRememberedCall(): Promise<void> {
+  const uuid = getRememberedActiveCall();
+  if (!uuid) return;
+  const token = getRememberedCallToken(uuid);
+  if (!token) {
+    forgetActiveCall(uuid);
+    return;
+  }
+  try {
+    const rejoined = await backendFetch<RejoinSessionResponse>(`/api/calls/${encodeURIComponent(uuid)}/session`, {
+      method: "POST",
+      token,
+    });
+    logEvent("Resumed active call after reload", { uuid: rejoined.call.uuid, status: rejoined.call.status });
+    toast(`Panggilan aktif dipulihkan (${rejoined.call.status})`);
+    await attachCallSocketAndEnter(rejoined.call, rejoined.session);
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    // Finished (409), not ours / gone (404) or token expired (401/403): nothing to resume. Network errors: keep it.
+    if (status === 401 || status === 403 || status === 404 || status === 409) forgetActiveCall(uuid);
+    logEvent("Could not resume remembered call", err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function handleRefreshQueuePosition(): Promise<void> {
   if (!state.activeCall) return;
   const btn = byId<HTMLButtonElement>("btnRefreshQueue");
@@ -1543,7 +1627,7 @@ function renderTicketDetailCardHtml(t: CustomerTicketDetailResponse, allowReply:
     <div class="mobile-card">
       <div class="row" style="justify-content:space-between;align-items:flex-start;">
         <div>
-          <code class="mono" style="color:#5eead4;font-weight:700;">${escapeHtml(t.ticketNumber)}</code>
+          <code class="mono" style="color:var(--brand);font-weight:700;">${escapeHtml(t.ticketNumber)}</code>
           <div style="font-weight:800;font-size:14.5px;margin-top:2px;">${escapeHtml(t.subject)}</div>
         </div>
         <span class="${stageBadgeClass(t.stageLabel)}">${escapeHtml(t.stageLabel)}</span>
@@ -1612,7 +1696,7 @@ function renderMyTicketsList(): void {
       (t) => `
       <div class="list-item-card" data-ticket-no="${escapeHtml(t.ticketNumber)}">
         <div class="row" style="justify-content:space-between;align-items:center;">
-          <code class="mono" style="color:#5eead4;font-weight:700;">${escapeHtml(t.ticketNumber)}</code>
+          <code class="mono" style="color:var(--brand);font-weight:700;">${escapeHtml(t.ticketNumber)}</code>
           <span class="${stageBadgeClass(t.stageLabel)}">${escapeHtml(t.stageLabel)}</span>
         </div>
         <div style="font-weight:700;font-size:13px;">${escapeHtml(t.subject)}</div>
@@ -1932,6 +2016,10 @@ function init(): void {
   byId("btnConsentGive").addEventListener("click", () => void handleConsentDecision("GIVEN"));
   byId("btnConsentDecline").addEventListener("click", () => void handleConsentDecision("DECLINED"));
   byId("btnMute").addEventListener("click", () => {
+    if (!voice.microphoneActive) {
+      void handleEnableMicrophone();
+      return;
+    }
     voice.toggleMute();
     updateMuteButton();
   });
@@ -2015,6 +2103,8 @@ function init(): void {
     coreUrl: getCoreUrl(),
     icePolicy: getIcePolicy(),
   });
+
+  void resumeRememberedCall();
 }
 
 init();

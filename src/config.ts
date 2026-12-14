@@ -60,6 +60,8 @@ const EnvSchema = z.object({
   // Call dispatch, timeouts and background sweeps (PRD §10 decision #4)
   CALL_SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
   CALL_RING_TIMEOUT_SEC: seconds(30),
+  // How long a rejected call is not offered back to the agent who rejected it (0 = at once).
+  CALL_REJECT_COOLDOWN_SEC: z.coerce.number().int().nonnegative().default(30),
   CALL_MISSED_EMERGENCY_SEC: seconds(180),
   CALL_MISSED_STANDARD_SEC: seconds(300),
   CALL_RECONNECT_GRACE_SEC: seconds(45),
@@ -130,6 +132,7 @@ function loadConfig() {
     calls: {
       sweepIntervalMs: env.CALL_SWEEP_INTERVAL_MS,
       ringTimeoutMs: env.CALL_RING_TIMEOUT_SEC * 1000,
+      rejectCooldownMs: env.CALL_REJECT_COOLDOWN_SEC * 1000,
       missedEmergencyMs: env.CALL_MISSED_EMERGENCY_SEC * 1000,
       missedStandardMs: env.CALL_MISSED_STANDARD_SEC * 1000,
       reconnectGraceMs: env.CALL_RECONNECT_GRACE_SEC * 1000,

@@ -446,6 +446,18 @@ export class CallSession extends AggregateRoot<CallEvent> {
     this.emit(decision === "GIVEN" ? "RECORDING_CONSENT_GIVEN" : "RECORDING_CONSENT_DECLINED", CALLER, now, `textVersion=${boundedText(textVersion, 20, "textVersion")}`);
   }
 
+  /**
+   * Staff write a ticket about a conversation only for a known customer, so the ticket always names one: once the call
+   * was answered, the caller must be LOGGED_IN or VERIFIED. A call nobody answered (a callback) had nobody to verify.
+   */
+  assertCanCreateStaffTicket(): void {
+    if (this.state.answeredAt === null) return;
+    const v = this.state.verificationStatus;
+    if ((v !== "LOGGED_IN" && v !== "VERIFIED") || this.state.customerId === null) {
+      throw new CallerNotVerified("Verify the caller before creating a ticket for this call");
+    }
+  }
+
   /** A follow-up ticket was created for this call. Allowed in every status: agents also write tickets during wrap-up. */
   recordTicketCreated(by: Actor, ticketNumber: string, now: Date): void {
     this.emit("TICKET_CREATED", by, now, `ticket=${boundedText(ticketNumber, 30, "ticketNumber")}`);
