@@ -1,3 +1,4 @@
+import type { CallReason, VerificationStatus } from "../entities/call/call-session.entity";
 import { CallRecording, type RecordingAccessAction, type RecordingAccessEntry, type RecordingAccessView, type RecordingMimeType, type RecordingSummary } from "../entities/recording/call-recording.entity";
 import { conflict } from "../shared/app-error";
 import type { Page } from "../shared/page";
@@ -59,6 +60,8 @@ type SummaryRow = {
   CALL_UUID: string;
   AGENT_ID: number | null;
   AGENT_NAME: string | null;
+  CALL_REASON: string;
+  VERIFICATION_STATUS: string;
   TEXT_VERSION: string;
   MIME_TYPE: string;
   SIZE_BYTES: number;
@@ -83,7 +86,7 @@ type AccessRow = {
 const RECORDING_COLUMNS = `r.call_id, r.consent_id, r.storage_path, r.checksum, r.mime_type, r.size_bytes, r.duration_sec,
   r.started_at, r.stopped_at, r.retain_until, r.purged_at, r.created_at`;
 
-const SUMMARY_COLUMNS = `r.call_id, cs.call_uuid, cs.agent_id, u.full_name AS agent_name, c.text_version, r.mime_type, r.size_bytes,
+const SUMMARY_COLUMNS = `r.call_id, cs.call_uuid, cs.agent_id, u.full_name AS agent_name, cs.call_reason, cs.verification_status, c.text_version, r.mime_type, r.size_bytes,
   r.duration_sec, r.started_at, r.stopped_at, r.retain_until, r.purged_at`;
 const SUMMARY_FROM = `FROM CALL_RECORDING r
   JOIN CALL_SESSION cs ON cs.id = r.call_id
@@ -112,6 +115,8 @@ const toSummary = (row: SummaryRow): RecordingSummary => ({
   callUuid: row.CALL_UUID,
   agentId: row.AGENT_ID,
   agentName: row.AGENT_NAME,
+  callReason: row.CALL_REASON as CallReason,
+  verificationStatus: row.VERIFICATION_STATUS as VerificationStatus,
   consentTextVersion: row.TEXT_VERSION,
   mimeType: row.MIME_TYPE as RecordingMimeType,
   sizeBytes: row.SIZE_BYTES,

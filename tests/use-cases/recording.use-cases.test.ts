@@ -292,7 +292,7 @@ describe("armRecording", () => {
     const consentId = await t.answer(c.id);
     await t.ingestRecording(t.ingestInput(c.uuid, consentId));
     t.recordings.summaries.push({
-      callId: c.id, callUuid: c.uuid, agentId: c.agentId, agentName: "A", consentTextVersion: "v1.0", mimeType: "audio/ogg;codecs=opus",
+      callId: c.id, callUuid: c.uuid, agentId: c.agentId, agentName: "A", callReason: "GENERAL", verificationStatus: "LOGGED_IN", consentTextVersion: "v1.0", mimeType: "audio/ogg;codecs=opus",
       sizeBytes: 1, durationSec: 60, startedAt: at(5_000), stoppedAt: at(65_000), retainUntil: at(DAY), purgedAt: null,
     });
     await t.armRecording({ callUuid: c.uuid });
@@ -531,6 +531,8 @@ function summaryOf(t: ReturnType<typeof make>, s: { id: number; uuid: string; ag
     callUuid: s.uuid,
     agentId: s.agentId,
     agentName: "Agent",
+    callReason: "GENERAL",
+    verificationStatus: "LOGGED_IN",
     consentTextVersion: "v1.0",
     mimeType: row.mimeType,
     sizeBytes: row.sizeBytes,

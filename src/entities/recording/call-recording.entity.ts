@@ -1,4 +1,4 @@
-import type { ConsentDecision } from "../call/call-session.entity";
+import type { CallReason, ConsentDecision, VerificationStatus } from "../call/call-session.entity";
 import { InvalidRecordingInput, RecordingAlreadyPurged, RecordingNotExpired, RecordingWithoutConsent } from "./recording.errors";
 
 // Table CALL_RECORDING (PRD §6.3 + V6). One row per recorded call; the audio itself lives in object storage.
@@ -135,6 +135,8 @@ export type RecordingSummary = {
   callUuid: string;
   agentId: number | null;
   agentName: string | null;
+  callReason: CallReason;
+  verificationStatus: VerificationStatus;
   consentTextVersion: string;
   mimeType: RecordingMimeType;
   sizeBytes: number;
