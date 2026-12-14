@@ -64,8 +64,8 @@ async function sineProducer(hz: number, seconds: number, ssrc: number) {
   };
 }
 
-/** RMS level (dB) of one channel of `file` after a narrow band-pass around `hz`. */
-function bandLevel(file: string, channel: "FL" | "FR", hz: number): number {
+/** RMS level (dB) of one channel of `file` after a narrow band-pass around `hz`. "c0" = the only channel of a mono file. */
+function bandLevel(file: string, channel: "FL" | "FR" | "c0", hz: number): number {
   const r = Bun.spawnSync([
     ffmpeg!,
     ...["-hide_banner", "-nostats", "-i", file],
@@ -75,6 +75,13 @@ function bandLevel(file: string, channel: "FL" | "FR", hz: number): number {
   const m = /RMS level dB: (-?[\d.]+|-inf)/.exec(r.stderr.toString());
   if (!m) throw new Error("no astats output");
   return m[1] === "-inf" ? -Infinity : Number(m[1]);
+}
+
+/** ffprobe: first stream's codec and channel count, plus the container duration. */
+function probe(file: string): { streams: { codec_name: string; channels: number }[]; format: { duration: string } } {
+  return JSON.parse(
+    Bun.spawnSync([ffprobe!, "-v", "error", "-show_entries", "stream=codec_name,channels:format=duration", "-of", "json", file]).stdout.toString(),
+  );
 }
 
 maybe("room recording with a real mediasoup worker", () => {
@@ -139,11 +146,9 @@ maybe("room recording with a real mediasoup worker", () => {
       expect(Math.abs(merged.durationSec - durationMs / 1000)).toBeLessThanOrEqual(1);
 
       const out = join(root, "REC-SINE-1", "merged.ogg");
-      const probe = JSON.parse(
-        Bun.spawnSync([ffprobe!, "-v", "error", "-show_entries", "stream=codec_name,channels:format=duration", "-of", "json", out]).stdout.toString(),
-      );
-      expect(probe.streams[0]).toMatchObject({ codec_name: "opus", channels: 2 });
-      expect(Math.abs(Number(probe.format.duration) - durationMs / 1000)).toBeLessThan(1);
+      const stereo = probe(out);
+      expect(stereo.streams[0]).toMatchObject({ codec_name: "opus", channels: 2 });
+      expect(Math.abs(Number(stereo.format.duration) - durationMs / 1000)).toBeLessThan(1);
 
       const left440 = bandLevel(out, "FL", 440);
       const left880 = bandLevel(out, "FL", 880);
@@ -153,8 +158,24 @@ maybe("room recording with a real mediasoup worker", () => {
       expect(right880).toBeGreaterThan(right440 + 10);
       expect(left440).toBeGreaterThan(-40); // real signal, not two silent channels
       expect(right880).toBeGreaterThan(-40);
+
+      // mono: one channel carrying both voices
+      const mono = await mergeRecording(manifest!, { root, ffmpegPath: ffmpeg!, ffprobePath: ffprobe!, maxDurationMs: 7_200_000, channels: "mono" });
+      expect(mono.result).toBe("STORED");
+      expect(probe(out).streams[0]).toMatchObject({ codec_name: "opus", channels: 1 });
+      expect(bandLevel(out, "c0", 440)).toBeGreaterThan(-40);
+      expect(bandLevel(out, "c0", 880)).toBeGreaterThan(-40);
+
+      // blend: both voices in both ears, each louder on its own side (0.7 vs 0.3 ≈ 7.4 dB)
+      const blend = await mergeRecording(manifest!, { root, ffmpegPath: ffmpeg!, ffprobePath: ffprobe!, maxDurationMs: 7_200_000, channels: "blend" });
+      expect(blend.result).toBe("STORED");
+      expect(probe(out).streams[0]).toMatchObject({ codec_name: "opus", channels: 2 });
+      expect(bandLevel(out, "FL", 440)).toBeGreaterThan(bandLevel(out, "FL", 880) + 4);
+      expect(bandLevel(out, "FR", 880)).toBeGreaterThan(bandLevel(out, "FR", 440) + 4);
+      expect(bandLevel(out, "FL", 880)).toBeGreaterThan(-40);
+      expect(bandLevel(out, "FR", 440)).toBeGreaterThan(-40);
     },
-    30_000,
+    60_000,
   );
 
   test("a second open of the same call: same consent resumes (after a crash), another consent is refused", async () => {

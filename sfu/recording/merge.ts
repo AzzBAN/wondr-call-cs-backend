@@ -1,4 +1,5 @@
-// Offline merge: every segment placed at its wall-clock offset, caller = left, agent = right, one Ogg Opus file.
+// Offline merge: every segment placed at its wall-clock offset, one Ogg Opus file in the configured layout
+// (stereo: caller = left, agent = right; mono: both mixed; blend: stereo with each voice 70/30 in both ears).
 // Runs ffmpeg as a child process (nice'd, with a timeout), never on a room's queue.
 import { rename, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,6 +16,10 @@ export type SpawnedProcess = {
 export type SpawnFn = (cmd: string[]) => SpawnedProcess;
 
 export const defaultSpawn: SpawnFn = (cmd) => Bun.spawn(cmd, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+
+/** Channel layout of the merged file (SFU_RECORDING_CHANNELS). */
+export const RECORDING_CHANNELS = ["stereo", "mono", "blend"] as const;
+export type RecordingChannels = (typeof RECORDING_CHANNELS)[number];
 
 export type MergeResult =
   | { result: "STORED"; durationSec: number; sha256: string; sizeBytes: number }
@@ -34,12 +39,18 @@ export type MergeOptions = {
   spawn?: SpawnFn;
   /** Default mergeTimeoutMs(D). */
   timeoutMs?: number;
+  /** Output layout. Default "stereo". */
+  channels?: RecordingChannels;
   /** Run ffmpeg under `nice -n 10`. Default true. */
   nice?: boolean;
   log?: { warn(message: string): void };
 };
 
 const STDERR_LIMIT = 4096;
+/** Mixed layouts sum two voices: keep over-talk from clipping. No auto-level, so single speakers keep their level. */
+const LIMITER = "alimiter=limit=0.95:level=false";
+const STEREO_JOIN = "join=inputs=2:channel_layout=stereo:map=0.0-FL|1.0-FR";
+const BLEND_PAN = "pan=stereo|FL=0.7*FL+0.3*FR|FR=0.3*FL+0.7*FR";
 const MIN_TIMEOUT_MS = 2 * 60_000;
 
 /** ffmpeg time budget for a recording of `durationMs`: 2 min, or D/20 for long calls (2 h → 6 min). */
@@ -95,7 +106,13 @@ export async function checkFfmpeg(ffmpegPath: string, spawn: SpawnFn = defaultSp
 type PlacedSegment = SegmentInfo & { offsetMs: number };
 
 /** The ffmpeg arguments (without the binary) for a merge of these segments into `output`. */
-export function buildMergeArgs(dir: string, segments: PlacedSegment[], durationMs: number, output: string): string[] {
+export function buildMergeArgs(
+  dir: string,
+  segments: PlacedSegment[],
+  durationMs: number,
+  output: string,
+  channels: RecordingChannels = "stereo",
+): string[] {
   const inputs: string[] = [];
   const filters: string[] = [];
   let index = 0;
@@ -115,7 +132,12 @@ export function buildMergeArgs(dir: string, segments: PlacedSegment[], durationM
     else filters.push(`${labels.join("")}amix=inputs=${labels.length}:normalize=0:duration=longest,apad${out}`);
   }
   const seconds = (durationMs / 1000).toFixed(3);
-  filters.push(`[caller][agent]join=inputs=2:channel_layout=stereo:map=0.0-FL|1.0-FR,apad=whole_dur=${seconds}[out]`);
+  const tailFilter = {
+    stereo: STEREO_JOIN,
+    mono: `amix=inputs=2:normalize=0:duration=longest,${LIMITER}`,
+    blend: `${STEREO_JOIN},${BLEND_PAN},${LIMITER}`,
+  }[channels];
+  filters.push(`[caller][agent]${tailFilter},apad=whole_dur=${seconds}[out]`);
   return [
     "-nostdin",
     "-hide_banner",
@@ -129,6 +151,7 @@ export function buildMergeArgs(dir: string, segments: PlacedSegment[], durationM
     "[out]",
     "-t",
     seconds,
+    ...(channels === "mono" ? ["-ac", "1"] : []),
     "-c:a",
     "libopus",
     "-b:a",
@@ -190,7 +213,7 @@ async function merge(manifest: Manifest, opts: MergeOptions): Promise<MergeResul
 
   const output = join(dir, MERGED_FILE);
   const partial = `${output}.part`;
-  const args = buildMergeArgs(dir, placed, durationMs, partial);
+  const args = buildMergeArgs(dir, placed, durationMs, partial, opts.channels);
   const cmd = opts.nice === false ? [opts.ffmpegPath, ...args] : ["nice", "-n", "10", opts.ffmpegPath, ...args];
   const r = await run(spawn, cmd, opts.timeoutMs ?? mergeTimeoutMs(durationMs));
   if (r.timedOut) return { result: "RETRY", reason: "ffmpeg merge timed out" };

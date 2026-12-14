@@ -4,7 +4,15 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newManifest, recordingDir, type Manifest } from "../../../sfu/recording/manifest";
-import { buildMergeArgs, checkFfmpeg, ffprobeNextTo, mergeRecording, mergeTimeoutMs, type SpawnFn } from "../../../sfu/recording/merge";
+import {
+  buildMergeArgs,
+  checkFfmpeg,
+  ffprobeNextTo,
+  mergeRecording,
+  mergeTimeoutMs,
+  type RecordingChannels,
+  type SpawnFn,
+} from "../../../sfu/recording/merge";
 
 const T0 = Date.parse("2026-12-14T03:00:00Z");
 
@@ -73,6 +81,44 @@ describe("buildMergeArgs", () => {
     expect(args.slice(0, 5)).toEqual(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
   });
 
+  const SEGS = [
+    { role: "AGENT" as const, file: "AGENT-2.ogg", startedAtMs: 2, offsetMs: 250 },
+    { role: "CALLER" as const, file: "CALLER-5.ogg", startedAtMs: 5, offsetMs: 4000 },
+    { role: "CALLER" as const, file: "CALLER-1.ogg", startedAtMs: 1, offsetMs: 0 },
+  ];
+  const graphOf = (a: string[]) => a[a.indexOf("-filter_complex") + 1]!;
+  const argsFor = (channels?: RecordingChannels) => buildMergeArgs("/rec/X", SEGS, 12_345, "/rec/X/out.ogg", channels);
+
+  test("stereo is the default layout and has no limiter", () => {
+    expect(argsFor("stereo")).toEqual(argsFor());
+    expect(graphOf(argsFor())).not.toContain("alimiter");
+  });
+
+  test("mono sums both roles into one limited channel, written with -ac 1", () => {
+    const args = argsFor("mono");
+    expect(graphOf(args)).toContain(
+      "[caller][agent]amix=inputs=2:normalize=0:duration=longest,alimiter=limit=0.95:level=false,apad=whole_dur=12.345[out]",
+    );
+    expect(graphOf(args)).not.toContain("join=");
+    expect(args.slice(args.indexOf("-map"))).toEqual([
+      "-map", "[out]", "-t", "12.345", "-ac", "1", "-c:a", "libopus", "-b:a", "48k", "-application", "voip", "-f", "ogg", "/rec/X/out.ogg",
+    ]);
+  });
+
+  test("blend joins to stereo, then pans each voice 70/30 and limits", () => {
+    const args = argsFor("blend");
+    expect(graphOf(args)).toContain(
+      "[caller][agent]join=inputs=2:channel_layout=stereo:map=0.0-FL|1.0-FR,pan=stereo|FL=0.7*FL+0.3*FR|FR=0.3*FL+0.7*FR,alimiter=limit=0.95:level=false,apad=whole_dur=12.345[out]",
+    );
+    expect(args).not.toContain("-ac");
+  });
+
+  test("mono with only one role recorded still mixes in silence for the other", () => {
+    const g = graphOf(buildMergeArgs("/r", [{ role: "AGENT", file: "AGENT-1.ogg", startedAtMs: 1, offsetMs: 0 }], 1000, "/r/o.ogg", "mono"));
+    expect(g).toContain("anullsrc=r=48000:cl=mono[caller]");
+    expect(g).toContain("[caller][agent]amix=inputs=2");
+  });
+
   test("a role without segments is silence (anullsrc)", () => {
     const graph = buildMergeArgs("/r", [{ role: "AGENT", file: "AGENT-1.ogg", startedAtMs: 1, offsetMs: 0 }], 1000, "/r/o.ogg");
     expect(graph[graph.indexOf("-filter_complex") + 1]).toContain("anullsrc=r=48000:cl=mono[caller]");
@@ -110,6 +156,23 @@ describe("mergeRecording", () => {
     expect(calls[0]![calls[0]!.length - 1]).toBe(join(recordingDir(root, "CALL-M"), "merged.ogg.part"));
     expect(calls[1]![0]).toBe("/opt/bin/ffprobe");
     expect(await Bun.file(join(recordingDir(root, "CALL-M"), "merged.ogg")).text()).toBe("merged-bytes");
+  });
+
+  test("the channels option reaches ffmpeg (mono → -ac 1; default stereo has none)", async () => {
+    const m = await manifestWith([{ role: "CALLER", offsetMs: 0 }]);
+    const behave = (cmd: string[]) => {
+      if (cmd.includes("-filter_complex")) {
+        writeFileSync(cmd[cmd.length - 1]!, "x");
+        return { code: 0 };
+      }
+      return { code: 0, stdout: "10\n" };
+    };
+    const mono = fakeSpawn(behave);
+    await mergeRecording(m, { root, ffmpegPath: "ffmpeg", maxDurationMs: 60_000, spawn: mono.spawn, channels: "mono" });
+    expect(mono.calls[0]!.join(" ")).toContain("-ac 1");
+    const stereo = fakeSpawn(behave);
+    await mergeRecording(m, { root, ffmpegPath: "ffmpeg", maxDurationMs: 60_000, spawn: stereo.spawn });
+    expect(stereo.calls[0]).not.toContain("-ac");
   });
 
   test("D is capped at the max duration; a failed ffprobe falls back to D", async () => {
