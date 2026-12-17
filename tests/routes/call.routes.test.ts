@@ -60,7 +60,12 @@ const fakeUseCases: Pick<CallUseCases, keyof CallController> = {
   rejectCall: record("rejectCall", CALL),
   endCall: record("endCall", CALL),
   updateCallNotes: record("updateCallNotes", CALL),
-  verifyCaller: record("verifyCaller", { match: true, verificationStatus: "VERIFIED" as const, attemptsLeft: 3 }),
+  verifyCaller: record("verifyCaller", {
+    match: true,
+    verificationStatus: "VERIFIED" as const,
+    attemptsLeft: 3,
+    customer: { id: 1, cif: "SIM-CIF-01", wondrUserId: "w-1", fullName: "Nadia", phone: "0812" },
+  }),
   listCallerCards: record("listCallerCards", []),
   blockCard: record("blockCard", { cardId: 501, blockRef: "BLK-1", blockedAt: T0 }),
   reportFraud: record("reportFraud", CALL),
@@ -228,7 +233,12 @@ describe("staff routes", () => {
       body: { phone: "0812", birthDate: "1990-01-01", motherMaidenName: "Siti" },
     });
     expect(status).toBe(200);
-    expect(body.data).toEqual({ match: true, verificationStatus: "VERIFIED", attemptsLeft: 3 });
+    expect(body.data).toEqual({
+      match: true,
+      verificationStatus: "VERIFIED",
+      attemptsLeft: 3,
+      customer: { id: 1, cif: "SIM-CIF-01", fullName: "Nadia", phone: "0812", hasWondrAccount: true },
+    });
   });
 
   test("block card coerces cardId and checks the reason", async () => {

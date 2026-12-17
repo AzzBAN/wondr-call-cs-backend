@@ -526,6 +526,13 @@ export interface Customer {
   hasWondrAccount: boolean;
 }
 
+export interface VerificationResponse {
+  match: boolean;
+  verificationStatus: VerificationStatus;
+  attemptsLeft: number;
+  customer: Customer | null;
+}
+
 export interface Card {
   id: number;
   cardType: string;

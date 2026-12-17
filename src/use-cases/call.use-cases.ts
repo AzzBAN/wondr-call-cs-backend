@@ -20,7 +20,7 @@ import {
 } from "../entities/call/call-session.entity";
 import { AgentNotAssigned } from "../entities/call/call.errors";
 import { staffActor, type CallEventView } from "../entities/call/call-session.events";
-import { Cif } from "../entities/customer/customer.entity";
+import { Cif, type CustomerSummary } from "../entities/customer/customer.entity";
 import { toStaffSummary, type CallRelease, type StaffSummary } from "../entities/staff/staff.entity";
 import type { CardBlockReason, CardSummary, CoreBankingClient } from "../gateways/core-banking/core-banking.client";
 import { AppError, badRequest, conflict, notFound, upstreamError } from "../shared/app-error";
@@ -81,6 +81,7 @@ export type VerificationOutcome = {
   match: boolean;
   verificationStatus: VerificationStatus;
   attemptsLeft: number;
+  customer: CustomerSummary | null;
 };
 
 export type CardBlocked = { cardId: number; blockRef: string; blockedAt: Date };
@@ -499,6 +500,7 @@ export function makeCallUseCases({
           motherMaidenName: answers.motherMaidenName,
         });
 
+        let matchedCustomer: CustomerSummary | null = null;
         // A conflict must not lose the count of an attempt core banking already answered.
         const updated = await retryOnConflict(() =>
           changeCall(uuid, async (call, tx) => {
@@ -511,6 +513,7 @@ export function makeCallUseCases({
                 phone: result.phone,
               });
               call.recordVerificationSuccess(agentId, customer.id, now);
+              matchedCustomer = customer;
             } else {
               call.recordVerificationFailure(agentId, now);
             }
@@ -521,6 +524,7 @@ export function makeCallUseCases({
           match: result.match,
           verificationStatus: updated.verificationStatus,
           attemptsLeft: Math.max(0, MAX_VERIFICATION_ATTEMPTS - updated.failedVerifications),
+          customer: matchedCustomer,
         };
       } finally {
         verifying.delete(uuid);

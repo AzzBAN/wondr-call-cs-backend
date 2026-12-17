@@ -2899,11 +2899,15 @@ components:
 
     VerificationResponse:
       type: object
-      required: [match, verificationStatus, attemptsLeft]
+      required: [match, verificationStatus, attemptsLeft, customer]
       properties:
         match: { type: boolean }
         verificationStatus: { $ref: "#/components/schemas/VerificationStatus" }
         attemptsLeft: { type: integer, minimum: 0, maximum: 3 }
+        customer:
+          allOf:
+            - $ref: "#/components/schemas/Customer"
+          nullable: true
 
     Card:
       type: object

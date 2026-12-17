@@ -1224,7 +1224,7 @@
                 "verify"
               ]
             },
-            "description": "Verifies a guest caller against Core Banking (`AGENT` only). Answers are never stored or echoed back. `birthDate` is `YYYY-MM-DD`. Sample matches seeded `SIM-CIF-01`. 3 failures → `FAILED`. Response: `{ match, verificationStatus, attemptsLeft }`."
+            "description": "Verifies a guest caller against Core Banking (`AGENT` only). Answers are never stored or echoed back. `birthDate` is `YYYY-MM-DD`. Sample matches seeded `SIM-CIF-01`. 3 failures → `FAILED`. Response: `{ match, verificationStatus, attemptsLeft, customer }`."
           },
           "event": [
             {
