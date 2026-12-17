@@ -1,0 +1,325 @@
+name: Reusable Service CD
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: Compose service name (backend, core-sim, sfu, coturn, mock, rustfs)
+        required: true
+        type: string
+      build_image:
+        description: Whether to build and push a custom GHCR image
+        required: false
+        type: boolean
+        default: true
+      context:
+        description: Docker build context directory
+        required: false
+        type: string
+        default: "."
+      dockerfile:
+        description: Path to Dockerfile from repository root
+        required: false
+        type: string
+        default: "Dockerfile"
+      run_checks:
+        description: Run Bun typecheck and unit test suite before publishing
+        required: false
+        type: boolean
+        default: true
+      run_migrations:
+        description: Run Oracle DB schema migrations (migrate job) before restarting container
+        required: false
+        type: boolean
+        default: false
+      deploy_tag:
+        description: Optional existing GHCR image tag to deploy directly without rebuilding (rollback)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  verify:
+    name: Verify (${{ inputs.service }})
+    if: ${{ inputs.deploy_tag == '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Validate Docker Compose & shell scripts
+        env:
+          SERVICE: ${{ inputs.service }}
+          TURN_REALM: ci.local
+          TURN_SECRET: ci-turn-secret-0123456789abcdef
+          RUSTFS_ACCESS_KEY: rustfscitestkey16
+          RUSTFS_SECRET_KEY: rustfscitestsecretkey32characters
+        run: |
+          set -eu
+          docker compose --env-file /dev/null -f docker-compose.yml config --quiet
+          if [ "$SERVICE" = "coturn" ]; then
+            docker compose --env-file /dev/null -f coturn/docker-compose.yml config --quiet
+            bash -n coturn/start-coturn.sh
+            sh -n coturn/certbot-deploy-hook.sh
+          elif [ "$SERVICE" = "rustfs" ]; then
+            docker compose --env-file /dev/null -f rustfs/docker-compose.local.yml config --quiet
+            sh -n rustfs/local-up.sh
+          fi
+
+      - name: Ensure build toolchain & ffmpeg
+        if: ${{ inputs.run_checks }}
+        run: |
+          set -eu
+          MISSING=""
+          command -v python3 >/dev/null 2>&1 || MISSING="$MISSING python3 python3-pip"
+          command -v make >/dev/null 2>&1    || MISSING="$MISSING build-essential"
+          command -v ffmpeg >/dev/null 2>&1  || MISSING="$MISSING ffmpeg"
+          if [ -n "$MISSING" ]; then
+            sudo apt-get update
+            # shellcheck disable=SC2086
+            sudo apt-get install -y --no-install-recommends $MISSING
+          fi
+
+      - name: Setup Bun
+        if: ${{ inputs.run_checks }}
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun packages
+        if: ${{ inputs.run_checks }}
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        if: ${{ inputs.run_checks }}
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck & Test
+        if: ${{ inputs.run_checks }}
+        run: |
+          bun run typecheck
+          bun test
+
+  publish:
+    name: Build & Push GHCR (${{ inputs.service }})
+    needs: [verify]
+    if: >-
+      always() &&
+      inputs.build_image &&
+      inputs.deploy_tag == '' &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    runs-on: ubuntu-latest
+    outputs:
+      image_prefix: ${{ steps.image.outputs.prefix }}
+      resolved_tag: ${{ steps.image.outputs.resolved_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve lowercase GHCR image name & deploy tag
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SERVICE: ${{ inputs.service }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          LOWER_OWNER="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          PREFIX="ghcr.io/${LOWER_OWNER}/wondr-cs"
+          IMAGE="${PREFIX}-${SERVICE}"
+          SHORT_SHA="sha-$(printf '%.7s' "$SHA")"
+
+          # Use :latest on main or stable v* tags (no pre-release hyphen) so docker-compose.yml's
+          # default ${IMAGE_TAG:-latest} stays aligned on the server; pin exact tag otherwise.
+          case "$REF" in
+            refs/heads/main)
+              RESOLVED_TAG="latest"
+              ;;
+            refs/tags/v*-*)
+              RESOLVED_TAG="$REF_NAME"
+              ;;
+            refs/tags/v*)
+              RESOLVED_TAG="latest"
+              ;;
+            *)
+              RESOLVED_TAG="$SHORT_SHA"
+              ;;
+          esac
+
+          echo "prefix=${PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "name=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "resolved_tag=${RESOLVED_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Extract OCI metadata & tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=tag
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) }}
+
+      - name: Build and push ${{ steps.image.outputs.name }}
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ inputs.service }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.service }}
+
+  deploy:
+    name: Deploy to VPS (${{ inputs.service }})
+    needs: [verify, publish]
+    if: >-
+      always() &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: cd-deploy-${{ inputs.service }}
+      cancel-in-progress: false
+    steps:
+      - name: Deploy ${{ inputs.service }} over SSH
+        env:
+          SERVICE: ${{ inputs.service }}
+          RUN_MIGRATIONS: ${{ inputs.run_migrations }}
+          OWNER: ${{ github.repository_owner }}
+          INPUT_TAG: ${{ inputs.deploy_tag }}
+          PUBLISHED_TAG: ${{ needs.publish.outputs.resolved_tag }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PAT || github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::notice::VPS SSH secrets (DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY) are not configured — skipping remote server deploy. Image publish succeeded."
+            exit 0
+          fi
+
+          LOWER_OWNER="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_PREFIX="ghcr.io/${LOWER_OWNER}/wondr-cs"
+          IMAGE_TAG="${INPUT_TAG:-${PUBLISHED_TAG:-latest}}"
+          if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid IMAGE_TAG '$IMAGE_TAG'"
+            exit 1
+          fi
+          PORT="${DEPLOY_PORT:-22}"
+          REMOTE_DIR="${DEPLOY_PATH:-/opt/wondr-cs}"
+
+          install -d -m 700 "$HOME/.ssh"
+          KEY_FILE="$RUNNER_TEMP/deploy_ssh_key"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          KNOWN_HOSTS_FILE="$RUNNER_TEMP/known_hosts"
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$KNOWN_HOSTS_FILE"
+          else
+            ssh-keyscan -p "$PORT" -T 10 "$DEPLOY_HOST" > "$KNOWN_HOSTS_FILE"
+          fi
+          chmod 600 "$KNOWN_HOSTS_FILE"
+
+          # Stream shell-quoted env vars + deploy script over stdin so secrets never appear in remote process args.
+          {
+            for var in REMOTE_DIR SERVICE IMAGE_PREFIX IMAGE_TAG RUN_MIGRATIONS REF REF_NAME GHCR_ACTOR GHCR_TOKEN; do
+              printf "export %s='%s'\n" "$var" "$(printf '%s' "${!var}" | sed "s/'/'\\\\''/g")"
+            done
+            cat <<'EOF'
+          set -eu
+          exec 9>/tmp/wondr-cs-deploy.lock
+          flock -w 300 9
+
+          cd "$REMOTE_DIR"
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin >/dev/null
+
+          # Fast-forward git checkout when clean so docker-compose.yml stays synced; preserve dirty server tweaks.
+          if [ -d .git ]; then
+            git fetch --tags --prune origin
+            if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+              case "$REF" in
+                refs/heads/main)
+                  git checkout --quiet main && git pull --ff-only origin main
+                  ;;
+                refs/tags/*)
+                  git checkout --quiet "$REF_NAME"
+                  ;;
+              esac
+            else
+              echo "WARN: Tracked local modifications present in $REMOTE_DIR; skipping git checkout."
+            fi
+          fi
+
+          case "$SERVICE" in
+            backend)
+              docker compose pull backend migrate
+              if [ "$RUN_MIGRATIONS" = "true" ]; then
+                docker compose run --rm migrate
+              fi
+              docker compose up -d --no-deps --wait backend
+              ;;
+            coturn)
+              docker compose pull coturn
+              docker compose up -d --no-deps coturn
+              sleep 3
+              docker compose ps --status running coturn | grep -q coturn
+              ;;
+            rustfs)
+              docker compose pull rustfs rustfs-init
+              docker compose up -d --no-deps --wait rustfs
+              docker compose run --rm rustfs-init
+              docker compose up -d --remove-orphans
+              ;;
+            *)
+              docker compose pull "$SERVICE"
+              docker compose up -d --no-deps --wait "$SERVICE"
+              ;;
+          esac
+
+          docker image prune -f >/dev/null 2>&1 || true
+          EOF
+          } | ssh -i "$KEY_FILE" \
+                  -p "$PORT" \
+                  -o BatchMode=yes \
+                  -o ConnectTimeout=15 \
+                  -o StrictHostKeyChecking=yes \
+                  -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" \
+                  "${DEPLOY_USER}@${DEPLOY_HOST}" \
+                  "sh -s"
+
+      - name: Clean up temporary SSH credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/deploy_ssh_key" "$RUNNER_TEMP/known_hosts"

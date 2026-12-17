@@ -1,0 +1,276 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.result.outputs.code }}
+      compose: ${{ steps.result.outputs.compose }}
+      has_docker: ${{ steps.result.outputs.has_docker }}
+      docker_matrix: ${{ steps.result.outputs.docker_matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Filter paths
+        if: github.event_name != 'workflow_dispatch'
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            code:
+              - 'src/**'
+              - 'sfu/**'
+              - 'core-sim/**'
+              - 'mock/**'
+              - '!mock/README.md'
+              - 'scripts/**'
+              - 'tests/**'
+              - 'db/migrations/**'
+              - 'db/*.sql'
+              - 'docs/openapi.yaml'
+              - 'package.json'
+              - 'bun.lock'
+              - 'tsconfig.json'
+              - '.github/workflows/ci.yml'
+            compose:
+              - 'docker-compose.yml'
+              - 'Makefile'
+              - '.env.example'
+              - 'coturn/**'
+              - '!coturn/README.md'
+              - 'rustfs/**'
+              - '!rustfs/README.md'
+              - '.github/workflows/**'
+            docker_backend:
+              - 'Dockerfile'
+              - '.dockerignore'
+              - 'package.json'
+              - 'bun.lock'
+              - 'tsconfig.json'
+              - 'src/**'
+              - 'db/migrations/**'
+              - 'db/setup/**'
+              - 'scripts/**'
+              - '!scripts/load-calls.ts'
+              - '!scripts/load/**'
+              - '!scripts/e2e-recording.ts'
+              - '!scripts/e2e/**'
+              - 'docs/openapi.yaml'
+            docker_core_sim:
+              - 'core-sim/**'
+              - '.dockerignore'
+              - 'package.json'
+              - 'bun.lock'
+              - 'tsconfig.json'
+            docker_sfu:
+              - 'sfu/**'
+              - '.dockerignore'
+              - 'package.json'
+              - 'bun.lock'
+              - 'tsconfig.json'
+            docker_coturn:
+              - 'coturn/Dockerfile'
+              - 'coturn/start-coturn.sh'
+            docker_mock:
+              - 'mock/**'
+              - '!mock/README.md'
+              - '!mock/**/.DS_Store'
+              - '.dockerignore'
+              - 'package.json'
+              - 'bun.lock'
+              - 'tsconfig.json'
+
+      - name: Compute job flags and PR Docker matrix
+        id: result
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          F_CODE: ${{ steps.filter.outputs.code }}
+          F_COMPOSE: ${{ steps.filter.outputs.compose }}
+          D_BACKEND: ${{ steps.filter.outputs.docker_backend }}
+          D_CORE_SIM: ${{ steps.filter.outputs.docker_core_sim }}
+          D_SFU: ${{ steps.filter.outputs.docker_sfu }}
+          D_COTURN: ${{ steps.filter.outputs.docker_coturn }}
+          D_MOCK: ${{ steps.filter.outputs.docker_mock }}
+        run: |
+          set -eu
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "compose=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=${F_CODE:-false}" >> "$GITHUB_OUTPUT"
+            echo "compose=${F_COMPOSE:-false}" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "has_docker=false" >> "$GITHUB_OUTPUT"
+            echo 'docker_matrix=[{"service":"skip","context":".","file":"Dockerfile"}]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          MATRIX="[]"
+          add_target() {
+            MATRIX="$(printf '%s' "$MATRIX" | jq -c \
+              --arg svc "$1" --arg ctx "$2" --arg file "$3" \
+              '. + [{service: $svc, context: $ctx, file: $file}]')"
+          }
+
+          [ "$D_BACKEND" = "true" ]  && add_target "backend"  "."        "Dockerfile"
+          [ "$D_CORE_SIM" = "true" ] && add_target "core-sim" "."        "core-sim/Dockerfile"
+          [ "$D_SFU" = "true" ]      && add_target "sfu"      "."        "sfu/Dockerfile"
+          [ "$D_COTURN" = "true" ]   && add_target "coturn"   "./coturn" "coturn/Dockerfile"
+          [ "$D_MOCK" = "true" ]     && add_target "mock"     "."        "mock/Dockerfile"
+
+          if [ "$MATRIX" = "[]" ]; then
+            echo "has_docker=false" >> "$GITHUB_OUTPUT"
+            echo 'docker_matrix=[{"service":"skip","context":".","file":"Dockerfile"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo "has_docker=true" >> "$GITHUB_OUTPUT"
+            echo "docker_matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    name: Typecheck & Unit Tests
+    needs: [changes]
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Ensure build toolchain & ffmpeg
+        run: |
+          set -eu
+          MISSING=""
+          command -v python3 >/dev/null 2>&1 || MISSING="$MISSING python3 python3-pip"
+          command -v make >/dev/null 2>&1    || MISSING="$MISSING build-essential"
+          command -v ffmpeg >/dev/null 2>&1  || MISSING="$MISSING ffmpeg"
+          if [ -n "$MISSING" ]; then
+            sudo apt-get update
+            # shellcheck disable=SC2086
+            sudo apt-get install -y --no-install-recommends $MISSING
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Run test suite
+        run: bun test
+
+  compose-lint:
+    name: Compose & Infra Script Check
+    needs: [changes]
+    if: ${{ needs.changes.outputs.compose == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Validate Docker Compose manifests
+        env:
+          TURN_REALM: ci.local
+          TURN_SECRET: ci-turn-secret-0123456789abcdef
+          RUSTFS_ACCESS_KEY: rustfscitestkey16
+          RUSTFS_SECRET_KEY: rustfscitestsecretkey32characters
+        run: |
+          set -eu
+          docker compose --env-file /dev/null -f docker-compose.yml config --quiet
+          docker compose --env-file /dev/null -f coturn/docker-compose.yml config --quiet
+          docker compose --env-file /dev/null -f coturn/docker-compose.local.yml config --quiet
+          docker compose --env-file /dev/null -f rustfs/docker-compose.local.yml config --quiet
+
+      - name: Check shell scripts
+        run: |
+          set -eu
+          bash -n coturn/start-coturn.sh
+          bash -n db/setup/docker-init-cs-app.sh
+          sh -n coturn/local-up.sh
+          sh -n coturn/certbot-deploy-hook.sh
+          sh -n rustfs/local-up.sh
+
+  docker-smoke:
+    name: Docker Build (${{ matrix.service }})
+    needs: [changes, test]
+    if: >-
+      always() &&
+      github.event_name == 'pull_request' &&
+      needs.changes.outputs.has_docker == 'true' &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.changes.outputs.docker_matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build ${{ matrix.service }} image (smoke, no push)
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  gate:
+    name: CI Gate
+    needs: [changes, test, compose-lint, docker-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate CI results
+        env:
+          R_CHANGES: ${{ needs.changes.result }}
+          R_TEST: ${{ needs.test.result }}
+          R_COMPOSE: ${{ needs.compose-lint.result }}
+          R_DOCKER: ${{ needs.docker-smoke.result }}
+        run: |
+          set -eu
+          echo "changes=${R_CHANGES} test=${R_TEST} compose-lint=${R_COMPOSE} docker-smoke=${R_DOCKER}"
+          for r in "$R_CHANGES" "$R_TEST" "$R_COMPOSE" "$R_DOCKER"; do
+            case "$r" in
+              success|skipped) ;;
+              *)
+                echo "::error::One or more CI jobs did not succeed (changes=$R_CHANGES, test=$R_TEST, compose-lint=$R_COMPOSE, docker-smoke=$R_DOCKER)."
+                exit 1
+                ;;
+            esac
+          done

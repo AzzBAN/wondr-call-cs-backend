@@ -1,0 +1,37 @@
+name: CD · Coturn
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths:
+      - "coturn/Dockerfile"
+      - "coturn/start-coturn.sh"
+      - "coturn/certbot-deploy-hook.sh"
+      - "coturn/docker-compose.yml"
+  workflow_dispatch:
+    inputs:
+      deploy_tag:
+        description: "Optional existing GHCR tag to deploy without rebuilding (e.g. v1.0.0 or sha-0e37b1a)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  cd:
+    name: Coturn STUN/TURN
+    uses: ./.github/workflows/_cd-service.yml
+    with:
+      service: coturn
+      context: "./coturn"
+      dockerfile: coturn/Dockerfile
+      run_checks: false
+      run_migrations: false
+      deploy_tag: ${{ inputs.deploy_tag || '' }}
+    secrets: inherit
