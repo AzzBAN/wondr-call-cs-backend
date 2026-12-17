@@ -7,6 +7,7 @@ import { makeTokenService, type TokenService } from "../../src/shared/tokens";
 import { makeAuthUseCases, type AuthUseCaseDeps } from "../../src/use-cases/auth.use-cases";
 import type { CustomerIdentity } from "../../src/use-cases/call.use-cases";
 import { makePolicies, type Policies, type RateLimitConfig } from "../../src/policies/policies";
+import { FakeStaffRefreshTokenRepository } from "../fakes/staff-refresh-token-repository.fake";
 
 export const T0 = new Date("2026-12-07T08:00:00Z");
 export const TEST_SECRET = "test-secret-test-secret-test-secret-123";
@@ -106,12 +107,21 @@ export const TEST_RATE_LIMITS: RateLimitConfig = { windowMs: 900_000, guestSessi
 /** Real tokens, real auth use cases and real policies over in-memory fakes. */
 export function makeAuthKit(rateLimits: RateLimitConfig = TEST_RATE_LIMITS) {
   const staffRepository = new FakeStaffRepo();
+  const staffRefreshTokenRepository = new FakeStaffRefreshTokenRepository();
   const passwordHasher = new FakeHasher();
   const wondr = new FakeWondr();
   const clock = { now: T0 };
-  const tokens: TokenService = makeTokenService({ secret: TEST_SECRET, staffTtlSec: 3600, guestTtlSec: 900, callTtlSec: 1800, clock: () => clock.now });
+  const tokens: TokenService = makeTokenService({
+    secret: TEST_SECRET,
+    staffTtlSec: 900,
+    staffRefreshTtlSec: 7 * 86_400,
+    guestTtlSec: 900,
+    callTtlSec: 1800,
+    clock: () => clock.now,
+  });
   const deps: AuthUseCaseDeps = {
     staffRepository: staffRepository as unknown as AuthUseCaseDeps["staffRepository"],
+    staffRefreshTokenRepository,
     passwordHasher,
     tokens,
     wondrTokenVerifier: wondr,
@@ -125,6 +135,7 @@ export function makeAuthKit(rateLimits: RateLimitConfig = TEST_RATE_LIMITS) {
   return {
     clock,
     staffRepository,
+    staffRefreshTokenRepository,
     passwordHasher,
     wondr,
     tokens,

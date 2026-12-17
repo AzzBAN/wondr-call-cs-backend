@@ -145,7 +145,7 @@ type Actor =
 const STAFF_ACTORS = ["agent", "supervisor", "admin"] as const;
 const CALLER_ACTORS = ["guest", "callerCallToken", "customer"] as const;
 
-const kit = makeAuthKit({ ...TEST_RATE_LIMITS, guestSessionPerIp: 10_000, staffLoginPerIp: 10_000 });
+const kit = makeAuthKit({ ...TEST_RATE_LIMITS, guestSessionPerIp: 10_000, staffLoginPerIp: 10_000, staffRefreshPerIp: 10_000 });
 const tokens: Partial<Record<Actor, string>> = {};
 
 type Route = { method: string; path: string; body?: unknown; allowed: readonly Actor[]; deniedStaffStatus?: number };
@@ -213,7 +213,14 @@ const ROUTES: Route[] = [
   { method: "POST", path: "/api/me/tickets/TKT-1/reply", body: { message: "hi" }, allowed: ["customer"] },
 ];
 /** Routes anyone may call (public) or SSE streams tested in their own suite (dashboard.routes.test.ts). */
-const PUBLIC = ["POST /api/auth/staff/login", "POST /api/guest/session", "POST /api/guest/tickets/lookup", "GET /api/dashboard/stream"];
+const PUBLIC = [
+  "POST /api/auth/staff/login",
+  "POST /api/auth/staff/refresh",
+  "POST /api/auth/staff/logout",
+  "POST /api/guest/session",
+  "POST /api/guest/tickets/lookup",
+  "GET /api/dashboard/stream",
+];
 /** Not bearer-token routes: the audio takes a recording token in `?token=`, /internal the SFU's X-Api-Key (own tests below). */
 const SPECIAL = ["GET /api/recordings/:uuid/audio", "POST /internal/sfu/recordings/:uuid", "POST /internal/sfu/recordings/:uuid/failed"];
 

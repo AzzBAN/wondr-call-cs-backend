@@ -1,5 +1,5 @@
 import z from "zod";
-import type { GuestSession, StaffSession } from "../use-cases/auth.use-cases";
+import type { GuestSession, StaffLogoutResult, StaffSession } from "../use-cases/auth.use-cases";
 import { toStaffResponse, type StaffResponse } from "./staff.dto";
 
 // HTTP shapes only: request schemas (zod) and response mappers. Use-case inputs live in use-cases/auth.use-cases.ts.
@@ -16,6 +16,18 @@ export const StaffLoginBody = z.object({
   password: z.string().min(1).max(72),
 });
 export type StaffLoginBody = z.infer<typeof StaffLoginBody>;
+
+/** POST /api/auth/staff/refresh: rotates an active opaque refresh token into a new access + refresh pair. */
+export const RefreshStaffBody = z.object({
+  refreshToken: z.string().trim().min(1).max(256),
+});
+export type RefreshStaffBody = z.infer<typeof RefreshStaffBody>;
+
+/** POST /api/auth/staff/logout: revokes an opaque refresh token. */
+export const LogoutStaffBody = z.object({
+  refreshToken: z.string().trim().min(1).max(256),
+});
+export type LogoutStaffBody = z.infer<typeof LogoutStaffBody>;
 
 /** Absent, null and blank all mean "not given". */
 const optionalText = (max: number) =>
@@ -40,11 +52,31 @@ export type GuestSessionBody = z.infer<typeof GuestSessionBody>;
 
 // ---- Responses
 
-/** `token` goes in `Authorization: Bearer <token>`. */
-export type StaffSessionResponse = { token: string; tokenType: "Bearer"; expiresAt: Date; staff: StaffResponse };
+/** `token` goes in `Authorization: Bearer <token>`; `refreshToken` goes to `/api/auth/staff/refresh` and `/logout`. */
+export type StaffSessionResponse = {
+  token: string;
+  tokenType: "Bearer";
+  expiresAt: Date;
+  refreshToken: string;
+  refreshExpiresAt: Date;
+  staff: StaffResponse;
+};
 
 export function toStaffSessionResponse(s: StaffSession): StaffSessionResponse {
-  return { token: s.token, tokenType: "Bearer", expiresAt: s.expiresAt, staff: toStaffResponse(s.staff) };
+  return {
+    token: s.token,
+    tokenType: "Bearer",
+    expiresAt: s.expiresAt,
+    refreshToken: s.refreshToken,
+    refreshExpiresAt: s.refreshExpiresAt,
+    staff: toStaffResponse(s.staff),
+  };
+}
+
+export type StaffLogoutResponse = { revoked: true };
+
+export function toStaffLogoutResponse(r: StaffLogoutResult): StaffLogoutResponse {
+  return { revoked: r.revoked };
 }
 
 /** `callUuid` is the id of the one call this token may start. */

@@ -30,13 +30,18 @@ const EnvSchema = z.object({
   DB_USER: z.string().min(1),
   DB_PASSWORD: z.string().min(1),
   DB_CONNECT_STRING: z.string().min(1),
+  // Oracle connection pool. Raise DB_POOL_MAX for many simultaneous calls (the database's own session limit is the ceiling).
+  DB_POOL_MIN: z.coerce.number().int().min(1).default(5),
+  DB_POOL_MAX: z.coerce.number().int().min(1).default(40),
+  DB_POOL_QUEUE_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30_000),
 
   // Reverse-proxy hops in front of the app, so rate limits see the real client IP (0 = none).
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(0),
 
-  // Our own HS256 tokens: staff login, guest session, call signaling (shared/tokens.ts).
+  // Our own HS256 tokens (staff login, guest session, call signaling) + opaque staff refresh token (shared/tokens.ts).
   JWT_SECRET: z.string().min(32),
-  STAFF_TOKEN_TTL_SEC: seconds(8 * 3600),
+  STAFF_TOKEN_TTL_SEC: seconds(15 * 60),
+  STAFF_REFRESH_TOKEN_TTL_SEC: seconds(7 * 86_400),
   GUEST_TOKEN_TTL_SEC: seconds(15 * 60),
   CALL_TOKEN_TTL_SEC: seconds(3600),
 
@@ -96,6 +101,7 @@ const EnvSchema = z.object({
   RATE_LIMIT_GUEST_SESSION_PER_IP: z.coerce.number().int().positive().default(30),
   RATE_LIMIT_TICKET_LOOKUP_PER_IP: z.coerce.number().int().positive().default(20),
   RATE_LIMIT_STAFF_LOGIN_PER_IP: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_STAFF_REFRESH_PER_IP: z.coerce.number().int().positive().default(60),
   RATE_LIMIT_SIGNALING_HANDSHAKE_PER_IP: z.coerce.number().int().positive().default(300),
 }).superRefine((env, ctx) => {
   const problem = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
@@ -151,11 +157,13 @@ function loadConfig() {
       user: env.DB_USER,
       password: env.DB_PASSWORD,
       connectString: env.DB_CONNECT_STRING,
+      pool: { min: env.DB_POOL_MIN, max: env.DB_POOL_MAX, queueTimeoutMs: env.DB_POOL_QUEUE_TIMEOUT_MS },
     },
     trustProxyHops: env.TRUST_PROXY_HOPS,
     tokens: {
       secret: env.JWT_SECRET,
       staffTtlSec: env.STAFF_TOKEN_TTL_SEC,
+      staffRefreshTtlSec: env.STAFF_REFRESH_TOKEN_TTL_SEC,
       guestTtlSec: env.GUEST_TOKEN_TTL_SEC,
       callTtlSec: env.CALL_TOKEN_TTL_SEC,
       recordingTtlSec: env.RECORDING_URL_TTL_SEC,
@@ -218,6 +226,7 @@ function loadConfig() {
       guestSessionPerIp: env.RATE_LIMIT_GUEST_SESSION_PER_IP,
       ticketLookupPerIp: env.RATE_LIMIT_TICKET_LOOKUP_PER_IP,
       staffLoginPerIp: env.RATE_LIMIT_STAFF_LOGIN_PER_IP,
+      staffRefreshPerIp: env.RATE_LIMIT_STAFF_REFRESH_PER_IP,
       signalingHandshakePerIp: env.RATE_LIMIT_SIGNALING_HANDSHAKE_PER_IP,
     },
   } as const;

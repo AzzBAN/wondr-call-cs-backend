@@ -127,6 +127,8 @@ async function proxyHttp(req: Request, targetOrigin: string): Promise<Response> 
 const server = Bun.serve<WsProxyData>({
   port: PORT,
   hostname: "0.0.0.0",
+  // Bun closes an HTTP connection idle for 10 s by default; the SSE wallboard heartbeat is every 15 s.
+  idleTimeout: 255,
   fetch(req, srv) {
     const url = new URL(req.url);
     const { pathname, search } = url;

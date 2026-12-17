@@ -10,6 +10,8 @@ export type DbConfig = {
   user: string;
   password: string;
   connectString: string; // host:port/service, e.g. localhost:1521/FREEPDB1
+  /** Pool sizing; every request, socket event and sweep needs a connection for the length of its query/transaction. */
+  pool?: { min: number; max: number; queueTimeoutMs: number };
 };
 
 /**
@@ -26,9 +28,11 @@ export async function initPool(db: DbConfig): Promise<void> {
     user: db.user,
     password: db.password,
     connectString: db.connectString,
-    poolMin: 1,
-    poolMax: 10,
+    poolMin: db.pool?.min ?? 1,
+    poolMax: db.pool?.max ?? 10,
     poolIncrement: 1,
+    // How long a request waits for a free connection before failing with NJS-040.
+    queueTimeout: db.pool?.queueTimeoutMs ?? 60_000,
   });
   try {
     const conn = await pool.getConnection();

@@ -1,11 +1,13 @@
+import { createHash, randomBytes } from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 
-// Our own HS256 tokens. Four kinds, each with its own audience, so a token of one kind can never pass
-// as another even though they share one secret. Verification pins the algorithm, issuer, audience and
+// Our own HS256 tokens (four kinds, each with its own audience) plus opaque CSPRNG staff refresh tokens
+// (stored in the DB only as SHA-256 hex digests). Verification pins the algorithm, issuer, audience and
 // requires an expiry; claims are validated again with zod before anyone trusts them.
 
 export type IssuedToken = { token: string; expiresAt: Date };
+export type IssuedRefreshToken = { token: string; tokenHash: string; expiresAt: Date };
 export type CallRole = "CALLER" | "AGENT";
 export type GuestClaims = { callUuid: string; deviceId: string; guestName: string | null; guestPhone: string | null };
 /** Bound to one call, one side, one device. `staffId` is set for AGENT only; an agent's deviceId is `staff-<id>`. */
@@ -14,8 +16,14 @@ export type CallClaims = { callUuid: string; role: CallRole; deviceId: string; s
 /** A short-lived playback link for one recording, issued to one staff member. `tokenId` is the audit id of the issue. */
 export type RecordingClaims = { callUuid: string; staffId: number; tokenId: string };
 
+/** Lowercase 64-char SHA-256 hex digest of an opaque refresh token (matches ck_staff_rt_token_hash). */
+export function hashRefreshToken(raw: string): string {
+  return createHash("sha256").update(raw, "utf8").digest("hex");
+}
+
 export interface TokenService {
   issueStaffToken(staffId: number): Promise<IssuedToken>;
+  issueStaffRefreshToken(): IssuedRefreshToken;
   issueGuestToken(claims: GuestClaims): Promise<IssuedToken>;
   issueCallToken(claims: CallClaims): Promise<IssuedToken>;
   issueRecordingToken(claims: RecordingClaims): Promise<IssuedToken>;
@@ -29,6 +37,8 @@ export interface TokenService {
 export type TokenServiceConfig = {
   secret: string;
   staffTtlSec: number;
+  /** Default 7 days (604800). */
+  staffRefreshTtlSec?: number;
   guestTtlSec: number;
   callTtlSec: number;
   /** Default 300. */
@@ -65,7 +75,17 @@ const CallPayload = z
   })
   .refine((c) => (c.role === "AGENT" ? c.sid !== null && c.dev === `staff-${c.sid}` : c.sid === null));
 
-export function makeTokenService({ secret, staffTtlSec, guestTtlSec, callTtlSec, recordingTtlSec = 300, clock = () => new Date() }: TokenServiceConfig): TokenService {
+const DEFAULT_STAFF_REFRESH_TTL_SEC = 7 * 86_400;
+
+export function makeTokenService({
+  secret,
+  staffTtlSec,
+  staffRefreshTtlSec = DEFAULT_STAFF_REFRESH_TTL_SEC,
+  guestTtlSec,
+  callTtlSec,
+  recordingTtlSec = 300,
+  clock = () => new Date(),
+}: TokenServiceConfig): TokenService {
   if (secret.length < MIN_SECRET_LENGTH) throw new Error(`JWT secret must be at least ${MIN_SECRET_LENGTH} characters`);
   const key = new TextEncoder().encode(secret);
 
@@ -102,6 +122,14 @@ export function makeTokenService({ secret, staffTtlSec, guestTtlSec, callTtlSec,
 
   const service: TokenService = {
     issueStaffToken: (staffId) => issue(AUDIENCE.staff, staffTtlSec, {}, String(staffId)),
+    issueStaffRefreshToken() {
+      const token = randomBytes(32).toString("base64url");
+      return {
+        token,
+        tokenHash: hashRefreshToken(token),
+        expiresAt: new Date(clock().getTime() + staffRefreshTtlSec * 1000),
+      };
+    },
     issueGuestToken: (c) => issue(AUDIENCE.guest, guestTtlSec, { call: c.callUuid, dev: c.deviceId, gn: c.guestName, gp: c.guestPhone }),
     issueCallToken: (c) => issue(AUDIENCE.call, callTtlSec, { call: c.callUuid, role: c.role, dev: c.deviceId, sid: c.staffId }),
     issueRecordingToken: (c) => issue(AUDIENCE.recording, recordingTtlSec, { call: c.callUuid, sid: c.staffId, tid: c.tokenId }),

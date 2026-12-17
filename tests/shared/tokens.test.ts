@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { SignJWT } from "jose";
-import { makeTokenService } from "../../src/shared/tokens";
+import { hashRefreshToken, makeTokenService } from "../../src/shared/tokens";
 
 const SECRET = "test-secret-test-secret-test-secret-123";
 const T0 = new Date("2026-12-07T08:00:00Z");
@@ -165,6 +165,23 @@ describe("makeTokenService", () => {
   test("two tokens for the same input differ (jti)", async () => {
     const { tokens } = setup();
     expect((await tokens.issueStaffToken(7)).token).not.toBe((await tokens.issueStaffToken(7)).token);
+  });
+
+  test("staff refresh token is opaque 256-bit base64url, hashed with SHA-256, default 7d TTL, never verifies as a JWT", async () => {
+    const { tokens } = setup();
+    const a = tokens.issueStaffRefreshToken();
+    const b = tokens.issueStaffRefreshToken();
+    expect(a.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(a.token).not.toBe(b.token);
+    expect(a.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(a.tokenHash).toBe(hashRefreshToken(a.token));
+    expect(a.expiresAt).toEqual(new Date(T0.getTime() + 7 * 86_400_000));
+    expect(await tokens.verifyStaffToken(a.token)).toBeNull();
+    expect(await tokens.verifyGuestToken(a.token)).toBeNull();
+    expect(await tokens.verifyCallToken(a.token)).toBeNull();
+
+    const custom = makeTokenService({ secret: SECRET, staffTtlSec: 900, staffRefreshTtlSec: 3600, guestTtlSec: 900, callTtlSec: 1800, clock: () => T0 });
+    expect(custom.issueStaffRefreshToken().expiresAt).toEqual(new Date(T0.getTime() + 3600_000));
   });
 });
 

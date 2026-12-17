@@ -2,6 +2,7 @@ import type { Transaction, Tx } from "../../src/repositories/types";
 import type { FakeCallRecordingRepository } from "./call-recording-repository.fake";
 import type { FakeCallSessionRepository } from "./call-session-repository.fake";
 import type { FakeRecordingConsentRepository } from "./recording-consent-repository.fake";
+import type { FakeStaffRefreshTokenRepository } from "./staff-refresh-token-repository.fake";
 import type { FakeStaffRepository } from "./staff-repository.fake";
 import type { FakeTicketRepository } from "./ticket-repository.fake";
 
@@ -18,13 +19,16 @@ type Undoable = { undo: (() => void)[] };
 export function makeFakeTransaction(repos: {
   calls?: FakeCallSessionRepository;
   staff?: FakeStaffRepository;
+  refreshTokens?: FakeStaffRefreshTokenRepository;
   consents?: FakeRecordingConsentRepository;
   tickets?: FakeTicketRepository;
   recordings?: FakeCallRecordingRepository;
   /** Gets a "tx" entry whenever a transaction starts, between the repositories' own "call:…"/"staff:…" entries. */
   journal?: string[];
 }): Transaction {
-  const logs: Undoable[] = [repos.calls, repos.staff, repos.consents, repos.tickets, repos.recordings].filter((r): r is NonNullable<typeof r> => r !== undefined);
+  const logs: Undoable[] = [repos.calls, repos.staff, repos.refreshTokens, repos.consents, repos.tickets, repos.recordings].filter(
+    (r): r is NonNullable<typeof r> => r !== undefined,
+  );
   return async (fn) => {
     repos.journal?.push("tx");
     const marks = logs.map((log) => log.undo.length);
