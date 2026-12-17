@@ -17,6 +17,7 @@
     "db:run": "bun scripts/run-sql.ts",
     "db:seed-dev-staff": "bun scripts/seed-dev-staff.ts",
     "e2e:recording": "bun scripts/e2e-recording.ts",
+    "load:calls": "bun scripts/load-calls.ts",
     "turn:up": "sh coturn/local-up.sh",
     "turn:down": "docker compose -f coturn/docker-compose.local.yml down",
     "storage:up": "sh rustfs/local-up.sh",

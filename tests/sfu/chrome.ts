@@ -23,6 +23,8 @@ export type ChromePage = { evaluate<T>(expression: string): Promise<T>; close():
 export type Chrome = {
   newPage(url: string): Promise<ChromePage>;
   close(): Promise<void>;
+  /** Synchronous last resort (process exit handlers). */
+  kill(): void;
 };
 
 export async function launchChrome(binary: string): Promise<Chrome> {
@@ -120,6 +122,9 @@ export async function launchChrome(binary: string): Promise<Chrome> {
     async close() {
       ws.close();
       await cleanup();
+    },
+    kill() {
+      proc.kill();
     },
   };
 }

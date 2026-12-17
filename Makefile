@@ -42,6 +42,28 @@ COMPOSE := IMAGE_PREFIX="$(IMAGE_PREFIX)" IMAGE_TAG="$(IMAGE_TAG)" ORACLE_IMAGE=
 
 DEV_STAFF_PASSWORD ?= DevPassword123!
 
+# Load test (scripts/load-calls.ts). Override any of these on the command line: make load-test LOAD_CALLS=50
+LOAD_BACKEND        ?= http://127.0.0.1:3000
+LOAD_LIVE_BACKEND   ?= https://wondr-api.azzban.my.id
+LOAD_CALLS          ?= 20
+LOAD_HOLD           ?= 30
+LOAD_RAMP           ?= 10
+LOAD_SFU            ?= 1
+LOAD_CONSENT        ?= 0
+LOAD_MEDIA          ?= 0
+LOAD_MEDIA_PORT     ?= 5173
+LOAD_MEDIA_PARALLEL ?= 10
+LOAD_SETUP_PARALLEL ?= 20
+LOAD_STALL_TIMEOUT  ?= 90
+LOAD_MEDIA_BROWSERS ?= 0
+LOAD_YES            ?= 0
+LOAD_DRY_RUN        ?= 0
+LOAD_ADMIN_EMAIL    ?= admin@dev.local
+LOAD_ADMIN_PASSWORD ?= $(DEV_STAFF_PASSWORD)
+LOAD_AGENT_PASSWORD ?= LoadTest\#12345
+LOAD_FLAGS          := --backend $(LOAD_BACKEND) --calls $(LOAD_CALLS) --hold $(LOAD_HOLD) --ramp $(LOAD_RAMP) \
+	$(if $(filter 1,$(LOAD_SFU)),--sfu,) $(if $(filter 1,$(LOAD_CONSENT)),--consent,) $(if $(filter 1,$(LOAD_MEDIA)),--media --media-port $(LOAD_MEDIA_PORT) --media-parallel $(LOAD_MEDIA_PARALLEL),) --setup-parallel $(LOAD_SETUP_PARALLEL) --stall-timeout $(LOAD_STALL_TIMEOUT) --media-browsers $(LOAD_MEDIA_BROWSERS) $(if $(filter 1,$(LOAD_YES)),--yes,)
+
 .DEFAULT_GOAL := help
 
 .PHONY: help \
@@ -54,6 +76,7 @@ DEV_STAFF_PASSWORD ?= DevPassword123!
 	up-oracle up-core-sim up-sfu up-coturn up-rustfs up-backend up-mock \
 	logs logs-backend logs-core-sim logs-sfu logs-coturn logs-oracle logs-rustfs logs-mock \
 	db-migrate db-status db-seed db-seed-staff \
+	load-test load-test-smoke load-test-live load-test-live-smoke load-test-live-media load-test-live-media-smoke load-cleanup load-cleanup-live load-help \
 	test typecheck
 
 ##@ Help
@@ -235,3 +258,90 @@ typecheck: ## Run TypeScript typecheck locally via Bun
 
 test: ## Run full test suite locally via Bun
 	bun test
+
+##@ Load Testing (concurrent calls, scripts/load-calls.ts)
+load-test: ## Run N concurrent calls against LOAD_BACKEND (default local). Tune with LOAD_CALLS, LOAD_HOLD, LOAD_RAMP ...
+	@LOAD_ADMIN_EMAIL='$(LOAD_ADMIN_EMAIL)' LOAD_ADMIN_PASSWORD='$(LOAD_ADMIN_PASSWORD)' LOAD_AGENT_PASSWORD='$(LOAD_AGENT_PASSWORD)' \
+		bun run load:calls -- $(LOAD_FLAGS)
+
+load-test-smoke: ## Quick sanity run: 3 calls, 20 s hold, 3 s ramp (local, or LOAD_BACKEND=...)
+	@$(MAKE) --no-print-directory load-test LOAD_CALLS=3 LOAD_HOLD=20 LOAD_RAMP=3
+
+load-test-live: ## Run the load test against the LIVE server (LOAD_LIVE_BACKEND, adds --yes). Same LOAD_* options
+	@echo "==> LIVE load test against $(LOAD_LIVE_BACKEND): creates loadagent*@load.local staff and real calls there"
+	@$(MAKE) --no-print-directory load-test LOAD_BACKEND=$(LOAD_LIVE_BACKEND) LOAD_YES=1
+
+load-test-live-smoke: ## Smoke test on the LIVE server: 3 calls, 20 s hold, 3 s ramp, SFU transports
+	@$(MAKE) --no-print-directory load-test-live LOAD_CALLS=3 LOAD_HOLD=20 LOAD_RAMP=3
+
+load-test-live-media: ## LIVE test with REAL audio: every caller/agent is a WebRTC peer in headless Chrome (LOAD_MEDIA=1). Same LOAD_* options
+	@$(MAKE) --no-print-directory load-test-live LOAD_MEDIA=1
+
+load-test-live-media-smoke: ## 3 real-audio calls on the LIVE server (checks UDP reachability, ICE/DTLS and audio flow first)
+	@$(MAKE) --no-print-directory load-test-live LOAD_MEDIA=1 LOAD_CALLS=3 LOAD_HOLD=20 LOAD_RAMP=3
+
+load-cleanup: ## Deactivate all loadagent*@load.local agents on LOAD_BACKEND (ends their stuck calls). LOAD_DRY_RUN=1 only lists
+	@LOAD_ADMIN_EMAIL='$(LOAD_ADMIN_EMAIL)' LOAD_ADMIN_PASSWORD='$(LOAD_ADMIN_PASSWORD)' \
+		bun run load:calls -- --cleanup --backend $(LOAD_BACKEND) $(if $(filter 1,$(LOAD_YES)),--yes,) $(if $(filter 1,$(LOAD_DRY_RUN)),--dry-run,)
+
+load-cleanup-live: ## Same as load-cleanup against the LIVE server (LOAD_LIVE_BACKEND, adds --yes)
+	@echo "==> LIVE cleanup on $(LOAD_LIVE_BACKEND): deactivating loadagent*@load.local"
+	@$(MAKE) --no-print-directory load-cleanup LOAD_BACKEND=$(LOAD_LIVE_BACKEND) LOAD_YES=1
+
+load-help: ## Detailed help for the load test: every option, defaults, examples and caveats
+	@printf "\n\033[1mLoad test: N concurrent calls (scripts/load-calls.ts)\033[0m\n"
+	@printf "Runs N guest callers + N agents, each doing the full call path over REST + Socket.IO:\n"
+	@printf "  guest session -> create call -> dispatch -> agent answers -> call sockets -> (consent) -> (SFU room + transports) -> hold -> end.\n"
+	@printf "Prints p50/p95/max latency per step, call outcomes, and backend/SFU CPU+RSS (local targets only).\n"
+	@printf "No real audio is sent: it measures API, signaling, DB, dispatch and SFU room/transport setup.\n"
+	@printf "\n\033[1;33mTargets\033[0m\n"
+	@printf "  \033[36m%-24s\033[0m %s\n" "load-test" "N calls against LOAD_BACKEND (default $(LOAD_BACKEND))"
+	@printf "  \033[36m%-24s\033[0m %s\n" "load-test-smoke" "3 calls, hold 20 s, ramp 3 s"
+	@printf "  \033[36m%-24s\033[0m %s\n" "load-test-live" "same as load-test against LOAD_LIVE_BACKEND ($(LOAD_LIVE_BACKEND)), passes --yes"
+	@printf "  \033[36m%-24s\033[0m %s\n" "load-test-live-smoke" "3-call smoke test on the live server"
+	@printf "  \033[36m%-24s\033[0m %s\n" "load-test-live-media" "LIVE test with REAL audio (WebRTC peers in headless Chrome, LOAD_MEDIA=1)"
+	@printf "  \033[36m%-24s\033[0m %s\n" "load-test-live-media-smoke" "3 real-audio calls on the live server"
+	@printf "  \033[36m%-24s\033[0m %s\n" "load-cleanup" "deactivate all loadagent*@load.local on LOAD_BACKEND (LOAD_DRY_RUN=1 = list only)"
+	@printf "  \033[36m%-24s\033[0m %s\n" "load-cleanup-live" "same against LOAD_LIVE_BACKEND, passes --yes"
+	@printf "\n\033[1;33mOptions (make VAR=value)\033[0m\n"
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_CALLS" "$(LOAD_CALLS)" "Concurrent calls. Needs one agent per call (created as loadagent<i>@load.local)."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_HOLD" "$(LOAD_HOLD)" "Seconds ALL calls stay up together; the timer starts once the last call connects."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_RAMP" "$(LOAD_RAMP)" "Seconds over which the call starts are spread (0 = all at once)."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_SFU" "$(LOAD_SFU)" "1 = also create the mediasoup room + send/recv transports per side."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_CONSENT" "$(LOAD_CONSENT)" "1 = caller answers the recording consent prompt (GIVEN)."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_MEDIA" "$(LOAD_MEDIA)" "1 = real WebRTC audio both ways (Chrome for Testing required; implies SFU transports)."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_MEDIA_PORT" "$(LOAD_MEDIA_PORT)" "Local port of the media page; http://localhost:<port> must be in the server's CORS_ORIGINS."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_MEDIA_PARALLEL" "$(LOAD_MEDIA_PARALLEL)" "How many peers start their WebRTC connection at the same time (protects Chrome from overload)."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_SETUP_PARALLEL" "$(LOAD_SETUP_PARALLEL)" "Agent accounts created/logged in at the same time before the calls start (setup speed)."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_STALL_TIMEOUT" "$(LOAD_STALL_TIMEOUT)" "Seconds without any progress before the run aborts itself and cleans up (0 = never)."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_MEDIA_BROWSERS" "$(LOAD_MEDIA_BROWSERS)" "Chrome processes hosting the peers (0 = auto, one per 25 calls). One Chrome opens one WebSocket handshake at a time and caps sockets/peer connections."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_BACKEND" "$(LOAD_BACKEND)" "Target API origin for load-test."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_LIVE_BACKEND" "$(LOAD_LIVE_BACKEND)" "Target API origin for load-test-live."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_YES" "$(LOAD_YES)" "1 = confirm a non-local target (required by the script; load-test-live sets it)."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_DRY_RUN" "$(LOAD_DRY_RUN)" "1 = load-cleanup only lists the load agents, changes nothing."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_ADMIN_EMAIL" "$(LOAD_ADMIN_EMAIL)" "ADMIN login used only to create/reuse the load agents."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_ADMIN_PASSWORD" "(default: DEV_STAFF_PASSWORD)" "Admin password. Prefer setting it in the environment, not on the command line."
+	@printf "  \033[36m%-22s\033[0m %-34s %s\n" "LOAD_AGENT_PASSWORD" "(default: built-in)" "Password given to the loadagent* accounts."
+	@printf "\n\033[1;33mExamples\033[0m\n"
+	@printf "  make load-test-smoke                                  # local sanity check\n"
+	@printf "  make load-test LOAD_CALLS=50 LOAD_HOLD=60 LOAD_RAMP=15\n"
+	@printf "  make load-test-live-smoke                             # 3 calls on the live server\n"
+	@printf "  make load-test-live LOAD_CALLS=20 LOAD_CONSENT=1\n"
+	@printf "  make load-test-live-media-smoke                       # 3 calls with real audio\n"
+	@printf "  make load-test-live-media LOAD_CALLS=30 LOAD_HOLD=60 LOAD_CONSENT=1   # real audio + recording pipeline\n"
+	@printf "  make load-cleanup-live LOAD_DRY_RUN=1                 # list the load agents first\n"
+	@printf "  make load-cleanup-live                                # then deactivate them\n"
+	@printf "  LOAD_ADMIN_PASSWORD='...' make load-test-live LOAD_CALLS=30\n"
+	@printf "\n\033[1;33mCaveats\033[0m\n"
+	@printf "  - Live runs create loadagent*@load.local staff + real call records; those agents compete with real agents for dispatch.\n"
+	@printf "    Prefer staging or a quiet window. Run make load-cleanup-live afterwards (soft-deactivates them; the next load test reactivates them).\n"
+	@printf "  - Everything comes from one IP: raise RATE_LIMIT_GUEST_SESSION_PER_IP, RATE_LIMIT_STAFF_LOGIN_PER_IP and\n"
+	@printf "    RATE_LIMIT_SIGNALING_HANDSHAKE_PER_IP on the server above ~30 calls (and put them back afterwards).\n"
+	@printf "  - LOAD_MEDIA=1: all peers run in headless Chrome on THIS machine, so its CPU/RAM and its upload bandwidth (~40 kbit/s per leg,\n"
+	@printf "    2 legs per call) are the limit; packet loss reported as \"uplink\" above a few %% is usually this machine, not the SFU.\n"
+	@printf "    The SFU UDP range (SFU_RTC_PORT..) must be open from here; otherwise calls fail with \"media transport stuck\".\n"
+	@printf "    LOAD_CONSENT=1 together with LOAD_MEDIA=1 also exercises recording (SFU Ogg + ffmpeg merge, encrypt, RustFS upload).\n"
+	@printf "  - Ctrl+C stops cleanly: it ends the calls in flight, takes the agents offline and prints the errors. Press it twice to quit at once.\n"
+	@printf "  - One agent handles one call at a time, so concurrency = number of agents = LOAD_CALLS.\n"
+	@printf "  - CPU/memory sampling only works for a local target; watch the server (docker stats / monitoring) for live runs.\n"
+	@printf "  - Exit code is non-zero when any call failed.\n\n"
