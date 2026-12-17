@@ -2,21 +2,21 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Router } from "express";
 import type { Server } from "node:http";
 import { makeCallController, type CallController } from "../../src/controllers/call.controller";
-import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
 import { makeCallRoutes } from "../../src/routes/call.routes";
 import { notFound } from "../../src/shared/app-error";
-import type { CallUseCases } from "../../src/use-cases/call.use-cases";
+import type { CallUseCases, StaffCallSummary } from "../../src/use-cases/call.use-cases";
 import { setupLogger } from "../../src/shared/logger";
 import { makeAuthKit } from "../policies/auth-fakes";
 import { FAKE_SESSION, fakeRealtime } from "./fake-realtime";
 import { listen, send } from "./test-server";
 
 const T0 = new Date("2026-12-02T08:00:00Z");
-const CALL: CallSessionSummary = {
+const CALL: StaffCallSummary = {
   id: 42,
   uuid: "SIM-CALL-03",
   callerType: "GUEST",
   customerId: null,
+  customer: null,
   deviceId: "dev-2",
   guestName: "Budi",
   guestPhone: null,
@@ -36,6 +36,22 @@ const CALL: CallSessionSummary = {
   candidateType: "RELAY",
 };
 
+const VERIFIED_CALL: StaffCallSummary = {
+  ...CALL,
+  uuid: "SIM-CALL-VERIFIED",
+  customerId: 3,
+  verificationStatus: "VERIFIED",
+  verifiedBy: 7,
+  verifiedAt: T0,
+  customer: {
+    id: 3,
+    cif: "SIM-CIF-03",
+    wondrUserId: "SIM-USER-03",
+    fullName: "Maya Sari",
+    phone: "080000000003",
+  },
+};
+
 /** Records what the controller passed to each use case. */
 const seen: unknown[][] = [];
 const record =
@@ -50,10 +66,11 @@ const fakeUseCases: Pick<CallUseCases, keyof CallController> = {
   getQueuePosition: record("getQueuePosition", { status: "QUEUED" as const, position: 2 }),
   cancelCall: record("cancelCall", CALL),
   hangUpCall: record("hangUpCall", CALL),
-  listCalls: record("listCalls", { items: [CALL], page: 1, pageSize: 20, total: 1 }),
+  listCalls: record("listCalls", { items: [CALL, VERIFIED_CALL], page: 1, pageSize: 20, total: 2 }),
   async getCall({ uuid }) {
-    if (uuid !== CALL.uuid) throw notFound("Call not found");
-    return CALL;
+    if (uuid === CALL.uuid) return CALL;
+    if (uuid === VERIFIED_CALL.uuid) return VERIFIED_CALL;
+    throw notFound("Call not found");
   },
   listCallEvents: record("listCallEvents", []),
   answerCall: record("answerCall", CALL),
@@ -195,13 +212,25 @@ describe("caller routes", () => {
 });
 
 describe("staff routes", () => {
-  test("detail requires staff and omits the internal id", async () => {
+  test("detail requires staff, omits the internal id, and includes resolved customer identity when linked", async () => {
     expect((await call("GET", "/api/calls/SIM-CALL-03")).status).toBe(401);
     const { status, body } = await call("GET", "/api/calls/SIM-CALL-03", { as: "agent" });
     expect(status).toBe(200);
     expect(body.data.uuid).toBe("SIM-CALL-03");
     expect(body.data.id).toBeUndefined();
     expect(body.data.candidateType).toBe("RELAY");
+    expect(body.data.customer).toBeNull();
+
+    const verified = await call("GET", "/api/calls/SIM-CALL-VERIFIED", { as: "agent" });
+    expect(verified.status).toBe(200);
+    expect(verified.body.data.customer).toEqual({
+      id: 3,
+      cif: "SIM-CIF-03",
+      fullName: "Maya Sari",
+      phone: "080000000003",
+      hasWondrAccount: true,
+    });
+    expect(verified.body.data.customer).not.toHaveProperty("wondrUserId");
   });
 
   test("unknown call is 404", async () => {

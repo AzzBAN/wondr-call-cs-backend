@@ -2899,6 +2899,7 @@ components:
         - uuid
         - callerType
         - customerId
+        - customer
         - deviceId
         - guestName
         - guestPhone
@@ -2920,6 +2921,11 @@ components:
         uuid: { type: string, maxLength: 26 }
         callerType: { $ref: "#/components/schemas/CallerType" }
         customerId: { type: integer, nullable: true }
+        customer:
+          allOf:
+            - $ref: "#/components/schemas/Customer"
+          nullable: true
+          description: "Resolved customer profile when the call is linked to a customer (LOGGED_IN or VERIFIED); null for an unverified guest."
         deviceId: { type: string }
         guestName: { type: string, nullable: true }
         guestPhone: { type: string, nullable: true }

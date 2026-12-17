@@ -10,7 +10,7 @@ import {
 import type { CallEventView } from "../entities/call/call-session.events";
 import { CARD_BLOCK_REASONS, type CardSummary } from "../gateways/core-banking/core-banking.client";
 import type { IceCredentials } from "../shared/ice-servers";
-import type { CardBlocked, IncomingCall, QueuePosition, VerificationOutcome } from "../use-cases/call.use-cases";
+import type { CardBlocked, IncomingCall, QueuePosition, StaffCallSummary, VerificationOutcome } from "../use-cases/call.use-cases";
 import type { AgentIncomingCall, RealtimeSession } from "../use-cases/realtime.use-cases";
 import { toCustomerResponse, type CustomerResponse } from "./customer.dto";
 
@@ -83,10 +83,12 @@ export type ReportFraudBody = z.infer<typeof ReportFraudBody>;
 // ---- Responses
 
 /** For the staff dashboard. The internal row id stays inside; `uuid` is the public id. */
-export type CallResponse = Omit<CallSessionSummary, "id">;
+export type CallResponse = Omit<CallSessionSummary, "id"> & {
+  customer: CustomerResponse | null;
+};
 
-export function toCallResponse({ id: _id, ...rest }: CallSessionSummary): CallResponse {
-  return rest;
+export function toCallResponse({ id: _id, customer, ...rest }: StaffCallSummary): CallResponse {
+  return { ...rest, customer: customer ? toCustomerResponse(customer) : null };
 }
 
 /** For the caller's app: no agent ids, notes or verification internals. */

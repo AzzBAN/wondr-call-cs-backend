@@ -3,22 +3,23 @@ import { Router } from "express";
 import type { Server } from "node:http";
 import { makeCallController } from "../../src/controllers/call.controller";
 import { makeRealtimeController } from "../../src/controllers/realtime.controller";
-import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
 import { makeCallRoutes } from "../../src/routes/call.routes";
 import { makeTurnRoutes } from "../../src/routes/realtime.routes";
 import { notFound } from "../../src/shared/app-error";
 import { setupLogger } from "../../src/shared/logger";
-import type { CallUseCases } from "../../src/use-cases/call.use-cases";
-import type { SessionActor } from "../../src/use-cases/realtime.use-cases";
+import type { CallUseCases, StaffCallSummary } from "../../src/use-cases/call.use-cases";
+import type { RealtimeUseCases, SessionActor } from "../../src/use-cases/realtime.use-cases";
 import { makeAuthKit, T0 } from "../policies/auth-fakes";
 import { FAKE_SESSION } from "./fake-realtime";
 import { listen, send } from "./test-server";
 
 // POST /api/calls/:uuid/session and GET /api/turn-credentials: real policies and tokens, fake use cases.
 
-const CALL: CallSessionSummary = {
-  id: 42, uuid: "SIM-CALL-03", callerType: "GUEST", customerId: null, deviceId: "dev-2", guestName: "Budi", guestPhone: null,
-  callReason: "GENERAL", verificationStatus: "UNVERIFIED", failedVerifications: 0, verifiedBy: null, verifiedAt: null,
+const CALL: StaffCallSummary = {
+  id: 42, uuid: "SIM-CALL-03", callerType: "GUEST", customerId: 3,
+  customer: { id: 3, cif: "SIM-CIF-03", wondrUserId: "SIM-USER-03", fullName: "Maya Sari", phone: "080000000003" },
+  deviceId: "dev-2", guestName: "Budi", guestPhone: null,
+  callReason: "GENERAL", verificationStatus: "VERIFIED", failedVerifications: 0, verifiedBy: 7, verifiedAt: T0,
   agentId: 7, status: "ONGOING", queuedAt: T0, answeredAt: T0, endedAt: null, durationSec: null, endedBy: null,
   agentNotes: "secret note", candidateType: "RELAY",
 };
@@ -40,11 +41,11 @@ beforeAll(async () => {
   tokens.callerCall = (await kit.tokens.issueCallToken({ callUuid: "SIM-CALL-03", role: "CALLER", deviceId: "dev-2", staffId: null })).token;
   tokens.agentCall = (await kit.tokens.issueCallToken({ callUuid: "SIM-CALL-03", role: "AGENT", deviceId: `staff-${agentId}`, staffId: agentId })).token;
   const realtime = makeRealtimeController({
-    async createCallSession({ actor, uuid }) {
+    createCallSession: (async ({ actor, uuid }: { actor: SessionActor; uuid: string }) => {
       asked.push({ name: "createCallSession", actor, uuid });
       if (uuid !== CALL.uuid) throw notFound("Call not found");
       return { call: CALL, session: FAKE_SESSION };
-    },
+    }) as RealtimeUseCases["createCallSession"],
     async getTurnCredentials({ actor }) {
       asked.push({ name: "getTurnCredentials", actor });
       return { iceServers: FAKE_SESSION.iceServers, iceExpiresAt: FAKE_SESSION.iceExpiresAt };
@@ -73,10 +74,18 @@ describe("POST /api/calls/:uuid/session", () => {
     expect(asked.at(-1)!.actor.type).toBe("CALLER");
   });
 
-  test("the agent gets the staff view of the call and acts as AGENT with the id from the token", async () => {
+  test("the agent gets the staff view of the call (including resolved customer) and acts as AGENT with the id from the token", async () => {
     const res = await send(base, "POST", "/api/calls/SIM-CALL-03/session", { token: tokens.agent });
     expect(res.status).toBe(200);
-    expect((res.body.data as { call: { agentNotes: string } }).call.agentNotes).toBe("secret note");
+    const data = res.body.data as { call: { agentNotes: string; customer: Record<string, unknown> | null } };
+    expect(data.call.agentNotes).toBe("secret note");
+    expect(data.call.customer).toEqual({
+      id: 3,
+      cif: "SIM-CIF-03",
+      fullName: "Maya Sari",
+      phone: "080000000003",
+      hasWondrAccount: true,
+    });
     expect(asked.at(-1)).toEqual({ name: "createCallSession", actor: { type: "AGENT", agentId }, uuid: "SIM-CALL-03" });
   });
 

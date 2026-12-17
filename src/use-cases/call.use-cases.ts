@@ -1,4 +1,6 @@
-import type { ActiveCallRef, CallSessionRepository, ListCallSessionsParams } from "../repositories/call-sessions.repo";
+import type { ActiveCallRef, CallSessionRepository, ListCallSessionsParams, StaffCallSummary } from "../repositories/call-sessions.repo";
+
+export type { StaffCallSummary } from "../repositories/call-sessions.repo";
 import type { CustomerRepository } from "../repositories/customers.repo";
 import type { StaffRepository } from "../repositories/staff.repo";
 import type { Transaction, Tx } from "../repositories/types";
@@ -105,7 +107,7 @@ export type CallSideInput = { uuid: string; role: CallSide };
 
 /** What the agent's screen-pop needs when a call rings (PRD §5.2.B). Open tickets are not included. */
 export type IncomingCall = {
-  call: CallSessionSummary;
+  call: StaffCallSummary;
   /** Transaction hint the app sent (PRD §7.2); empty when none. */
   context: CallContext;
   /** BLOCK_CARD and FRAUD_REPORT calls jump the queue (rule #13). */
@@ -140,13 +142,13 @@ export interface CallUseCases {
 
   // ---- agent (dashboard)
   /** The ringing agent picks up. */
-  answerCall(input: AgentCallInput): Promise<CallSessionSummary>;
+  answerCall(input: AgentCallInput): Promise<StaffCallSummary>;
   /** The ringing agent declines; the call goes back to the queue. */
-  rejectCall(input: AgentCallInput): Promise<CallSessionSummary>;
+  rejectCall(input: AgentCallInput): Promise<StaffCallSummary>;
   /** The agent ends the conversation, optionally writing notes. The agent goes to WRAP_UP. */
-  endCall(input: AgentCallInput & { notes?: string }): Promise<CallSessionSummary>;
+  endCall(input: AgentCallInput & { notes?: string }): Promise<StaffCallSummary>;
   /** Agent notes, during the call or after it ended normally. */
-  updateCallNotes(input: AgentCallInput & { notes: string }): Promise<CallSessionSummary>;
+  updateCallNotes(input: AgentCallInput & { notes: string }): Promise<StaffCallSummary>;
   /**
    * Guest verification (spec §8 steps 3-5). The answers go to core banking only; they are never
    * stored, logged or put in an event.
@@ -161,11 +163,11 @@ export interface CallUseCases {
    */
   blockCard(input: AgentCallInput & { cardId: number; reason: CardBlockReason }): Promise<CardBlocked>;
   /** Records a fraud report (FRAUD_REPORTED event) for a logged-in or verified caller. */
-  reportFraud(input: AgentCallInput & { summary: string }): Promise<CallSessionSummary>;
+  reportFraud(input: AgentCallInput & { summary: string }): Promise<StaffCallSummary>;
 
   // ---- supervisor / admin
   /** PRD §3.2: QUEUED or RINGING call -> CANCELLED by SYSTEM, event actor SUPERVISOR. A ringing agent is freed. */
-  cancelCallAsSupervisor(input: StaffActorInput & { uuid: string }): Promise<CallSessionSummary>;
+  cancelCallAsSupervisor(input: StaffActorInput & { uuid: string }): Promise<StaffCallSummary>;
   /**
    * PRD §5.3.4, one transaction. No active call: the agent goes OFFLINE (BUSY included). Ringing call: back to
    * the queue, agent OFFLINE. Ongoing call: 409 unless `endActiveCall`, then the call is FAILED and the agent
@@ -175,9 +177,9 @@ export interface CallUseCases {
 
   // ---- staff reads
   /** GET /api/calls: paged list for the staff dashboard, newest first. */
-  listCalls(params: ListCallSessionsParams): Promise<Page<CallSessionSummary>>;
+  listCalls(params: ListCallSessionsParams): Promise<Page<StaffCallSummary>>;
   /** One call for the staff dashboard. Throws 404 when unknown. */
-  getCall(input: { uuid: string }): Promise<CallSessionSummary>;
+  getCall(input: { uuid: string }): Promise<StaffCallSummary>;
   /** Audit trail of one call, oldest first. Throws 404 when the call is unknown. */
   listCallEvents(input: { uuid: string }): Promise<CallEventView[]>;
 
@@ -345,10 +347,16 @@ export function makeCallUseCases({
     return { cif: customer!.cif.value, callUuid: call.uuid.value, employeeCode };
   }
 
-  async function getCall({ uuid }: { uuid: string }): Promise<CallSessionSummary> {
+  async function getCall({ uuid }: { uuid: string }): Promise<StaffCallSummary> {
     const call = await callSessionRepository.findSummaryByUuid(CallUuid.of(uuid).value);
     if (!call) throw notFound("Call not found");
     return call;
+  }
+
+  /** Attaches the linked customer summary outside the write transaction (0 queries for unverified guests). */
+  async function withCustomer(call: CallSessionSummary): Promise<StaffCallSummary> {
+    const customer = call.customerId === null ? null : await customerRepository.findSummaryById(call.customerId);
+    return { ...call, customer };
   }
 
   /**
@@ -461,28 +469,32 @@ export function makeCallUseCases({
 
     // ---- agent (dashboard)
 
-    answerCall({ agentId, uuid }) {
-      return changeCall(uuid, (call) => call.answer(agentId, clock()));
+    async answerCall({ agentId, uuid }) {
+      return withCustomer(await changeCall(uuid, (call) => call.answer(agentId, clock())));
     },
 
-    rejectCall({ agentId, uuid }) {
-      return changeCall(uuid, async (call, tx, unit) => {
-        const now = clock();
-        call.reject(agentId, now);
-        await releaseAgent(tx, unit, agentId, "RING_ENDED", now);
-      });
+    async rejectCall({ agentId, uuid }) {
+      return withCustomer(
+        await changeCall(uuid, async (call, tx, unit) => {
+          const now = clock();
+          call.reject(agentId, now);
+          await releaseAgent(tx, unit, agentId, "RING_ENDED", now);
+        }),
+      );
     },
 
-    endCall({ agentId, uuid, notes }) {
-      return changeCall(uuid, async (call, tx, unit) => {
-        const now = clock();
-        call.endByAgent(agentId, now, notes);
-        await releaseAgent(tx, unit, agentId, "CONVERSATION_OVER", now);
-      });
+    async endCall({ agentId, uuid, notes }) {
+      return withCustomer(
+        await changeCall(uuid, async (call, tx, unit) => {
+          const now = clock();
+          call.endByAgent(agentId, now, notes);
+          await releaseAgent(tx, unit, agentId, "CONVERSATION_OVER", now);
+        }),
+      );
     },
 
-    updateCallNotes({ agentId, uuid, notes }) {
-      return changeCall(uuid, (call) => call.updateNotes(agentId, notes));
+    async updateCallNotes({ agentId, uuid, notes }) {
+      return withCustomer(await changeCall(uuid, (call) => call.updateNotes(agentId, notes)));
     },
 
     async verifyCaller({ agentId, uuid, answers }) {
@@ -562,18 +574,20 @@ export function makeCallUseCases({
       return { cardId, blockRef: block.blockRef, blockedAt: block.blockedAt };
     },
 
-    reportFraud({ agentId, uuid, summary }) {
-      return changeCall(uuid, (call) => call.recordFraudReported(agentId, summary, clock()));
+    async reportFraud({ agentId, uuid, summary }) {
+      return withCustomer(await changeCall(uuid, (call) => call.recordFraudReported(agentId, summary, clock())));
     },
 
     // ---- supervisor / admin
 
-    cancelCallAsSupervisor({ staffId, uuid }) {
-      return changeCall(uuid, async (call, tx, unit) => {
-        const now = clock();
-        const ringingAgent = call.cancelBySupervisor(staffId, now);
-        await releaseAgent(tx, unit, ringingAgent, "RING_ENDED", now);
-      });
+    async cancelCallAsSupervisor({ staffId, uuid }) {
+      return withCustomer(
+        await changeCall(uuid, async (call, tx, unit) => {
+          const now = clock();
+          const ringingAgent = call.cancelBySupervisor(staffId, now);
+          await releaseAgent(tx, unit, ringingAgent, "RING_ENDED", now);
+        }),
+      );
     },
 
     forceAgentOffline({ actor, agentId, endActiveCall }) {
@@ -616,7 +630,7 @@ export function makeCallUseCases({
     async getIncomingCall({ uuid }) {
       const call = await getCall({ uuid });
       const events = await callSessionRepository.listEvents(call.id);
-      const customer = call.customerId === null ? null : await customerRepository.findSummaryById(call.customerId);
+      const customer = call.customer;
       return {
         call,
         context: parseCallContext(events.find((e) => e.type === "CREATED")?.detail ?? null),

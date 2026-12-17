@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { io as ioClient, type Socket as ClientSocket } from "socket.io-client";
-import type { CallSessionSummary, CallStatus, ConsentDecision } from "../../src/entities/call/call-session.entity";
+import type { CallStatus, ConsentDecision } from "../../src/entities/call/call-session.entity";
+import type { StaffCallSummary } from "../../src/use-cases/call.use-cases";
 import type { StaffSummary } from "../../src/entities/staff/staff.entity";
 import { makeAgentPresence } from "../../src/shared/agent-presence";
 import { conflict, notFound } from "../../src/shared/app-error";
@@ -23,12 +24,13 @@ const GRACE_MS = 45_000;
 const OFFLINE_GRACE_MS = 15_000;
 const LINGER_MS = 60_000;
 
-function sampleCall(overrides: Partial<CallSessionSummary> = {}): CallSessionSummary {
+function sampleCall(overrides: Partial<StaffCallSummary> = {}): StaffCallSummary {
   return {
     id: 101,
     uuid: "CALL-01",
     callerType: "AUTHENTICATED",
     customerId: 7,
+    customer: { id: 7, cif: "CIF001", wondrUserId: "w-7", fullName: "Budi Santoso", phone: "08123456789" },
     deviceId: "dev-caller-1",
     guestName: null,
     guestPhone: null,
@@ -80,7 +82,7 @@ type HarnessOptions = {
   trustProxyHops?: number;
   handshakeRateLimit?: { limit: number; windowMs: number };
   eventRateLimit?: { limit: number; windowMs: number };
-  calls?: Map<string, CallSessionSummary>;
+  calls?: Map<string, StaffCallSummary>;
   staff?: Map<number, StaffSummary>;
   queuePositions?: { uuid: string; position: number }[];
   consentByCall?: Map<string, ConsentState>;
@@ -98,7 +100,7 @@ async function createHarness(opts: HarnessOptions = {}) {
   const appEvents = makeEventBus<AppEvent>();
   const agentPresence = makeAgentPresence({ graceMs: OFFLINE_GRACE_MS, clock });
 
-  const calls = opts.calls ?? new Map<string, CallSessionSummary>([["CALL-01", sampleCall()]]);
+  const calls = opts.calls ?? new Map<string, StaffCallSummary>([["CALL-01", sampleCall()]]);
   const staff = opts.staff ?? new Map<number, StaffSummary>([[10, sampleStaff()]]);
   let queuePositions = opts.queuePositions ?? [];
   const consentByCall = opts.consentByCall ?? new Map<string, ConsentState>();
@@ -135,6 +137,11 @@ async function createHarness(opts: HarnessOptions = {}) {
       },
     },
     callUseCases: {
+      async getCall({ uuid }) {
+        const c = calls.get(uuid);
+        if (!c) throw notFound("Call not found");
+        return c;
+      },
       async listQueuePositions() {
         log.push("listQueuePositions");
         return [...queuePositions];
@@ -147,7 +154,7 @@ async function createHarness(opts: HarnessOptions = {}) {
         log.push(`failCall:${uuid}:${reason}`);
         const c = calls.get(uuid);
         if (!c || c.status !== "ONGOING") return null;
-        const updated: CallSessionSummary = { ...c, status: "FAILED", endedAt: clock(), endedBy: "SYSTEM" };
+        const updated: StaffCallSummary = { ...c, status: "FAILED", endedAt: clock(), endedBy: "SYSTEM" };
         calls.set(uuid, updated);
         return updated;
       },
@@ -432,7 +439,7 @@ describe("handshake authentication & rate limiting", () => {
   });
 
   test("rejects call token for unknown call, wrong device, or finished call past linger", async () => {
-    const calls = new Map<string, CallSessionSummary>([
+    const calls = new Map<string, StaffCallSummary>([
       ["CALL-01", sampleCall()],
       ["CALL-OLD", sampleCall({ uuid: "CALL-OLD", status: "ENDED", endedAt: new Date(T0.getTime() - LINGER_MS - 5_000) })],
     ]);
@@ -490,7 +497,7 @@ describe("handshake authentication & rate limiting", () => {
 
 describe("call socket initial state & caller-safe filtering", () => {
   test("QUEUED caller receives caller-safe call_state (no agentNotes/agentId) and initial queue_position", async () => {
-    const calls = new Map<string, CallSessionSummary>([
+    const calls = new Map<string, StaffCallSummary>([
       ["CALL-Q", sampleCall({ uuid: "CALL-Q", status: "QUEUED", agentId: null, answeredAt: null, agentNotes: "do-not-leak" })],
     ]);
     const h = await createHarness({ calls, queuePositions: [{ uuid: "CALL-Q", position: 3 }] });
@@ -557,6 +564,13 @@ describe("call socket initial state & caller-safe filtering", () => {
 
     expect(agentStates[0]?.agentNotes).toBe("internal secret note");
     expect(agentStates[0]?.agentId).toBe(10);
+    expect(agentStates[0]?.customer).toEqual({
+      id: 7,
+      cif: "CIF001",
+      fullName: "Budi Santoso",
+      phone: "08123456789",
+      hasWondrAccount: true,
+    });
     expect(peerEvents.find((p) => p.role === "CALLER")).toEqual({ role: "CALLER", signaling: "CONNECTED", media: "UNKNOWN" });
   });
 });
@@ -714,7 +728,7 @@ describe("media signaling events, consent, validation & per-socket rate limit", 
   });
 
   test("media events are rejected with CONFLICT while call is not ONGOING", async () => {
-    const calls = new Map<string, CallSessionSummary>([
+    const calls = new Map<string, StaffCallSummary>([
       ["CALL-Q", sampleCall({ uuid: "CALL-Q", status: "QUEUED", agentId: null, answeredAt: null })],
     ]);
     const h = await createHarness({ calls });
@@ -802,7 +816,7 @@ describe("event bus broadcasts", () => {
     const queued = sampleCall({ uuid: "CALL-R1", status: "QUEUED", agentId: null, answeredAt: null });
     const ringing = { ...queued, status: "RINGING" as CallStatus, agentId: 10 };
     const cancelled = { ...queued, status: "CANCELLED" as CallStatus, agentId: null, endedAt: clockDate(10_000), endedBy: "CALLER" as const };
-    const calls = new Map<string, CallSessionSummary>([["CALL-R1", ringing]]);
+    const calls = new Map<string, StaffCallSummary>([["CALL-R1", ringing]]);
     const h = await createHarness({ calls });
     activeCleanup = h.cleanup;
 
@@ -810,25 +824,39 @@ describe("event bus broadcasts", () => {
     const agentSock = await h.connectReady(staffToken);
 
     const incoming: { call: { uuid: string } }[] = [];
-    const callStates: { uuid: string; status: string }[] = [];
+    const callStates: { uuid: string; status: string; customer?: Record<string, unknown> | null }[] = [];
     agentSock.on("incoming_call", (i: { call: { uuid: string } }) => incoming.push(i));
-    agentSock.on("call_state", (s: { uuid: string; status: string }) => callStates.push(s));
+    agentSock.on("call_state", (s: { uuid: string; status: string; customer?: Record<string, unknown> | null }) => callStates.push(s));
 
     h.appEvents.publish({ type: "CALL_CHANGED", cause: "RINGING", call: ringing });
     await until(() => incoming.length === 1 && callStates.length === 1, "ringing push to agent");
     expect(incoming[0]?.call.uuid).toBe("CALL-R1");
+    expect(callStates[0]?.customer).toEqual({
+      id: 7,
+      cif: "CIF001",
+      fullName: "Budi Santoso",
+      phone: "08123456789",
+      hasWondrAccount: true,
+    });
 
     // Caller cancels while ringing -> agentId becomes null, yet agent still receives CANCELLED call_state!
     calls.set("CALL-R1", cancelled);
     h.appEvents.publish({ type: "CALL_CHANGED", cause: "CANCELLED", call: cancelled });
     await until(() => callStates.some((s) => s.status === "CANCELLED"), "cancelled call_state to previously-ringing agent");
     expect(callStates.at(-1)?.status).toBe("CANCELLED");
+    expect(callStates.at(-1)?.customer).toEqual({
+      id: 7,
+      cif: "CIF001",
+      fullName: "Budi Santoso",
+      phone: "08123456789",
+      hasWondrAccount: true,
+    });
   });
 
   test("ANSWERED sends consent_prompt to CALLER only; CARD_BLOCKED, TICKET_CREATED, AGENT_CHANGED and queue_position fan out correctly", async () => {
     const queued1 = sampleCall({ uuid: "CALL-Q1", status: "QUEUED", agentId: null, answeredAt: null });
     const queued2 = sampleCall({ uuid: "CALL-Q2", status: "QUEUED", deviceId: "dev-caller-2", agentId: null, answeredAt: null });
-    const calls = new Map<string, CallSessionSummary>([
+    const calls = new Map<string, StaffCallSummary>([
       ["CALL-Q1", queued1],
       ["CALL-Q2", queued2],
     ]);
@@ -870,14 +898,14 @@ describe("event bus broadcasts", () => {
 
     // CALL-Q1 starts RINGING -> CALL-Q2 moves from position 2 to position 1!
     h.setQueuePositions([{ uuid: "CALL-Q2", position: 1 }]);
-    const ringing1: CallSessionSummary = { ...queued1, status: "RINGING", agentId: 10 };
+    const ringing1: StaffCallSummary = { ...queued1, status: "RINGING", agentId: 10 };
     calls.set("CALL-Q1", ringing1);
     h.appEvents.publish({ type: "CALL_CHANGED", cause: "RINGING", call: ringing1 });
 
     await until(() => c2Positions.some((p) => p.position === 1), "c2 queue_position updated to 1");
 
     // CALL-Q1 ANSWERED -> CALLER gets consent_prompt.
-    const ongoing1: CallSessionSummary = { ...ringing1, status: "ONGOING", answeredAt: clockDate(5_000) };
+    const ongoing1: StaffCallSummary = { ...ringing1, status: "ONGOING", answeredAt: clockDate(5_000) };
     calls.set("CALL-Q1", ongoing1);
     h.appEvents.publish({ type: "CALL_CHANGED", cause: "ANSWERED", call: ongoing1 });
     await until(() => c1Prompts.length === 1, "consent_prompt on ANSWERED");

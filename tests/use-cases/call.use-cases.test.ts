@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Tx } from "../../src/repositories/types";
 import { CallSession } from "../../src/entities/call/call-session.entity";
 import { AgentNotAssigned, CallerNotVerified, InvalidCallTransition, VerificationLimitReached } from "../../src/entities/call/call.errors";
+import { toCustomerSummary } from "../../src/entities/customer/customer.entity";
 import { NotAnAgent } from "../../src/entities/staff/staff.errors";
 import { Staff } from "../../src/entities/staff/staff.entity";
 import type { CardSummary, CoreBankingClient, VerifyCustomerResult } from "../../src/gateways/core-banking/core-banking.client";
@@ -51,8 +52,12 @@ function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedEmergencyM
   const journal: string[] = [];
   callSessionRepository.journal = journal;
   staffRepository.journal = journal;
-  // Dispatch's SQL joins AGENT and CALL_EVENT; the fakes ask each other the same questions.
+  // Dispatch's SQL joins AGENT and CALL_EVENT, and staff call reads LEFT JOIN CUSTOMER.
   callSessionRepository.availableAgentIds = () => staffRepository.availableAgentIds();
+  callSessionRepository.customerById = (id) => {
+    const found = [...customerRepository.rows.values()].find((c) => c.id === id);
+    return found ? toCustomerSummary(found) : null;
+  };
   staffRepository.hasRejected = (callId, agentId, since) => callSessionRepository.hasRejected(callId, agentId, since);
   const transaction = makeFakeTransaction({ calls: callSessionRepository, staff: staffRepository, journal });
   const clock = opts.now ?? (() => T0);
@@ -300,23 +305,34 @@ describe("verifyCaller (spec §8)", () => {
     expect(core.calls).toEqual([]);
   });
 
-  test("match links the call to the upserted customer", async () => {
-    const { startCall, verifyCaller, repo, core, customerRepository } = make();
+  test("match links the call to the upserted customer and staff reads/writes return customer identity", async () => {
+    const { startCall, verifyCaller, getCall, listCalls, updateCallNotes, repo, core, customerRepository } = make();
     const call = await startCall({ caller: GUEST, callReason: "BLOCK_CARD" });
     repo.answered(call.uuid, AGENT);
-    core.verifyResults = [{ match: true, cif: "SIM-CIF-02", wondrUserId: null, fullName: "Andi Pratama", phone: "0812" }];
+
+    // Before verification, staff reads return customer: null.
+    expect((await getCall({ uuid: call.uuid })).customer).toBeNull();
+    expect((await listCalls({ q: null, status: "ONGOING", page: 1, pageSize: 20 })).items[0]?.customer).toBeNull();
+
+    core.verifyResults = [{ match: true, cif: "SIM-CIF-02", wondrUserId: "SIM-USER-02", fullName: "Andi Pratama", phone: "0812" }];
 
     const outcome = await verifyCaller({ agentId: AGENT, uuid: call.uuid, answers: ANSWERS });
     const stored = repo.rows.get(call.uuid)!.call;
     const customerId = customerRepository.rows.get("SIM-CIF-02")!.id!;
+    const expectedCustomer = { id: customerId, cif: "SIM-CIF-02", wondrUserId: "SIM-USER-02", fullName: "Andi Pratama", phone: "0812" };
     expect(outcome).toEqual({
       match: true,
       verificationStatus: "VERIFIED",
       attemptsLeft: 3,
-      customer: { id: customerId, cif: "SIM-CIF-02", wondrUserId: null, fullName: "Andi Pratama", phone: "0812" },
+      customer: expectedCustomer,
     });
     expect(stored.customerId).toBe(customerId);
     expect(stored.snapshot()).toMatchObject({ verifiedBy: AGENT, verifiedAt: T0 });
+
+    // After refresh / reload, getCall, listCalls, and staff writes all preserve the verified customer identity.
+    expect((await getCall({ uuid: call.uuid })).customer).toEqual(expectedCustomer);
+    expect((await listCalls({ q: null, status: "ONGOING", page: 1, pageSize: 20 })).items[0]?.customer).toEqual(expectedCustomer);
+    expect((await updateCallNotes({ agentId: AGENT, uuid: call.uuid, notes: "verified" })).customer).toEqual(expectedCustomer);
   });
 
   test("3 failures lock verification; the 4th attempt never reaches core banking", async () => {
