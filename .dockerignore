@@ -4,6 +4,7 @@ node_modules
 
 # Git & IDE metadata
 .git
+.github
 .gitignore
 .DS_Store
 .agents

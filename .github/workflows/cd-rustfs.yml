@@ -1,0 +1,28 @@
+name: CD · RustFS & Compose
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths:
+      - "rustfs/**"
+      - "!rustfs/README.md"
+      - "docker-compose.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  cd:
+    name: RustFS & Compose Stack
+    uses: ./.github/workflows/_cd-service.yml
+    with:
+      service: rustfs
+      build_image: false
+      run_checks: false
+      run_migrations: false
+    secrets: inherit

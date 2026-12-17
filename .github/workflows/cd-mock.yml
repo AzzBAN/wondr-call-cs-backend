@@ -1,0 +1,40 @@
+name: CD · Mock UI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths:
+      - "mock/**"
+      - "!mock/README.md"
+      - "!mock/**/.DS_Store"
+      - ".dockerignore"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+  workflow_dispatch:
+    inputs:
+      deploy_tag:
+        description: "Optional existing GHCR tag to deploy without rebuilding (e.g. v1.0.0 or sha-0e37b1a)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  cd:
+    name: Interactive Mock UI
+    uses: ./.github/workflows/_cd-service.yml
+    with:
+      service: mock
+      context: "."
+      dockerfile: mock/Dockerfile
+      run_checks: true
+      run_migrations: false
+      deploy_tag: ${{ inputs.deploy_tag || '' }}
+    secrets: inherit
