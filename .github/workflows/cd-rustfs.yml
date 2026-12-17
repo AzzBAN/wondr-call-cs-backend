@@ -10,6 +10,8 @@ on:
       - "rustfs/**"
       - "!rustfs/README.md"
       - "docker-compose.yml"
+      - ".github/workflows/_cd-service.yml"
+      - ".github/workflows/cd-rustfs.yml"
   workflow_dispatch:
 
 permissions:

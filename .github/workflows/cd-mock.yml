@@ -14,6 +14,8 @@ on:
       - "package.json"
       - "bun.lock"
       - "tsconfig.json"
+      - ".github/workflows/_cd-service.yml"
+      - ".github/workflows/cd-mock.yml"
   workflow_dispatch:
     inputs:
       deploy_tag:

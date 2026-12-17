@@ -109,22 +109,129 @@ jobs:
           bun run typecheck
           bun test
 
-  publish:
-    name: Build & Push GHCR (${{ inputs.service }})
+  build-amd64:
+    name: Build (${{ inputs.service }} · linux/amd64)
     needs: [verify]
     if: >-
       always() &&
+      !cancelled() &&
       inputs.build_image &&
       inputs.deploy_tag == '' &&
       (needs.verify.result == 'success' || needs.verify.result == 'skipped')
     runs-on: ubuntu-latest
     outputs:
-      image_prefix: ${{ steps.image.outputs.prefix }}
-      resolved_tag: ${{ steps.image.outputs.resolved_tag }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Resolve lowercase GHCR image name
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SERVICE: ${{ inputs.service }}
+        run: |
+          set -eu
+          LOWER_OWNER="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${LOWER_OWNER}/wondr-cs-${SERVICE}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ (secrets.GHCR_PAT != '' && github.repository_owner) || github.actor }}
+          password: ${{ secrets.GHCR_PAT || github.token }}
+
+      - name: Extract OCI labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+
+      - name: Build and push ${{ steps.image.outputs.name }} (linux/amd64)
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ inputs.service }}-amd64
+          cache-to: type=gha,mode=max,scope=${{ inputs.service }}-amd64
+
+  build-arm64:
+    name: Build (${{ inputs.service }} · linux/arm64)
+    needs: [verify]
+    if: >-
+      always() &&
+      !cancelled() &&
+      inputs.build_image &&
+      inputs.deploy_tag == '' &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve lowercase GHCR image name
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SERVICE: ${{ inputs.service }}
+        run: |
+          set -eu
+          LOWER_OWNER="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${LOWER_OWNER}/wondr-cs-${SERVICE}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ (secrets.GHCR_PAT != '' && github.repository_owner) || github.actor }}
+          password: ${{ secrets.GHCR_PAT || github.token }}
+
+      - name: Extract OCI labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+
+      - name: Build and push ${{ steps.image.outputs.name }} (linux/arm64)
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/arm64
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ inputs.service }}-arm64
+          cache-to: type=gha,mode=max,scope=${{ inputs.service }}-arm64
+
+  publish:
+    name: Publish Multi-Arch GHCR (${{ inputs.service }})
+    needs: [verify, build-amd64, build-arm64]
+    if: >-
+      always() &&
+      !cancelled() &&
+      inputs.build_image &&
+      inputs.deploy_tag == '' &&
+      needs.build-amd64.result == 'success' &&
+      needs.build-arm64.result == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      image_prefix: ${{ steps.image.outputs.prefix }}
+      resolved_tag: ${{ steps.image.outputs.resolved_tag }}
+    steps:
       - name: Resolve lowercase GHCR image name & deploy tag
         id: image
         env:
@@ -168,8 +275,8 @@ jobs:
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+          username: ${{ (secrets.GHCR_PAT != '' && github.repository_owner) || github.actor }}
+          password: ${{ secrets.GHCR_PAT || github.token }}
 
       - name: Extract OCI metadata & tags
         id: meta
@@ -181,23 +288,37 @@ jobs:
             type=ref,event=tag
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) }}
 
-      - name: Build and push ${{ steps.image.outputs.name }}
-        uses: docker/build-push-action@v7
-        with:
-          context: ${{ inputs.context }}
-          file: ${{ inputs.dockerfile }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ inputs.service }}
-          cache-to: type=gha,mode=max,scope=${{ inputs.service }}
+      - name: Create and push multi-arch manifest (${{ steps.image.outputs.name }})
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          RESOLVED_TAG: ${{ steps.image.outputs.resolved_tag }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST_AMD64: ${{ needs.build-amd64.outputs.digest }}
+          DIGEST_ARM64: ${{ needs.build-arm64.outputs.digest }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--annotation "index:org.opencontainers.image.source=${REPO_URL}")
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && ARGS+=(-t "$tag")
+          done <<< "$TAGS"
+
+          docker buildx imagetools create "${ARGS[@]}" \
+            "${IMAGE}@${DIGEST_AMD64}" \
+            "${IMAGE}@${DIGEST_ARM64}"
+
+          docker buildx imagetools inspect "${IMAGE}:${RESOLVED_TAG}"
 
   deploy:
     name: Deploy to VPS (${{ inputs.service }})
-    needs: [verify, publish]
+    needs: [verify, build-amd64, build-arm64, publish]
     if: >-
       always() &&
+      !cancelled() &&
       (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (needs.build-amd64.result == 'success' || needs.build-amd64.result == 'skipped') &&
+      (needs.build-arm64.result == 'success' || needs.build-arm64.result == 'skipped') &&
       (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-latest
     environment: production
@@ -220,7 +341,7 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_ACTOR: ${{ (secrets.GHCR_PAT != '' && github.repository_owner) || github.actor }}
           GHCR_TOKEN: ${{ secrets.GHCR_PAT || github.token }}
         shell: bash
         run: |
@@ -238,48 +359,77 @@ jobs:
             exit 1
           fi
           PORT="${DEPLOY_PORT:-22}"
-          REMOTE_DIR="${DEPLOY_PATH:-/opt/wondr-cs}"
 
           install -d -m 700 "$HOME/.ssh"
           KEY_FILE="$RUNNER_TEMP/deploy_ssh_key"
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$KEY_FILE"
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
 
           KNOWN_HOSTS_FILE="$RUNNER_TEMP/known_hosts"
           if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
-            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$KNOWN_HOSTS_FILE"
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$KNOWN_HOSTS_FILE"
           else
             ssh-keyscan -p "$PORT" -T 10 "$DEPLOY_HOST" > "$KNOWN_HOSTS_FILE"
+          fi
+          if [ ! -s "$KNOWN_HOSTS_FILE" ]; then
+            echo "::error::Failed to resolve SSH host keys for ${DEPLOY_HOST}:${PORT}"
+            exit 1
           fi
           chmod 600 "$KNOWN_HOSTS_FILE"
 
           # Stream shell-quoted env vars + deploy script over stdin so secrets never appear in remote process args.
           {
-            for var in REMOTE_DIR SERVICE IMAGE_PREFIX IMAGE_TAG RUN_MIGRATIONS REF REF_NAME GHCR_ACTOR GHCR_TOKEN; do
+            for var in DEPLOY_PATH SERVICE IMAGE_PREFIX IMAGE_TAG RUN_MIGRATIONS REF REF_NAME GHCR_ACTOR GHCR_TOKEN; do
               printf "export %s='%s'\n" "$var" "$(printf '%s' "${!var}" | sed "s/'/'\\\\''/g")"
             done
             cat <<'EOF'
           set -eu
-          exec 9>/tmp/wondr-cs-deploy.lock
+          exec 9>"$HOME/.wondr-cs-deploy.lock"
           flock -w 300 9
 
+          REMOTE_DIR=""
+          if [ -n "$DEPLOY_PATH" ]; then
+            REMOTE_DIR="$DEPLOY_PATH"
+          elif [ -f /opt/wondr-cs/docker-compose.yml ]; then
+            REMOTE_DIR="/opt/wondr-cs"
+          else
+            REMOTE_DIR="$(docker ps -a --filter 'label=com.docker.compose.project=wondr-cs' --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -n 1 || true)"
+            if [ -z "$REMOTE_DIR" ] || [ ! -f "$REMOTE_DIR/docker-compose.yml" ]; then
+              for candidate in "$HOME/wondr-call-cs-backend" "$HOME/wondr-cs" "$HOME/final-project/backend" "$HOME/backend"; do
+                if [ -f "$candidate/docker-compose.yml" ]; then
+                  REMOTE_DIR="$candidate"
+                  break
+                fi
+              done
+            fi
+          fi
+
+          if [ -z "$REMOTE_DIR" ] || [ ! -f "$REMOTE_DIR/docker-compose.yml" ]; then
+            echo "ERROR: Could not locate docker-compose.yml on VPS (checked DEPLOY_PATH='${DEPLOY_PATH}', /opt/wondr-cs, running wondr-cs containers, and \$HOME). Set the DEPLOY_PATH repository secret." >&2
+            exit 1
+          fi
+
+          echo "==> Deploying ${SERVICE} (${IMAGE_PREFIX}-${SERVICE}:${IMAGE_TAG}) in ${REMOTE_DIR}"
           cd "$REMOTE_DIR"
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin >/dev/null
 
           # Fast-forward git checkout when clean so docker-compose.yml stays synced; preserve dirty server tweaks.
           if [ -d .git ]; then
-            git fetch --tags --prune origin
-            if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
-              case "$REF" in
-                refs/heads/main)
-                  git checkout --quiet main && git pull --ff-only origin main
-                  ;;
-                refs/tags/*)
-                  git checkout --quiet "$REF_NAME"
-                  ;;
-              esac
+            if GIT_TERMINAL_PROMPT=0 git fetch --tags --prune origin; then
+              if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+                case "$REF" in
+                  refs/heads/main)
+                    git checkout --quiet main && GIT_TERMINAL_PROMPT=0 git pull --ff-only origin main
+                    ;;
+                  refs/tags/*)
+                    git checkout --quiet "$REF_NAME"
+                    ;;
+                esac
+              else
+                echo "WARN: Tracked local modifications present in $REMOTE_DIR; skipping git checkout."
+              fi
             else
-              echo "WARN: Tracked local modifications present in $REMOTE_DIR; skipping git checkout."
+              echo "WARN: git fetch origin failed in $REMOTE_DIR; continuing with container image rollout."
             fi
           fi
 
@@ -300,8 +450,7 @@ jobs:
             rustfs)
               docker compose pull rustfs rustfs-init
               docker compose up -d --no-deps --wait rustfs
-              docker compose run --rm rustfs-init
-              docker compose up -d --remove-orphans
+              docker compose run --rm --no-deps rustfs-init
               ;;
             *)
               docker compose pull "$SERVICE"
