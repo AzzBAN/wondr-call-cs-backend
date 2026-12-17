@@ -306,13 +306,16 @@ describe("verifyCaller (spec §8)", () => {
     repo.answered(call.uuid, AGENT);
     core.verifyResults = [{ match: true, cif: "SIM-CIF-02", wondrUserId: null, fullName: "Andi Pratama", phone: "0812" }];
 
-    expect(await verifyCaller({ agentId: AGENT, uuid: call.uuid, answers: ANSWERS })).toEqual({
+    const outcome = await verifyCaller({ agentId: AGENT, uuid: call.uuid, answers: ANSWERS });
+    const stored = repo.rows.get(call.uuid)!.call;
+    const customerId = customerRepository.rows.get("SIM-CIF-02")!.id!;
+    expect(outcome).toEqual({
       match: true,
       verificationStatus: "VERIFIED",
       attemptsLeft: 3,
+      customer: { id: customerId, cif: "SIM-CIF-02", wondrUserId: null, fullName: "Andi Pratama", phone: "0812" },
     });
-    const stored = repo.rows.get(call.uuid)!.call;
-    expect(stored.customerId).toBe(customerRepository.rows.get("SIM-CIF-02")!.id);
+    expect(stored.customerId).toBe(customerId);
     expect(stored.snapshot()).toMatchObject({ verifiedBy: AGENT, verifiedAt: T0 });
   });
 
@@ -322,9 +325,9 @@ describe("verifyCaller (spec §8)", () => {
     repo.answered(call.uuid, AGENT);
     const attempt = () => verifyCaller({ agentId: AGENT, uuid: call.uuid, answers: ANSWERS });
 
-    expect(await attempt()).toEqual({ match: false, verificationStatus: "UNVERIFIED", attemptsLeft: 2 });
+    expect(await attempt()).toEqual({ match: false, verificationStatus: "UNVERIFIED", attemptsLeft: 2, customer: null });
     await attempt();
-    expect(await attempt()).toEqual({ match: false, verificationStatus: "FAILED", attemptsLeft: 0 });
+    expect(await attempt()).toEqual({ match: false, verificationStatus: "FAILED", attemptsLeft: 0, customer: null });
     await expect(attempt()).rejects.toBeInstanceOf(VerificationLimitReached);
     expect(core.calls).toEqual(["verify", "verify", "verify"]);
     expect(repo.events.filter((e) => e.event.type === "VERIFICATION_FAILED")).toHaveLength(3);

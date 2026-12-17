@@ -110,6 +110,13 @@ type VerificationDto = {
   match: boolean;
   verificationStatus: VerificationStatus;
   attemptsLeft: number;
+  customer: {
+    id: number;
+    cif: string;
+    fullName: string;
+    phone: string | null;
+    hasWondrAccount: boolean;
+  } | null;
 };
 
 type CardDto = {
@@ -1449,6 +1456,13 @@ async function handleVerifyGuest(ev: Event): Promise<void> {
     state.activeCall = fresh;
 
     if (res.match) {
+      if (res.customer) {
+        state.activeCustomer = {
+          cif: res.customer.cif,
+          fullName: res.customer.fullName,
+          phone: res.customer.phone,
+        };
+      }
       resultBox.className = "alert-box alert-success";
       resultBox.textContent = "Verification matched! Caller is now VERIFIED.";
       resultBox.classList.remove("hidden");

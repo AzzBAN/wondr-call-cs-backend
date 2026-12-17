@@ -83,7 +83,7 @@ const callUseCases = {
   rejectCall: hit("rejectCall", CALL),
   endCall: hit("endCall", CALL),
   updateCallNotes: hit("updateCallNotes", CALL),
-  verifyCaller: hit("verifyCaller", { match: true, verificationStatus: "VERIFIED" as const, attemptsLeft: 3 }),
+  verifyCaller: hit("verifyCaller", { match: true, verificationStatus: "VERIFIED" as const, attemptsLeft: 3, customer: CUSTOMER }),
   listCallerCards: hit("listCallerCards", []),
   blockCard: hit("blockCard", { cardId: 1, blockRef: "BLK-1", blockedAt: T0 }),
   reportFraud: hit("reportFraud", CALL),

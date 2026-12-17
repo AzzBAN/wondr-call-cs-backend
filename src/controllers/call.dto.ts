@@ -12,6 +12,7 @@ import { CARD_BLOCK_REASONS, type CardSummary } from "../gateways/core-banking/c
 import type { IceCredentials } from "../shared/ice-servers";
 import type { CardBlocked, IncomingCall, QueuePosition, VerificationOutcome } from "../use-cases/call.use-cases";
 import type { AgentIncomingCall, RealtimeSession } from "../use-cases/realtime.use-cases";
+import { toCustomerResponse, type CustomerResponse } from "./customer.dto";
 
 // HTTP shapes only: request schemas (zod) and response mappers. Use-case inputs live in use-cases/call.use-cases.ts.
 // Limits match the entity/DB limits, so a request that passes here never trips a length/format DomainError.
@@ -134,10 +135,16 @@ export type VerificationResponse = {
   match: boolean;
   verificationStatus: VerificationStatus;
   attemptsLeft: number;
+  customer: CustomerResponse | null;
 };
 
 export function toVerificationResponse(v: VerificationOutcome): VerificationResponse {
-  return { match: v.match, verificationStatus: v.verificationStatus, attemptsLeft: v.attemptsLeft };
+  return {
+    match: v.match,
+    verificationStatus: v.verificationStatus,
+    attemptsLeft: v.attemptsLeft,
+    customer: v.customer ? toCustomerResponse(v.customer) : null,
+  };
 }
 
 /** Only masked numbers leave the API; whatever else core banking adds stays inside. */
