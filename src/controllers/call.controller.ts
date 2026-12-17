@@ -35,6 +35,8 @@ type HttpCallUseCase =
   | "answerCall"
   | "rejectCall"
   | "endCall"
+  | "holdCall"
+  | "resumeCall"
   | "updateCallNotes"
   | "verifyCaller"
   | "listCallerCards"
@@ -138,6 +140,19 @@ export function makeCallController(useCases: Pick<CallUseCases, HttpCallUseCase>
       const { params, body } = validateRequest(req, { params: CallUuidParams, body: EndCallBody });
       return ok(toCallResponse(await useCases.endCall({ agentId, uuid: params.uuid, notes: body.notes })));
     },
+
+    async holdCall(req) {
+      const agentId = staffIdOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toCallResponse(await useCases.holdCall({ agentId, uuid: params.uuid })));
+    },
+
+    async resumeCall(req) {
+      const agentId = staffIdOf(req);
+      const { params } = validateRequest(req, { params: CallUuidParams });
+      return ok(toCallResponse(await useCases.resumeCall({ agentId, uuid: params.uuid })));
+    },
+
 
     async updateCallNotes(req) {
       const agentId = staffIdOf(req);

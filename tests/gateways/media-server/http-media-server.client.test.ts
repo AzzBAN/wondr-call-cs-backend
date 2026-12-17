@@ -49,6 +49,8 @@ describe("HttpMediaServerClient requests", () => {
     expect(await client.produce(peer, "t1", { codecs: [] })).toEqual({ producerId: "p1" });
     expect(await client.consume(peer, "t1", { codecs: [] })).toEqual({ id: "c1", producerId: "p1", kind: "audio", rtpParameters: {} });
     await client.resumeConsumer(peer, "c1");
+    await client.holdRoom("CALL/1");
+    await client.resumeRoom("CALL/1");
     expect(await client.isPeerConnected(peer)).toBe(true);
     await client.closeRoom("CALL/1");
     await client.ping();
@@ -61,6 +63,8 @@ describe("HttpMediaServerClient requests", () => {
       "POST /rooms/CALL%2F1/peers/AGENT/transports/t1/produce",
       "POST /rooms/CALL%2F1/peers/AGENT/transports/t1/consume",
       "POST /rooms/CALL%2F1/peers/AGENT/consumers/c1/resume",
+      "POST /rooms/CALL%2F1/hold",
+      "DELETE /rooms/CALL%2F1/hold",
       "GET /rooms/CALL%2F1/peers/AGENT",
       "DELETE /rooms/CALL%2F1",
       "GET /health",
@@ -196,6 +200,10 @@ describe("HttpMediaServerClient against the real SFU", () => {
     const consumer = await client.consume(agent, agentRecv.id, rtpCapabilities);
     expect(consumer).toMatchObject({ producerId, kind: "audio" });
     await client.resumeConsumer(agent, consumer!.id);
+    await client.holdRoom("SIM-CALL-02");
+    await client.resumeRoom("SIM-CALL-02");
+    await expect(client.holdRoom("UNKNOWN")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(client.resumeRoom("UNKNOWN")).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect((await client.restartIce(agent, agentRecv.id)).iceParameters).toBeObject();
 
     // Peer isolation shows up as typed errors.

@@ -48,6 +48,7 @@ function sampleCall(overrides: Partial<StaffCallSummary> = {}): StaffCallSummary
     endedBy: null,
     agentNotes: "internal secret note",
     candidateType: null,
+    heldAt: null,
     ...overrides,
   };
 }
@@ -1078,3 +1079,63 @@ describe("recording_state (REC badge, R3)", () => {
     expect(states).toEqual([]);
   });
 });
+
+describe("hold_state and hold_reminder", () => {
+  test("HOLD_STARTED and HOLD_ENDED emit hold_state to both sides and call_state carries onHoldSince", async () => {
+    const h = await createHarness();
+    activeCleanup = h.cleanup;
+
+    const callerToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "CALLER", deviceId: "dev-caller-1", staffId: null })).token;
+    const agentToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "AGENT", deviceId: "staff-10", staffId: 10 })).token;
+    const callerHolds: unknown[] = [];
+    const agentHolds: unknown[] = [];
+    const callerCallStates: { onHoldSince?: unknown }[] = [];
+
+    const caller = h.connect({ token: callerToken });
+    const agent = h.connect({ token: agentToken });
+    caller.on("hold_state", (p: unknown) => callerHolds.push(p));
+    agent.on("hold_state", (p: unknown) => agentHolds.push(p));
+    caller.on("call_state", (p: { onHoldSince?: unknown }) => callerCallStates.push(p));
+
+    await until(() => callerHolds.length === 1 && agentHolds.length === 1, "initial hold_state");
+    expect(callerHolds[0]).toEqual({ onHold: false });
+    expect(agentHolds[0]).toEqual({ onHold: false });
+    expect(callerCallStates[0]?.onHoldSince).toBeNull();
+
+    const since = new Date(T0.getTime() + 12_000);
+    h.appEvents.publish({ type: "CALL_CHANGED", cause: "HOLD_STARTED", call: sampleCall({ heldAt: since }) });
+    await until(() => callerHolds.length === 2 && agentHolds.length === 2, "hold_state on HOLD_STARTED");
+    expect(callerHolds[1]).toEqual({ onHold: true, since: since.toISOString() });
+    expect(agentHolds[1]).toEqual({ onHold: true, since: since.toISOString() });
+    expect(callerCallStates.at(-1)?.onHoldSince).toBe(since.toISOString());
+
+    h.appEvents.publish({ type: "CALL_CHANGED", cause: "HOLD_ENDED", call: sampleCall({ heldAt: null }) });
+    await until(() => callerHolds.length === 3 && agentHolds.length === 3, "hold_state on HOLD_ENDED");
+    expect(callerHolds[2]).toEqual({ onHold: false });
+    expect(agentHolds[2]).toEqual({ onHold: false });
+    expect(callerCallStates.at(-1)?.onHoldSince).toBeNull();
+  });
+
+  test("rejoining a held ONGOING call emits hold_state { onHold: true, since } immediately, and hold_reminder goes to agent room", async () => {
+    const since = new Date(T0.getTime() + 15_000);
+    const h = await createHarness({ calls: new Map([["CALL-01", sampleCall({ heldAt: since })]]) });
+    activeCleanup = h.cleanup;
+
+    const callerToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "CALLER", deviceId: "dev-caller-1", staffId: null })).token;
+    const callerHolds: unknown[] = [];
+    const caller = h.connect({ token: callerToken });
+    caller.on("hold_state", (p: unknown) => callerHolds.push(p));
+    await until(() => callerHolds.length === 1, "hold_state on rejoin");
+    expect(callerHolds[0]).toEqual({ onHold: true, since: since.toISOString() });
+
+    const staffToken = (await h.tokens.issueStaffToken(10)).token;
+    const reminders: unknown[] = [];
+    const agentPresenceSocket = h.connect({ token: staffToken });
+    agentPresenceSocket.on("hold_reminder", (p: unknown) => reminders.push(p));
+    await until(() => agentPresenceSocket.connected, "agent presence connected");
+    h.appEvents.publish({ type: "HOLD_REMINDER", callUuid: "CALL-01", agentId: 10, heldSec: 60 });
+    await until(() => reminders.length === 1, "hold_reminder delivered");
+    expect(reminders[0]).toEqual({ callUuid: "CALL-01", heldSec: 60 });
+  });
+});
+

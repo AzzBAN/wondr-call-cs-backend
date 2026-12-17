@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { CALL_STATUSES, CallSession, CallUuid, canTransition, isFinal, isPriorityReason, parseCallContext } from "../../src/entities/call/call-session.entity";
 import {
   AgentNotAssigned,
+  CallAlreadyOnHold,
   CallerNotVerified,
   CallNotOngoing,
+  CallNotOnHold,
   InvalidCallInput,
   InvalidCallTransition,
   VerificationLimitReached,
@@ -237,7 +239,7 @@ describe("persistence hooks", () => {
     call.ring(AGENT, at(1));
     call.markSaved(123);
     expect(call.id).toBe(123);
-    expect(call.loadedVersion).toEqual({ status: "RINGING", verificationStatus: "LOGGED_IN", agentId: AGENT });
+    expect(call.loadedVersion).toEqual({ status: "RINGING", verificationStatus: "LOGGED_IN", agentId: AGENT, heldAt: null });
   });
 
   test("pullEvents empties the pending list", () => {
@@ -465,5 +467,100 @@ describe("recording events", () => {
     expect(stored).toMatchObject({ type: "RECORDING_STOPPED", actor: { type: "SYSTEM" }, detail: "result=STORED;ok" });
     expect(failed!.detail).toBe(`result=FAILED;${"x".repeat(200)}`);
     expect(empty!.detail).toBe("result=EMPTY");
+  });
+});
+
+describe("hold and resume", () => {
+  test("hold and resume happy path emit HOLD_STARTED and HOLD_ENDED with heldSec", () => {
+    const call = ongoingGuest();
+    expect(call.isOnHold).toBe(false);
+    expect(call.heldAt).toBeNull();
+
+    call.hold(AGENT, at(20));
+    expect(call.isOnHold).toBe(true);
+    expect(call.heldAt).toEqual(at(20));
+    expect(call.status).toBe("ONGOING");
+    expect(call.pullEvents()).toEqual([{ type: "HOLD_STARTED", actor: { type: "AGENT", id: AGENT }, detail: null, occurredAt: at(20) }]);
+
+    call.resume(AGENT, at(55));
+    expect(call.isOnHold).toBe(false);
+    expect(call.heldAt).toBeNull();
+    expect(call.pullEvents()).toEqual([{ type: "HOLD_ENDED", actor: { type: "AGENT", id: AGENT }, detail: "heldSec=35", occurredAt: at(55) }]);
+  });
+
+  test("hold and resume enforce status, assigned agent, and hold flag", () => {
+    const queued = authCall();
+    expect(() => queued.hold(AGENT, at(1))).toThrow(CallNotOngoing);
+    expect(() => queued.assertCanHold(AGENT)).toThrow(CallNotOngoing);
+    expect(() => queued.resume(AGENT, at(1))).toThrow(CallNotOngoing);
+    expect(() => queued.assertCanResume(AGENT)).toThrow(CallNotOngoing);
+
+    const call = ongoingGuest();
+    expect(() => call.hold(OTHER_AGENT, at(10))).toThrow(AgentNotAssigned);
+    expect(() => call.resume(OTHER_AGENT, at(10))).toThrow(AgentNotAssigned);
+    expect(() => call.resume(AGENT, at(10))).toThrow(CallNotOnHold);
+
+    call.hold(AGENT, at(10));
+    expect(() => call.hold(AGENT, at(15))).toThrow(CallAlreadyOnHold);
+    expect(() => call.assertCanHold(AGENT)).toThrow(CallAlreadyOnHold);
+    expect(() => call.resume(OTHER_AGENT, at(15))).toThrow(AgentNotAssigned);
+  });
+
+  test("ending or failing a held call closes the hold before the final event", () => {
+    const byAgent = ongoingGuest();
+    byAgent.hold(AGENT, at(20));
+    byAgent.pullEvents();
+    byAgent.endByAgent(AGENT, at(50), "done");
+    expect(byAgent.isOnHold).toBe(false);
+    expect(byAgent.heldAt).toBeNull();
+    expect(byAgent.pullEvents()).toEqual([
+      { type: "HOLD_ENDED", actor: { type: "AGENT", id: AGENT }, detail: "heldSec=30;reason=CALL_ENDED", occurredAt: at(50) },
+      { type: "ENDED", actor: { type: "AGENT", id: AGENT }, detail: null, occurredAt: at(50) },
+    ]);
+
+    const byCaller = ongoingGuest();
+    byCaller.hold(AGENT, at(20));
+    byCaller.pullEvents();
+    byCaller.endByCaller(at(32));
+    expect(byCaller.isOnHold).toBe(false);
+    expect(byCaller.pullEvents()).toEqual([
+      { type: "HOLD_ENDED", actor: { type: "CALLER" }, detail: "heldSec=12;reason=CALL_ENDED", occurredAt: at(32) },
+      { type: "ENDED", actor: { type: "CALLER" }, detail: null, occurredAt: at(32) },
+    ]);
+
+    const failed = ongoingGuest();
+    failed.hold(AGENT, at(20));
+    failed.pullEvents();
+    failed.markFailed(at(65), "grace expired");
+    expect(failed.isOnHold).toBe(false);
+    expect(failed.pullEvents()).toEqual([
+      { type: "HOLD_ENDED", actor: { type: "SYSTEM" }, detail: "heldSec=45;reason=CALL_ENDED", occurredAt: at(65) },
+      { type: "FAILED", actor: { type: "SYSTEM" }, detail: "grace expired", occurredAt: at(65) },
+    ]);
+  });
+
+  test("heldSec clamps at 0 if clock skews backward, and heldAt participates in loadedVersion and changedColumns", () => {
+    const call = CallSession.restore(ongoingGuest().snapshot(), 0);
+    expect(call.loadedVersion?.heldAt).toBeNull();
+    call.hold(AGENT, at(20));
+    expect(call.changedColumns()).toEqual(["heldAt"]);
+    call.pullEvents();
+    call.markSaved(1);
+    expect(call.loadedVersion?.heldAt).toEqual(at(20));
+    expect(call.changedColumns()).toEqual([]);
+
+    call.resume(AGENT, at(15));
+    expect(call.pullEvents()[0]?.detail).toBe("heldSec=0");
+    expect(call.changedColumns()).toEqual(["heldAt"]);
+  });
+
+  test("agent actions remain allowed while the call is on hold", () => {
+    const call = ongoingGuest();
+    call.hold(AGENT, at(10));
+    expect(() => call.assertCanVerify(AGENT)).not.toThrow();
+    call.recordVerificationSuccess(AGENT, 42, at(15));
+    expect(() => call.assertCanPerform(AGENT, "BLOCK_CARD")).not.toThrow();
+    call.updateNotes(AGENT, "checking card");
+    expect(call.isOnHold).toBe(true);
   });
 });

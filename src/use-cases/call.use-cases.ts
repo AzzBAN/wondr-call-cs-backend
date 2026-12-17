@@ -20,11 +20,12 @@ import {
   type ProtectiveAction,
   type VerificationStatus,
 } from "../entities/call/call-session.entity";
-import { AgentNotAssigned } from "../entities/call/call.errors";
+import { AgentNotAssigned, CallAlreadyOnHold } from "../entities/call/call.errors";
 import { staffActor, type CallEventView } from "../entities/call/call-session.events";
 import { Cif, type CustomerSummary } from "../entities/customer/customer.entity";
 import { toStaffSummary, type CallRelease, type StaffSummary } from "../entities/staff/staff.entity";
 import type { CardBlockReason, CardSummary, CoreBankingClient } from "../gateways/core-banking/core-banking.client";
+import type { MediaServerClient } from "../gateways/media-server/media-server.client";
 import { AppError, badRequest, conflict, notFound, upstreamError } from "../shared/app-error";
 import { logger } from "../shared/logger";
 import type { Page } from "../shared/page";
@@ -147,6 +148,10 @@ export interface CallUseCases {
   rejectCall(input: AgentCallInput): Promise<StaffCallSummary>;
   /** The agent ends the conversation, optionally writing notes. The agent goes to WRAP_UP. */
   endCall(input: AgentCallInput & { notes?: string }): Promise<StaffCallSummary>;
+  /** Pauses both SFU consumers first (privacy first), then marks the call held and emits HOLD_STARTED. */
+  holdCall(input: AgentCallInput): Promise<StaffCallSummary>;
+  /** Commits HOLD_ENDED first (idempotent if already resumed), then resumes the SFU room. */
+  resumeCall(input: AgentCallInput): Promise<StaffCallSummary>;
   /** Agent notes, during the call or after it ended normally. */
   updateCallNotes(input: AgentCallInput & { notes: string }): Promise<StaffCallSummary>;
   /**
@@ -214,6 +219,8 @@ export interface CallUseCases {
   timeOutRingingCalls(): Promise<number>;
   /** Marks QUEUED calls MISSED after `missedEmergencyMs` (BLOCK_CARD, FRAUD_REPORT) or `missedStandardMs`. */
   markMissedCalls(): Promise<number>;
+  /** Emits HOLD_REMINDER for ONGOING calls held for at least `holdRemindMs` (repeated every `holdRemindMs`). No DB write. */
+  remindHeldCalls(): Promise<number>;
 }
 
 export type CallUseCaseDeps = {
@@ -221,6 +228,7 @@ export type CallUseCaseDeps = {
   customerRepository: CustomerRepository;
   staffRepository: StaffRepository;
   coreBanking: CoreBankingClient;
+  mediaServer?: Pick<MediaServerClient, "holdRoom" | "resumeRoom">;
   upsertCustomer: CustomerUseCases["upsertCustomer"];
   transaction: Transaction;
   clock: () => Date;
@@ -233,6 +241,8 @@ export type CallUseCaseDeps = {
   missedStandardMs?: number;
   /** How long a call an agent rejected is not offered back to that agent (0 = offer again at once). */
   rejectCooldownMs?: number;
+  /** Repeat interval for agent hold reminders (ms). */
+  holdRemindMs?: number;
 };
 
 const MAX_DISPATCH_ATTEMPTS = 3;
@@ -241,6 +251,7 @@ const DEFAULT_RING_TIMEOUT_MS = 30_000;
 const DEFAULT_MISSED_EMERGENCY_MS = 180_000;
 const DEFAULT_MISSED_STANDARD_MS = 300_000;
 const DEFAULT_REJECT_COOLDOWN_MS = 30_000;
+const DEFAULT_HOLD_REMIND_MS = 60_000;
 const MAX_FAILURE_REASON = 500;
 
 // =============================================================================
@@ -262,6 +273,7 @@ export function makeCallUseCases({
   customerRepository,
   staffRepository,
   coreBanking,
+  mediaServer,
   upsertCustomer,
   transaction,
   clock,
@@ -271,11 +283,29 @@ export function makeCallUseCases({
   missedEmergencyMs = DEFAULT_MISSED_EMERGENCY_MS,
   missedStandardMs = DEFAULT_MISSED_STANDARD_MS,
   rejectCooldownMs = DEFAULT_REJECT_COOLDOWN_MS,
+  holdRemindMs = DEFAULT_HOLD_REMIND_MS,
 }: CallUseCaseDeps): CallUseCases {
   const unitOfWork = makeUnitOfWork({ transaction, bus, dispatch: () => useCases.dispatchNextCall() });
 
   /** Calls with a verification on its way to core banking (one process, PRD stage 1). See verifyCaller. */
   const verifying = new Set<string>();
+  /** Tracks when each held call was last reminded so reminders repeat every `holdRemindMs`, not every sweep tick. */
+  const lastHoldReminder = new Map<string, { heldAtMs: number; remindedAtMs: number }>();
+
+  /** Map SFU unavailability to 502 UPSTREAM_ERROR for REST hold/resume endpoints; NOT_FOUND means no room exists yet. */
+  async function callSfuHoldOp(op: () => Promise<void>): Promise<boolean> {
+    if (!mediaServer) return false;
+    try {
+      await op();
+      return true;
+    } catch (err) {
+      if (err instanceof AppError && err.code === "NOT_FOUND") return false;
+      if (err instanceof AppError && err.code === "SERVICE_UNAVAILABLE") {
+        throw upstreamError("Media server is unavailable", { cause: err });
+      }
+      throw err;
+    }
+  }
 
   // ---------------------------------------------------------------- shared steps
 
@@ -491,6 +521,44 @@ export function makeCallUseCases({
           await releaseAgent(tx, unit, agentId, "CONVERSATION_OVER", now);
         }),
       );
+    },
+
+    async holdCall({ agentId, uuid }) {
+      await readCall(uuid, (call) => call.assertCanHold(agentId));
+
+      // Privacy first: pause the SFU room before committing HOLD_STARTED.
+      const pausedSfu = await callSfuHoldOp(() => mediaServer!.holdRoom(uuid));
+      let updated: CallSessionSummary;
+      try {
+        updated = await changeCall(uuid, (call) => call.hold(agentId, clock()));
+      } catch (err) {
+        // Roll back the SFU pause only if the call is not held in the DB (never open a line that another hold won).
+        if (pausedSfu && mediaServer && !(err instanceof CallAlreadyOnHold)) {
+          const latest = await callSessionRepository.findSummaryByUuid(uuid).catch(() => null);
+          if (latest === null || latest.heldAt === null) {
+            await mediaServer.resumeRoom(uuid).catch((resumeErr) => {
+              logger.warn(`Rolling back SFU hold after commit failure failed for call ${uuid}`, resumeErr);
+            });
+          }
+        }
+        throw err;
+      }
+      return withCustomer(updated);
+    },
+
+    async resumeCall({ agentId, uuid }) {
+      // Privacy first: commit HOLD_ENDED before opening the SFU room. Idempotent when already resumed so a
+      // retry after an SFU 502 skips the DB commit and only resumes the room.
+      const updated = await unitOfWork.run(async (tx, unit) => {
+        const call = await loadCall(tx, uuid);
+        call.assertCanResume(agentId);
+        if (!call.isOnHold) return toCallSessionSummary(call);
+        call.resume(agentId, clock());
+        return saveCall(tx, unit, callSessionRepository, call);
+      });
+
+      await callSfuHoldOp(() => mediaServer!.resumeRoom(uuid));
+      return withCustomer(updated);
     },
 
     async updateCallNotes({ agentId, uuid, notes }) {
@@ -759,6 +827,29 @@ export function makeCallUseCases({
       }
       return count;
     },
+
+    async remindHeldCalls() {
+      const nowMs = clock().getTime();
+      const cutoff = new Date(nowMs - holdRemindMs);
+      const held = await callSessionRepository.listHeldSince(cutoff);
+      const active = new Set<string>();
+      let count = 0;
+      for (const row of held) {
+        active.add(row.uuid);
+        const heldAtMs = row.heldAt.getTime();
+        const prev = lastHoldReminder.get(row.uuid);
+        if (prev && prev.heldAtMs === heldAtMs && nowMs - prev.remindedAtMs < holdRemindMs) continue;
+        lastHoldReminder.set(row.uuid, { heldAtMs, remindedAtMs: nowMs });
+        const heldSec = Math.max(0, Math.round((nowMs - heldAtMs) / 1000));
+        bus.publish({ type: "HOLD_REMINDER", callUuid: row.uuid, agentId: row.agentId, heldSec });
+        count++;
+      }
+      for (const uuid of lastHoldReminder.keys()) {
+        if (!active.has(uuid)) lastHoldReminder.delete(uuid);
+      }
+      return count;
+    },
   };
   return Object.freeze(useCases);
 }
+

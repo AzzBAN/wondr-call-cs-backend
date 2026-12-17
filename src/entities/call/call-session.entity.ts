@@ -1,5 +1,15 @@
 import { AggregateRoot } from "../aggregate-root";
-import { AgentNotAssigned, CallerNotVerified, CallNotOngoing, InvalidCallInput, InvalidCallTransition, VerificationLimitReached, VerificationNotRequired } from "./call.errors";
+import {
+  AgentNotAssigned,
+  CallAlreadyOnHold,
+  CallerNotVerified,
+  CallNotOngoing,
+  CallNotOnHold,
+  InvalidCallInput,
+  InvalidCallTransition,
+  VerificationLimitReached,
+  VerificationNotRequired,
+} from "./call.errors";
 import { agent, CALLER, supervisor, SYSTEM, type Actor, type CallEvent, type CallEventType } from "./call-session.events";
 
 // =============================================================================
@@ -213,14 +223,16 @@ export type CallSessionState = {
   endedBy: EndedBy | null;
   agentNotes: string | null;
   candidateType: CandidateType | null;
+  heldAt: Date | null;
 };
 
 /**
  * What the row looked like when loaded; save() makes its UPDATE conditional on it. The agent is part of it
  * because a call can leave an agent and come back to another one while status stays RINGING (a sweep that
- * loaded the old state must not overwrite the new ring).
+ * loaded the old state must not overwrite the new ring). `heldAt` is included so concurrent hold/resume
+ * toggles cannot lose an event.
  */
-export type LoadedVersion = { status: CallStatus; verificationStatus: VerificationStatus; agentId: number | null };
+export type LoadedVersion = { status: CallStatus; verificationStatus: VerificationStatus; agentId: number | null; heldAt: Date | null };
 
 /** Columns the repository may UPDATE; the rest (uuid, caller type, device, reason, queued_at) never change. */
 export type CallColumn = Exclude<keyof CallSessionState, "id" | "uuid" | "callerType" | "deviceId" | "callReason" | "queuedAt">;
@@ -310,6 +322,7 @@ export class CallSession extends AggregateRoot<CallEvent> {
       endedBy: null,
       agentNotes: null,
       candidateType: null,
+      heldAt: null,
     };
   }
 
@@ -387,26 +400,58 @@ export class CallSession extends AggregateRoot<CallEvent> {
     return ringingAgent;
   }
 
+  /** Check before pausing the SFU room so a disallowed request never touches media. */
+  assertCanHold(agentId: number): void {
+    this.assertOngoingWith(agentId);
+    if (this.state.heldAt !== null) throw new CallAlreadyOnHold();
+  }
+
+  /** Check that this agent owns an ongoing call (used before idempotent resume). */
+  assertCanResume(agentId: number): void {
+    this.assertOngoingWith(agentId);
+  }
+
+  /** Put the caller on hold during an ONGOING call. Only the assigned agent may hold. */
+  hold(agentId: number, now: Date): void {
+    this.assertCanHold(agentId);
+    this.state.heldAt = now;
+    this.emit("HOLD_STARTED", agent(agentId), now);
+  }
+
+  /** Take the caller off hold. Records how many seconds the call stayed held. */
+  resume(agentId: number, now: Date): void {
+    this.assertOngoingWith(agentId);
+    if (this.state.heldAt === null) throw new CallNotOnHold();
+    const heldSec = Math.max(0, Math.round((now.getTime() - this.state.heldAt.getTime()) / 1000));
+    this.state.heldAt = null;
+    this.emit("HOLD_ENDED", agent(agentId), now, `heldSec=${heldSec}`);
+  }
+
   endByCaller(now: Date): void {
     this.moveTo("ENDED");
     this.finish("CALLER", now);
+    this.closeHoldOnEnd(CALLER, now);
     this.emit("ENDED", CALLER, now);
   }
 
   endByAgent(agentId: number, now: Date, notes?: string | null): void {
     this.assertCanMove("ENDED");
     this.assertAssigned(agentId);
+    const validatedNotes = notes != null ? optionalBoundedText(notes, 1000, "agentNotes") : undefined;
     this.moveTo("ENDED");
     this.finish("AGENT", now);
-    if (notes != null) this.state.agentNotes = optionalBoundedText(notes, 1000, "agentNotes");
+    if (validatedNotes !== undefined) this.state.agentNotes = validatedNotes;
+    this.closeHoldOnEnd(agent(agentId), now);
     this.emit("ENDED", agent(agentId), now);
   }
 
   /** Connection dropped and reconnect failed. */
   markFailed(now: Date, reason?: string): void {
+    const validatedReason = optionalBoundedText(reason, 500, "reason");
     this.moveTo("FAILED");
     this.finish("SYSTEM", now);
-    this.emit("FAILED", SYSTEM, now, optionalBoundedText(reason, 500, "reason"));
+    this.closeHoldOnEnd(SYSTEM, now);
+    this.emit("FAILED", SYSTEM, now, validatedReason);
   }
 
   /** Agent notes can be written during the call or after it ended normally. */
@@ -586,6 +631,12 @@ export class CallSession extends AggregateRoot<CallEvent> {
   get candidateType(): CandidateType | null {
     return this.state.candidateType;
   }
+  get isOnHold(): boolean {
+    return this.state.heldAt !== null;
+  }
+  get heldAt(): Date | null {
+    return this.state.heldAt;
+  }
   /** The CALL_EVENT rows that save() will write, without taking them. */
   pendingEvents(): readonly CallEvent[] {
     return this.peek();
@@ -599,7 +650,7 @@ export class CallSession extends AggregateRoot<CallEvent> {
   /** null for a new call (INSERT); otherwise the values the UPDATE must still match. */
   get loadedVersion(): LoadedVersion | null {
     const l = this.loadedState;
-    return l && { status: l.status, verificationStatus: l.verificationStatus, agentId: l.agentId };
+    return l && { status: l.status, verificationStatus: l.verificationStatus, agentId: l.agentId, heldAt: l.heldAt };
   }
 
   /**
@@ -646,6 +697,14 @@ export class CallSession extends AggregateRoot<CallEvent> {
     }
   }
 
+  /** Closes an open hold before a final status event, keeping ck_call_session_held satisfied. */
+  private closeHoldOnEnd(actor: Actor, now: Date): void {
+    if (this.state.heldAt === null) return;
+    const heldSec = Math.max(0, Math.round((now.getTime() - this.state.heldAt.getTime()) / 1000));
+    this.state.heldAt = null;
+    this.emit("HOLD_ENDED", actor, now, `heldSec=${heldSec};reason=CALL_ENDED`);
+  }
+
   private assertAssigned(agentId: number): void {
     if (this.state.agentId !== agentId) throw new AgentNotAssigned();
   }
@@ -686,6 +745,7 @@ export type CallSessionSummary = {
   endedBy: EndedBy | null;
   agentNotes: string | null;
   candidateType: CandidateType | null;
+  heldAt: Date | null;
 };
 
 export function toCallSessionSummary(call: CallSession): CallSessionSummary {
@@ -712,5 +772,7 @@ export function toCallSessionSummary(call: CallSession): CallSessionSummary {
     endedBy: s.endedBy,
     agentNotes: s.agentNotes,
     candidateType: s.candidateType,
+    heldAt: s.heldAt,
   };
 }
+

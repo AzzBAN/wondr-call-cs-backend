@@ -16,7 +16,12 @@ export interface MediaServerClient {
   /** Stops recording; the SFU merges and delivers in the background. Idempotent, an unknown room is ignored. */
   stopRecording(callUuid: string): Promise<void>;
   closeRoom(callUuid: string): Promise<void>; // idempotent
+  /** Pauses both peers' consumers so neither hears the other, even across reconnects. 404 when room missing. */
+  holdRoom(callUuid: string): Promise<void>;
+  /** Resumes consumers whose clients already asked for it. 404 when room missing. */
+  resumeRoom(callUuid: string): Promise<void>;
   createTransport(peer: MediaPeer, direction: "send" | "recv"): Promise<TransportParams>; // replaces the peer's old one
+
   connectTransport(peer: MediaPeer, transportId: string, dtlsParameters: unknown): Promise<void>;
   restartIce(peer: MediaPeer, transportId: string): Promise<{ iceParameters: unknown }>;
   produce(peer: MediaPeer, transportId: string, rtpParameters: unknown): Promise<{ producerId: string }>;

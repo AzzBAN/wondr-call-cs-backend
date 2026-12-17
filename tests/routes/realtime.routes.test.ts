@@ -21,8 +21,9 @@ const CALL: StaffCallSummary = {
   deviceId: "dev-2", guestName: "Budi", guestPhone: null,
   callReason: "GENERAL", verificationStatus: "VERIFIED", failedVerifications: 0, verifiedBy: 7, verifiedAt: T0,
   agentId: 7, status: "ONGOING", queuedAt: T0, answeredAt: T0, endedAt: null, durationSec: null, endedBy: null,
-  agentNotes: "secret note", candidateType: "RELAY",
+  agentNotes: "secret note", candidateType: "RELAY", heldAt: null,
 };
+
 
 const kit = makeAuthKit();
 const asked: { name: string; actor: SessionActor; uuid?: string }[] = [];
@@ -63,7 +64,8 @@ describe("POST /api/calls/:uuid/session", () => {
     const res = await send(base, "POST", "/api/calls/SIM-CALL-03/session", { token: tokens.callerCall });
     expect(res.status).toBe(200);
     const data = res.body.data as { call: Record<string, unknown>; session: Record<string, unknown> };
-    expect(Object.keys(data.call).sort()).toEqual(["answeredAt", "callReason", "endedAt", "queuedAt", "status", "uuid", "verificationStatus"]);
+    expect(Object.keys(data.call).sort()).toEqual(["answeredAt", "callReason", "endedAt", "onHoldSince", "queuedAt", "status", "uuid", "verificationStatus"]);
+
     expect(data.session).toMatchObject({ callToken: "call-token", signalingPath: "/ws/signaling", iceServers: [{ username: "1:staff-1" }] });
     expect(asked.at(-1)).toEqual({ name: "createCallSession", actor: { type: "CALLER", caller: { type: "CALL_TOKEN", callUuid: "SIM-CALL-03", deviceId: "dev-2" } }, uuid: "SIM-CALL-03" });
     expect(res.headers.get("cache-control")).toBe("no-store");

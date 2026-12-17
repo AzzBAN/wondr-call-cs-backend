@@ -1104,7 +1104,72 @@
           ]
         },
         {
+          "name": "Hold Call",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/hold",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "hold"
+              ]
+            },
+            "description": "Put an `ONGOING` call on hold (`AGENT` only). Pauses both SFU consumers first, then records `HOLD_STARTED` and emits `hold_state`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"onHoldSince set\", () => pm.expect(pm.response.json().data.onHoldSince).to.be.a(\"string\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resume Call",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/resume",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "resume"
+              ]
+            },
+            "description": "Resume a held `ONGOING` call (`AGENT` only). Commits `HOLD_ENDED` first, then resumes SFU consumers. Idempotent retry safe after `502`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"onHoldSince cleared\", () => pm.expect(pm.response.json().data.onHoldSince).to.eql(null));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "End Call",
+
           "request": {
             "method": "POST",
             "header": [

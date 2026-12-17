@@ -312,4 +312,116 @@ maybeRecording("recording a real call through the SFU (Chromium fake mic + ffmpe
     },
     60_000,
   );
+
+  test(
+    "hold silences both peers' received audio while recording keeps both legs, and resume restores both",
+    async () => {
+      const WEBHOOK_KEY = "test-webhook-key-0123456789";
+      const room = "AUDIO-HOLD-PROOF";
+      const consentId = 5151;
+      const root = await mkdtemp(join(tmpdir(), "sfu-hold-audio-"));
+      const delivered = Promise.withResolvers<Delivery>();
+      const backend = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          const url = new URL(req.url);
+          if (req.headers.get("x-api-key") !== WEBHOOK_KEY) return new Response("unauthorized", { status: 401 });
+          if (req.method === "POST" && url.pathname === `/internal/sfu/recordings/${room}`) {
+            delivered.resolve({ headers: req.headers, body: new Uint8Array(await req.arrayBuffer()) });
+            return Response.json({ ok: true }, { status: 201 });
+          }
+          if (req.method === "POST" && url.pathname === `/internal/sfu/recordings/${room}/failed`) {
+            delivered.resolve({ failure: await req.json() });
+            return new Response(null, { status: 204 });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      });
+      const quiet = { info: () => {}, warn: () => {}, error: (m: string) => console.error(m) };
+      let outbox: RecordingOutbox | null = null;
+      const holdSfu = await startTestSfu({ recording: { root, maxDurationMs: 60_000, onStopped: (uuid) => outbox?.submit(uuid) } });
+      outbox = createRecordingOutbox({
+        root,
+        backendUrl: `http://127.0.0.1:${backend.port}`,
+        webhookKey: WEBHOOK_KEY,
+        orphanMs: 120_000,
+        roomStatus: (uuid) => holdSfu.media.recordingRoomStatus(uuid),
+        merge: (m) => mergeRecording(m, { root, ffmpegPath: ffmpegPath!, ffprobePath: ffprobePath!, maxDurationMs: 60_000, log: quiet }),
+        log: quiet,
+      });
+      upstream = () => holdSfu.baseUrl;
+      const sfuApi = (method: string, path: string, body?: unknown) =>
+        fetch(holdSfu.baseUrl + path, {
+          method,
+          headers: { "X-API-Key": API_KEY, "Content-Type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+
+      try {
+        const origin = `http://127.0.0.1:${web.port}/`;
+        const a = await chrome.newPage(origin);
+        const b = await chrome.newPage(origin);
+        for (const page of [a, b]) {
+          expect(await until(() => page.evaluate<string>("typeof startPeer"), (t) => t === "function", 5000)).toBe("function");
+        }
+        const started = await Promise.all([
+          a.evaluate<{ ok: boolean; recv: string }>(`startPeer({room:"${room}",role:"CALLER"})`),
+          b.evaluate<{ ok: boolean; recv: string }>(`startPeer({room:"${room}",role:"AGENT"})`),
+        ]);
+        await Promise.all([
+          a.evaluate(`consumeFromOther({room:"${room}",role:"CALLER",transportId:"${started[0].recv}",timeoutMs:5000})`),
+          b.evaluate(`consumeFromOther({room:"${room}",role:"AGENT",transportId:"${started[1].recv}",timeoutMs:5000})`),
+        ]);
+        const flowing = (s: Stats) => s.inboundBytes > 2000 && s.inboundEnergy > 0;
+        await Promise.all([until(() => a.evaluate<Stats>("mediaStats()"), flowing, 6000), until(() => b.evaluate<Stats>("mediaStats()"), flowing, 6000)]);
+
+        // Arm recording, then put the room on hold.
+        expect((await sfuApi("PUT", `/rooms/${room}/recording`, { consentId })).status).toBe(201);
+        expect((await sfuApi("POST", `/rooms/${room}/hold`)).status).toBe(204);
+
+        // Wait for in-flight RTP + Chromium NetEQ PLC fade-out (~500 ms) to drain, then verify zero inbound RTP and silence during hold.
+        await Bun.sleep(700);
+        const [aHoldStart, bHoldStart] = await Promise.all([a.evaluate<Stats>("mediaStats()"), b.evaluate<Stats>("mediaStats()")]);
+        await Bun.sleep(1500);
+        const [aHoldEnd, bHoldEnd] = await Promise.all([a.evaluate<Stats>("mediaStats()"), b.evaluate<Stats>("mediaStats()")]);
+        expect(aHoldEnd.inboundPackets - aHoldStart.inboundPackets).toBe(0);
+        expect(bHoldEnd.inboundPackets - bHoldStart.inboundPackets).toBe(0);
+        expect(aHoldEnd.inboundEnergy - aHoldStart.inboundEnergy).toBeLessThan(1e-4);
+        expect(bHoldEnd.inboundEnergy - bHoldStart.inboundEnergy).toBeLessThan(1e-4);
+
+        // Recording still received audio on both legs during hold.
+        type RecState = { active: boolean; legs: { role: string; packets: number }[] };
+        const recDuringHold = (await (await sfuApi("GET", `/rooms/${room}/recording`)).json()) as RecState;
+        expect(recDuringHold.active).toBe(true);
+        expect(recDuringHold.legs.find((l) => l.role === "CALLER")?.packets).toBeGreaterThan(20);
+        expect(recDuringHold.legs.find((l) => l.role === "AGENT")?.packets).toBeGreaterThan(20);
+
+        // Resume room -> both sides hear audio again.
+        expect((await sfuApi("DELETE", `/rooms/${room}/hold`)).status).toBe(204);
+        const resumedA = await until(() => a.evaluate<Stats>("mediaStats()"), (s) => s.inboundPackets > aHoldEnd.inboundPackets + 15 && s.inboundEnergy > aHoldEnd.inboundEnergy, 6000);
+        const resumedB = await until(() => b.evaluate<Stats>("mediaStats()"), (s) => s.inboundPackets > bHoldEnd.inboundPackets + 15 && s.inboundEnergy > bHoldEnd.inboundEnergy, 6000);
+        expect(resumedA.inboundPackets).toBeGreaterThan(aHoldEnd.inboundPackets + 15);
+        expect(resumedB.inboundPackets).toBeGreaterThan(bHoldEnd.inboundPackets + 15);
+
+        expect((await sfuApi("DELETE", `/rooms/${room}`)).status).toBe(204);
+        await a.close();
+        await b.close();
+
+        const delivery = await Promise.race([delivered.promise, Bun.sleep(30_000).then(() => null)]);
+        if (!delivery || "failure" in delivery) throw new Error(`recording delivery failed: ${JSON.stringify(delivery)}`);
+        const file = join(root, "hold-delivered.ogg");
+        await Bun.write(file, delivery.body);
+        expect(await channelPeakDb(file, 0)).toBeGreaterThan(-40);
+        expect(await channelPeakDb(file, 1)).toBeGreaterThan(-40);
+      } finally {
+        upstream = () => sfu.baseUrl;
+        outbox.close();
+        await backend.stop(true);
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });
+

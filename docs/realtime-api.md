@@ -73,7 +73,7 @@ The server accepts **two kinds of sockets** on `/ws/signaling`:
   - `peer_connection` for the other participant if their connection state is already known.
   - If `CALLER` and `status === "QUEUED"`: `queue_position`.
   - If `CALLER` and `status === "ONGOING"`: `consent_prompt` (if undecided) or `consent_recorded` (if already answered).
-  - If `status === "ONGOING"` (`CALLER` **and** `AGENT`): `recording_state` with the current recording flag (REC indicator).
+  - If `status === "ONGOING"` (`CALLER` **and** `AGENT`): `hold_state` with the current hold state (`{ onHold: true, since }` or `{ onHold: false }`), and `recording_state` with the current recording flag (REC indicator).
 - Once a call reaches a final status (`ENDED`, `FAILED`, `CANCELLED`, `MISSED`), sockets remain connected for **60 seconds** (so the agent can finish wrap-up notes or create a follow-up ticket and the caller receives `ticket_created`), then the server closes them cleanly.
 
 ### B. Agent Socket (`auth.token` = Staff JWT of an active `AGENT`)
@@ -166,7 +166,8 @@ Emitted on join and on every persisted call state change (`CALL_CHANGED`). **Pay
     "verificationStatus": "LOGGED_IN",
     "queuedAt": "2026-12-07T05:00:00.000Z",
     "answeredAt": "2026-12-07T05:00:12.000Z",
-    "endedAt": null
+    "endedAt": null,
+    "onHoldSince": null
   }
   ```
 - **For `AGENT` (full staff call view, same shape as `GET /api/calls/:uuid`):**
@@ -225,6 +226,23 @@ Emitted to the call room once recording consent is committed (and to a rejoining
 { "decision": "GIVEN" }
 ```
 (`"GIVEN"` or `"DECLINED"`.) Consent is not the same as recording: light the REC indicator only from `recording_state`.
+
+#### `hold_state` *(CALLER & AGENT)*
+Sent to both participants on `HOLD_STARTED` / `HOLD_ENDED` and immediately on (re)join while `status === "ONGOING"`:
+```json
+{ "onHold": true, "since": "2026-12-07T05:01:00.000Z" }
+```
+```json
+{ "onHold": false }
+```
+- **Caller app rules:**
+  1. When `onHold === true`: pause your local mic `producer` (`producer.pause()`), play your bundled hold music locally on a loop through the call's audio session (`AVAudioSession` `.playAndRecord` on iOS / `MODE_IN_COMMUNICATION` on Android), and show the hold state + timer from `since`.
+  2. Never try to unpause/resume media on your own; the SFU enforces hold server-side (`consumer.pause()` on both peers) and keeps reconnected consumers paused until the agent calls `POST /api/calls/:uuid/resume`.
+  3. When `onHold === false`, or when `call_state.status` reaches a final state (`ENDED` / `FAILED` / `CANCELLED` / `MISSED`), or when the socket stays disconnected beyond the grace period: stop the hold music and (if still `ONGOING` and not user-muted) resume your mic `producer`.
+  4. On reconnect/rejoin, restore hold music and mic pause immediately from the `hold_state` pushed on join (or `call_state.onHoldSince`).
+- **Agent app rules:**
+  1. Call `POST /api/calls/:uuid/hold` to hold and `POST /api/calls/:uuid/resume` to resume. Never hold purely client-side by replacing the mic track — the SFU pauses both consumers server-side so neither side can hear the other and the hold is audited in `CALL_EVENT` and visible on the supervisor wallboard.
+  2. Drive the "On hold mm:ss" badge/timer from `hold_state` / `call_state.onHoldSince`.
 
 #### `recording_state` *(CALLER & AGENT)*
 Drives the **REC indicator on both sides** (PRD §4.4.B, §5.2.A). It tells whether the SFU is really recording the call:
@@ -322,6 +340,16 @@ Emitted when a call starts `RINGING` for this agent (and immediately on connect 
 
 #### `call_state`
 Emitted to the agent socket for every state change of their ringing/assigned call — including `CANCELLED`, `REJECTED`, and `RING_TIMEOUT` (even after `agentId` is cleared to `null`) so the incoming-call ring modal closes immediately.
+
+#### `hold_reminder`
+Emitted to the agent socket (`agent:<staffId>`) every `CALL_HOLD_REMIND_SEC` (default `60 s`) while their `ONGOING` call remains on hold (the call never auto-resumes):
+```json
+{
+  "callUuid": "01JEXAMPLECALLUUID00000001",
+  "heldSec": 60
+}
+```
+
 
 #### `server_shutdown`
 Same `{ "reason": "shutdown" }` payload as call sockets.

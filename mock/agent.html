@@ -277,6 +277,7 @@
                           <span id="callReasonBadge" class="badge">—</span>
                           <span id="callCallerTypeBadge" class="badge">—</span>
                           <span id="callConsentBadge" class="badge">Consent: Pending</span>
+                          <span id="callHoldBadge" class="badge badge-amber hidden">On hold 00:00</span>
                           <span id="callPeerBadge" class="badge">Caller Peer: —</span>
                         </div>
                       </div>
@@ -288,7 +289,9 @@
 
                     <div class="call-controls-bar">
                       <button id="muteBtn" type="button" class="btn btn-secondary btn-sm">🎙️ Mute</button>
+                      <button id="holdBtn" type="button" class="btn btn-secondary btn-sm">⏸ Hold</button>
                       <button id="restartIceBtn" type="button" class="btn btn-secondary btn-sm">Restart ICE</button>
+
                       <button id="rejoinVoiceBtn" type="button" class="btn btn-secondary btn-sm">Rejoin voice</button>
                       <button id="endCallBtn" type="button" class="btn btn-danger btn-sm">End call</button>
                     </div>

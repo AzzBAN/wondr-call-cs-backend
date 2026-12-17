@@ -142,7 +142,7 @@ describe("sfu authorisation and input handling", () => {
       expect((await call("GET", "/nothing", undefined, key)).status).toBe(401);
     }
     // A rejected call must not have created anything.
-    expect((await call("GET", "/rooms")).body).toEqual({ count: 0, rooms: [] });
+    expect((await call("GET", "/rooms")).body).toEqual({ count: 0, rooms: [], held: [] });
     expect((await call("GET", "/nothing")).status).toBe(404);
   });
 
@@ -223,7 +223,7 @@ describe("rooms", () => {
     const second = await call("PUT", "/rooms/SIM-CALL-01");
     expect(second.status).toBe(200);
     expect(second.body.rtpCapabilities).toEqual(first.body.rtpCapabilities);
-    expect((await call("GET", "/rooms")).body).toEqual({ count: 1, rooms: ["SIM-CALL-01"] });
+    expect((await call("GET", "/rooms")).body).toEqual({ count: 1, rooms: ["SIM-CALL-01"], held: [] });
 
     expect((await call("DELETE", "/rooms/SIM-CALL-01")).status).toBe(204);
     expect((await call("DELETE", "/rooms/SIM-CALL-01")).status).toBe(204);
@@ -269,7 +269,7 @@ describe("rooms", () => {
     // Re-opening gives a clean room: the old transport id is unknown.
     await open("c1");
     expect((await call("POST", `/rooms/c1/peers/CALLER/transports/${t.id}/restart-ice`)).status).toBe(404);
-    expect((await call("GET", "/rooms/c1/peers/CALLER")).body).toEqual({ connected: false, transports: [] });
+    expect((await call("GET", "/rooms/c1/peers/CALLER")).body).toEqual({ connected: false, held: false, consumerPaused: null, transports: [] });
 
     await Promise.all([call("PUT", "/rooms/c2"), call("DELETE", "/rooms/c2")]);
     const left = (await call("GET", "/rooms")).body.rooms as string[];
@@ -324,9 +324,12 @@ describe("transports, peers and producers", () => {
     const state = await call("GET", "/rooms/c1/peers/AGENT");
     expect(state.body).toEqual({
       connected: false,
+      held: false,
+      consumerPaused: null,
       transports: [{ direction: "recv", iceState: "new", dtlsState: "new", bytesReceived: 0, bytesSent: 0 }],
     });
-    expect((await call("GET", "/rooms/c1/peers/CALLER")).body).toEqual({ connected: false, transports: [] });
+
+    expect((await call("GET", "/rooms/c1/peers/CALLER")).body).toEqual({ connected: false, held: false, consumerPaused: null, transports: [] });
   });
 
   test("peer isolation: another peer's or another room's transport and consumer ids are 404", async () => {
@@ -551,3 +554,56 @@ describe("shutdown", () => {
     }
   });
 });
+
+describe("room hold", () => {
+  test("hold pauses both consumers, blocks resumeConsumer while held, and resume reopens only consumers clients resumed", async () => {
+    const sfu = await startTestSfu();
+    const { call, open, transport, produce, consume } = client(sfu);
+
+    expect((await call("POST", "/rooms/NOPE/hold")).status).toBe(404);
+    expect((await call("DELETE", "/rooms/NOPE/hold")).status).toBe(404);
+
+    const caps = await open("hold-1");
+    const callerSend = await transport("hold-1", "CALLER", "send");
+    const callerRecv = await transport("hold-1", "CALLER", "recv");
+    const agentSend = await transport("hold-1", "AGENT", "send");
+    const agentRecv = await transport("hold-1", "AGENT", "recv");
+
+    expect((await produce("hold-1", "CALLER", callerSend.id)).status).toBe(201);
+    expect((await produce("hold-1", "AGENT", agentSend.id)).status).toBe(201);
+
+    const callerC = (await consume("hold-1", "CALLER", callerRecv.id, caps)).body.consumer;
+    const agentC = (await consume("hold-1", "AGENT", agentRecv.id, caps)).body.consumer;
+    expect((await call("POST", `/rooms/hold-1/peers/CALLER/consumers/${callerC.id}/resume`)).status).toBe(204);
+    expect((await call("POST", `/rooms/hold-1/peers/AGENT/consumers/${agentC.id}/resume`)).status).toBe(204);
+
+    expect((await call("GET", "/rooms/hold-1/peers/CALLER")).body).toMatchObject({ held: false, consumerPaused: false });
+    expect((await call("GET", "/rooms/hold-1/peers/AGENT")).body).toMatchObject({ held: false, consumerPaused: false });
+
+    // Hold pauses both consumers and shows in GET /rooms and GET /peers/:role; idempotent.
+    expect((await call("POST", "/rooms/hold-1/hold")).status).toBe(204);
+    expect((await call("POST", "/rooms/hold-1/hold")).status).toBe(204);
+    expect((await call("GET", "/rooms")).body).toEqual({ count: 1, rooms: ["hold-1"], held: ["hold-1"] });
+    expect((await call("GET", "/rooms/hold-1/peers/CALLER")).body).toMatchObject({ held: true, consumerPaused: true });
+    expect((await call("GET", "/rooms/hold-1/peers/AGENT")).body).toMatchObject({ held: true, consumerPaused: true });
+
+    // Reconnect while held: caller recreates recv transport, consumes, and calls resumeConsumer -> must stay paused.
+    const callerRecv2 = await transport("hold-1", "CALLER", "recv");
+    const callerC2 = (await consume("hold-1", "CALLER", callerRecv2.id, caps)).body.consumer;
+    expect((await call("POST", `/rooms/hold-1/peers/CALLER/consumers/${callerC2.id}/resume`)).status).toBe(204);
+    expect((await call("GET", "/rooms/hold-1/peers/CALLER")).body).toMatchObject({ held: true, consumerPaused: true });
+
+    // Agent reconnects and consumes WITHOUT calling resumeConsumer -> stays paused even after resumeRoom.
+    const agentRecv2 = await transport("hold-1", "AGENT", "recv");
+    await consume("hold-1", "AGENT", agentRecv2.id, caps);
+    expect((await call("GET", "/rooms/hold-1/peers/AGENT")).body).toMatchObject({ held: true, consumerPaused: true });
+
+    // Resume reopens caller (who wanted resume) and leaves agent paused (never asked to resume).
+    expect((await call("DELETE", "/rooms/hold-1/hold")).status).toBe(204);
+    expect((await call("DELETE", "/rooms/hold-1/hold")).status).toBe(204);
+    expect((await call("GET", "/rooms")).body).toEqual({ count: 1, rooms: ["hold-1"], held: [] });
+    expect((await call("GET", "/rooms/hold-1/peers/CALLER")).body).toMatchObject({ held: false, consumerPaused: false });
+    expect((await call("GET", "/rooms/hold-1/peers/AGENT")).body).toMatchObject({ held: false, consumerPaused: true });
+  });
+});
+

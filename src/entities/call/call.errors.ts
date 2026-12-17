@@ -46,3 +46,18 @@ export class CallerNotVerified extends DomainError {
     super(message);
   }
 }
+
+export class CallAlreadyOnHold extends DomainError {
+  readonly code = "CALL_ALREADY_ON_HOLD";
+  constructor() {
+    super("Call is already on hold");
+  }
+}
+
+export class CallNotOnHold extends DomainError {
+  readonly code = "CALL_NOT_ON_HOLD";
+  constructor() {
+    super("Call is not on hold");
+  }
+}
+

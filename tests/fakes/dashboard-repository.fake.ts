@@ -15,7 +15,8 @@ export function queueGroup(queuedAt: Date[]): QueueGroupStats {
 
 /** Canned answers for the dashboard queries; records what it was asked. */
 export class FakeDashboardRepository implements DashboardRepository {
-  queue: QueueStats = { emergency: emptyGroup(), standard: emptyGroup(), ongoing: 0 };
+  queue: QueueStats = { emergency: emptyGroup(), standard: emptyGroup(), ongoing: 0, onHold: 0 };
+
   head: QueuedCall[] = [];
   day: DayStats = { total: 0, ended: 0, missed: 0, cancelled: 0, failed: 0, averageHandleSec: null, averageAnswerEmergencySec: null, averageAnswerStandardSec: null };
   agents: RosterRow[] = [];

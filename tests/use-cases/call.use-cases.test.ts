@@ -1,7 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import type { Tx } from "../../src/repositories/types";
 import { CallSession } from "../../src/entities/call/call-session.entity";
-import { AgentNotAssigned, CallerNotVerified, InvalidCallTransition, VerificationLimitReached } from "../../src/entities/call/call.errors";
+import {
+  AgentNotAssigned,
+  CallAlreadyOnHold,
+  CallerNotVerified,
+  CallNotOngoing,
+  InvalidCallTransition,
+  VerificationLimitReached,
+} from "../../src/entities/call/call.errors";
 import { toCustomerSummary } from "../../src/entities/customer/customer.entity";
 import { NotAnAgent } from "../../src/entities/staff/staff.errors";
 import { Staff } from "../../src/entities/staff/staff.entity";
@@ -13,6 +20,7 @@ import { makeCallUseCases, type CallerIdentity, type StartingCaller } from "../.
 import { makeCustomerUseCases } from "../../src/use-cases/customer.use-cases";
 import { FakeCallSessionRepository } from "../fakes/call-session-repository.fake";
 import { FakeCustomerRepository } from "../fakes/customer-repository.fake";
+import { FakeMediaServer } from "../fakes/media-server.fake";
 import { FakeStaffRepository } from "../fakes/staff-repository.fake";
 import { makeFakeTransaction } from "../fakes/transaction.fake";
 
@@ -44,11 +52,21 @@ class FakeCoreBanking implements CoreBankingClient {
 }
 
 /** The call use cases built with fakes, the same way use-cases/index.ts builds the real ones. */
-function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedEmergencyMs?: number; missedStandardMs?: number; rejectCooldownMs?: number } = {}) {
+function make(
+  opts: {
+    now?: () => Date;
+    ringTimeoutMs?: number;
+    missedEmergencyMs?: number;
+    missedStandardMs?: number;
+    rejectCooldownMs?: number;
+    holdRemindMs?: number;
+  } = {},
+) {
   const callSessionRepository = new FakeCallSessionRepository();
   const customerRepository = new FakeCustomerRepository();
   const staffRepository = new FakeStaffRepository();
   const coreBanking = new FakeCoreBanking();
+  const mediaServer = new FakeMediaServer();
   const journal: string[] = [];
   callSessionRepository.journal = journal;
   staffRepository.journal = journal;
@@ -74,6 +92,7 @@ function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedEmergencyM
     customerRepository,
     staffRepository,
     coreBanking,
+    mediaServer,
     upsertCustomer,
     transaction,
     clock,
@@ -83,8 +102,9 @@ function make(opts: { now?: () => Date; ringTimeoutMs?: number; missedEmergencyM
     missedEmergencyMs: opts.missedEmergencyMs,
     missedStandardMs: opts.missedStandardMs,
     rejectCooldownMs: opts.rejectCooldownMs,
+    holdRemindMs: opts.holdRemindMs,
   });
-  return { repo: callSessionRepository, customerRepository, staffRepository, core: coreBanking, upsertCustomer, journal, published, gone, ...callUseCases };
+  return { repo: callSessionRepository, customerRepository, staffRepository, core: coreBanking, media: mediaServer, upsertCustomer, journal, published, gone, ...callUseCases };
 }
 
 const NADIA: StartingCaller = {
@@ -1094,3 +1114,140 @@ describe("no personal data in event details", () => {
     expect(all).not.toMatch(/\d{5,}/); // no phone, card or account number
   });
 });
+
+describe("holdCall, resumeCall, and remindHeldCalls", () => {
+  test("privacy ordering: hold pauses SFU before commit; resume commits HOLD_ENDED before resuming SFU", async () => {
+    let now = T0;
+    const h = make({ now: () => now });
+    const agentId = await seedAgent(h.staffRepository, "a1@bni.co.id", "EMP-01", T0);
+    const call = await h.startCall({ caller: GUEST, callReason: "GENERAL" });
+    await h.answerCall({ agentId, uuid: call.uuid });
+    await h.media.openRoom(call.uuid);
+    h.published.length = 0;
+
+    const order: string[] = [];
+    h.media.onHold = () => void order.push("sfu:hold");
+    h.media.onResume = () => void order.push("sfu:resume");
+    h.repo.beforeWrite = () => void order.push("db:save");
+
+    now = at(10);
+    const held = await h.holdCall({ agentId, uuid: call.uuid });
+    expect(held.heldAt).toEqual(at(10));
+    expect(order).toEqual(["sfu:hold", "db:save"]);
+    expect(h.media.heldRooms.has(call.uuid)).toBe(true);
+    expect(h.published).toEqual([expect.objectContaining({ type: "CALL_CHANGED", cause: "HOLD_STARTED" })]);
+
+    order.length = 0;
+    h.published.length = 0;
+    now = at(35);
+    const resumed = await h.resumeCall({ agentId, uuid: call.uuid });
+    expect(resumed.heldAt).toBeNull();
+    expect(order).toEqual(["db:save", "sfu:resume"]);
+    expect(h.media.heldRooms.has(call.uuid)).toBe(false);
+    expect(h.published).toEqual([expect.objectContaining({ type: "CALL_CHANGED", cause: "HOLD_ENDED" })]);
+    const holdEnded = h.repo.events.find((e) => e.event.type === "HOLD_ENDED")!.event;
+    expect(holdEnded.detail).toBe("heldSec=25");
+  });
+
+  test("hold rejects disallowed callers before touching the SFU, and returns 502 without committing when SFU is down", async () => {
+    const h = make();
+    const agentId = await seedAgent(h.staffRepository, "a1@bni.co.id", "EMP-01", T0);
+    const call = await h.startCall({ caller: GUEST, callReason: "GENERAL" });
+    await h.media.openRoom(call.uuid);
+    h.media.calls.length = 0;
+
+    await expect(h.holdCall({ agentId, uuid: call.uuid })).rejects.toBeInstanceOf(CallNotOngoing);
+    expect(h.media.calls).toEqual([]);
+
+    await h.answerCall({ agentId, uuid: call.uuid });
+    await expect(h.holdCall({ agentId: agentId + 1, uuid: call.uuid })).rejects.toBeInstanceOf(AgentNotAssigned);
+    expect(h.media.calls).toEqual([]);
+
+    h.media.down = true;
+    await expect(h.holdCall({ agentId, uuid: call.uuid })).rejects.toMatchObject({ code: "UPSTREAM_ERROR", status: 502 });
+    expect((await h.getCall({ uuid: call.uuid })).heldAt).toBeNull();
+
+    h.media.down = false;
+    await h.holdCall({ agentId, uuid: call.uuid });
+    await expect(h.holdCall({ agentId, uuid: call.uuid })).rejects.toBeInstanceOf(CallAlreadyOnHold);
+  });
+
+  test("hold rolls back SFU pause when commit fails (e.g. optimistic conflict), but never unholds if another hold won", async () => {
+    const h = make();
+    const agentId = await seedAgent(h.staffRepository, "a1@bni.co.id", "EMP-01", T0);
+    const call = await h.startCall({ caller: GUEST, callReason: "GENERAL" });
+    await h.answerCall({ agentId, uuid: call.uuid });
+    await h.media.openRoom(call.uuid);
+
+    // DB save fails while call is still unheld -> SFU hold is rolled back.
+    h.repo.conflictOnNextSave = true;
+    await expect(h.holdCall({ agentId, uuid: call.uuid })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(h.media.heldRooms.has(call.uuid)).toBe(false);
+
+    // Concurrent hold wins between SFU pause and DB commit -> do NOT unhold the SFU!
+    h.media.onHold = async () => {
+      const entity = (await h.repo.findByUuid(tx, h.repo.rows.get(call.uuid)!.call.uuid))!;
+      entity.hold(agentId, T0);
+      await h.repo.save(tx, entity);
+    };
+    await expect(h.holdCall({ agentId, uuid: call.uuid })).rejects.toBeInstanceOf(CallAlreadyOnHold);
+    expect(h.media.heldRooms.has(call.uuid)).toBe(true);
+  });
+
+  test("resume is idempotent: SFU 502 after commit leaves line silent, and retrying only resumes SFU", async () => {
+    const h = make();
+    const agentId = await seedAgent(h.staffRepository, "a1@bni.co.id", "EMP-01", T0);
+    const call = await h.startCall({ caller: GUEST, callReason: "GENERAL" });
+    await h.answerCall({ agentId, uuid: call.uuid });
+    await h.media.openRoom(call.uuid);
+    await h.holdCall({ agentId, uuid: call.uuid });
+
+    h.media.failNext = "resume";
+    await expect(h.resumeCall({ agentId, uuid: call.uuid })).rejects.toMatchObject({ code: "UPSTREAM_ERROR", status: 502 });
+    // DB committed HOLD_ENDED, SFU still paused (line stays silent).
+    expect((await h.getCall({ uuid: call.uuid })).heldAt).toBeNull();
+    expect(h.media.heldRooms.has(call.uuid)).toBe(true);
+    const holdEndedBefore = h.repo.events.filter((e) => e.event.type === "HOLD_ENDED").length;
+    expect(holdEndedBefore).toBe(1);
+
+    // Retry skips DB commit (no duplicate HOLD_ENDED) and resumes SFU.
+    const resumed = await h.resumeCall({ agentId, uuid: call.uuid });
+    expect(resumed.heldAt).toBeNull();
+    expect(h.media.heldRooms.has(call.uuid)).toBe(false);
+    expect(h.repo.events.filter((e) => e.event.type === "HOLD_ENDED")).toHaveLength(1);
+  });
+
+  test("hold and resume tolerate a missing SFU room (404), and remindHeldCalls repeats every holdRemindMs", async () => {
+    let now = T0;
+    const h = make({ now: () => now, holdRemindMs: 60_000 });
+    const agentId = await seedAgent(h.staffRepository, "a1@bni.co.id", "EMP-01", T0);
+    const call = await h.startCall({ caller: GUEST, callReason: "GENERAL" });
+    await h.answerCall({ agentId, uuid: call.uuid });
+
+    // Room not open on SFU yet: hold still succeeds.
+    await h.holdCall({ agentId, uuid: call.uuid });
+    h.published.length = 0;
+
+    now = at(59);
+    expect(await h.remindHeldCalls()).toBe(0);
+
+    now = at(60);
+    expect(await h.remindHeldCalls()).toBe(1);
+    expect(h.published).toEqual([{ type: "HOLD_REMINDER", callUuid: call.uuid, agentId, heldSec: 60 }]);
+
+    // Repeated sweep ticks within 60s do not spam.
+    now = at(115);
+    expect(await h.remindHeldCalls()).toBe(0);
+
+    // Another 60s later -> reminds again.
+    now = at(120);
+    expect(await h.remindHeldCalls()).toBe(1);
+    expect(h.published.at(-1)).toEqual({ type: "HOLD_REMINDER", callUuid: call.uuid, agentId, heldSec: 120 });
+
+    // Resume clears it; no more reminders.
+    await h.resumeCall({ agentId, uuid: call.uuid });
+    now = at(200);
+    expect(await h.remindHeldCalls()).toBe(0);
+  });
+});
+

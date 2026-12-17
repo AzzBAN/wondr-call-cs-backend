@@ -17,6 +17,9 @@ export type AppEvent =
   | { type: "AGENT_CHANGED"; staff: StaffSummary }
   /** A follow-up ticket was created, or changed. `callUuid` is the originating call. */
   | { type: "TICKET_CREATED"; ticketNumber: string; subject: string; callUuid: string | null }
-  | { type: "TICKET_CHANGED"; ticketNumber: string };
+  | { type: "TICKET_CHANGED"; ticketNumber: string }
+  /** Reminder for an agent whose call has been on hold for at least CALL_HOLD_REMIND_SEC. */
+  | { type: "HOLD_REMINDER"; callUuid: string; agentId: number; heldSec: number };
+
 
 export type AppEventBus = EventBus<AppEvent>;

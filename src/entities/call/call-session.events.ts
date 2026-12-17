@@ -27,7 +27,10 @@ export const CALL_EVENT_TYPES = [
   "RECORDING_STARTED",
   "RECORDING_STOPPED",
   "TICKET_CREATED",
+  "HOLD_STARTED",
+  "HOLD_ENDED",
 ] as const;
+
 export type CallEventType = (typeof CALL_EVENT_TYPES)[number];
 
 /** Who did it. Staff actors carry their STAFF_USER id; SYSTEM/CALLER never do (ck_call_event_actor_id). */

@@ -1,14 +1,14 @@
 # Plan: Hold Call + hold music
 
-**Status:** ⬜ Planned
+**Status:** ✅ Implemented (`V8__call_hold.sql`, since `V7__staff_refresh_token.sql` shipped first)
 
 | Wave | Task | Status |
 | --- | --- | --- |
-| Wave 1 | Task 1: Migration `V7`, `CallSession.hold`/`resume` + `HOLD_STARTED`/`HOLD_ENDED` events, `held_at` column, repository | ⬜ |
-| Wave 1 | Task 2: SFU room hold (`sfu/media.ts`, `sfu/app.ts`): pause both consumers, keep them paused across reconnects; `MediaServerClient.holdRoom`/`resumeRoom` | ⬜ |
-| Wave 2 | Task 3: `holdCall`/`resumeCall` use cases, re-apply hold on a recreated room, hold reminder sweep, signaling `hold_state` | ⬜ |
-| Wave 2 | Task 4: Controllers, routes, RBAC matrix, dashboard "on hold" count, OpenAPI + `api-contract.md` | ⬜ |
-| Wave 3 | Task 5: Mock UI (agent Hold button, caller hold music), real Chromium audio proof, `realtime-api.md`, Postman | ⬜ |
+| Wave 1 | Task 1: Migration `V8`, `CallSession.hold`/`resume` + `HOLD_STARTED`/`HOLD_ENDED` events, `held_at` column, repository | ✅ |
+| Wave 1 | Task 2: SFU room hold (`sfu/media.ts`, `sfu/app.ts`): pause both consumers, keep them paused across reconnects; `MediaServerClient.holdRoom`/`resumeRoom` | ✅ |
+| Wave 2 | Task 3: `holdCall`/`resumeCall` use cases, re-apply hold on a recreated room, hold reminder sweep, signaling `hold_state` | ✅ |
+| Wave 2 | Task 4: Controllers, routes, RBAC matrix, dashboard "on hold" count, OpenAPI + `api-contract.md` | ✅ |
+| Wave 3 | Task 5: Mock UI (agent Hold button, caller hold music), real Chromium audio proof, `realtime-api.md`, Postman | ✅ |
 
 **Goal:** during an `ONGOING` call the agent can put the caller on hold (e.g. to check something) and take them back. While the call is on hold neither side hears the other, the caller's app plays hold music, and every hold leaves an audit trail in `CALL_EVENT`.
 **Architecture rules:** `CLAUDE.md`. **Related:** `docs/realtime-api.md` (signaling), `docs/plan/call-recording.md` (recording legs).

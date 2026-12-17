@@ -44,6 +44,7 @@ export type DashboardSnapshotResponse = {
     }[];
   };
   activeCalls: number;
+  onHold: number;
   today: {
     total: number;
     ended: number;
@@ -63,6 +64,7 @@ export type DashboardSnapshotResponse = {
       availability: AgentAvailability;
       statusChangedAt: string;
       currentCallUuid: string | null;
+      onHoldSince: string | null;
     }[];
   };
   tickets: { open: number; overdue: number; unassigned: number };
@@ -88,6 +90,7 @@ export function toDashboardSnapshotResponse(s: DashboardSnapshot): DashboardSnap
       })),
     },
     activeCalls: s.activeCalls,
+    onHold: s.onHold,
     today: {
       total: s.today.total,
       ended: s.today.ended,
@@ -107,6 +110,7 @@ export function toDashboardSnapshotResponse(s: DashboardSnapshot): DashboardSnap
         availability: a.availability,
         statusChangedAt: a.statusChangedAt.toISOString(),
         currentCallUuid: a.currentCallUuid,
+        onHoldSince: a.onHoldSince ? a.onHoldSince.toISOString() : null,
       })),
     },
     tickets: { open: s.tickets.open, overdue: s.tickets.overdue, unassigned: s.tickets.unassigned },

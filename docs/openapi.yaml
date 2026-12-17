@@ -759,6 +759,78 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /api/calls/{uuid}/hold:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: holdCall
+      summary: Put an ongoing call on hold (AGENT)
+      description: |
+        Pauses both peers' consumers on the SFU first (privacy first), then sets `onHoldSince` and records `HOLD_STARTED`.
+        Emits `hold_state { onHold: true, since }` to both participants. Neither side hears the other; recording continues.
+        If the SFU is unreachable (`502`), nothing is committed.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call placed on hold
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffCall"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+
+  /api/calls/{uuid}/resume:
+    post:
+      tags: [Calls (Agent & Staff)]
+      operationId: resumeCall
+      summary: Resume a held call (AGENT)
+      description: |
+        Commits `HOLD_ENDED` (with `heldSec` in detail) and clears `onHoldSince` first, then resumes both peers' consumers on the SFU.
+        Emits `hold_state { onHold: false }` to both participants. Idempotent on an unheld `ONGOING` call so retrying after a `502`
+        SFU failure safely reopens the room without a duplicate event.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      responses:
+        "200":
+          description: Call resumed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffCall"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/UpstreamError"
+
   /api/calls/{uuid}/notes:
     put:
       tags: [Calls (Agent & Staff)]
@@ -2552,6 +2624,7 @@ components:
                 `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `TOO_MANY_REQUESTS`, `INTERNAL_ERROR`,
                 `UPSTREAM_ERROR`, `SERVICE_UNAVAILABLE`) or DomainError code (`INVALID_CALL_INPUT`,
                 `INVALID_CALL_TRANSITION`, `AGENT_NOT_ASSIGNED`, `CALL_NOT_ONGOING`,
+                `CALL_ALREADY_ON_HOLD`, `CALL_NOT_ON_HOLD`,
                 `VERIFICATION_NOT_REQUIRED`, `VERIFICATION_LIMIT_REACHED`, `CALLER_NOT_VERIFIED`,
                 `INVALID_TICKET_INPUT`, `INVALID_TICKET_TRANSITION`, `TICKET_CLOSED`,
                 `TICKET_NOT_WAITING_CUSTOMER`, `TICKET_NUMBER_TAKEN`, `INVALID_STAFF_INPUT`,
@@ -2644,6 +2717,8 @@ components:
         - RECORDING_STARTED
         - RECORDING_STOPPED
         - TICKET_CREATED
+        - HOLD_STARTED
+        - HOLD_ENDED
 
     CardBlockReason:
       type: string
@@ -2875,7 +2950,7 @@ components:
     CallerCall:
       type: object
       description: Caller-safe call projection (no agent IDs, notes, or verification internals)
-      required: [uuid, status, callReason, verificationStatus, queuedAt, answeredAt, endedAt]
+      required: [uuid, status, callReason, verificationStatus, queuedAt, answeredAt, endedAt, onHoldSince]
       properties:
         uuid: { type: string, maxLength: 26 }
         status: { $ref: "#/components/schemas/CallStatus" }
@@ -2884,6 +2959,7 @@ components:
         queuedAt: { type: string, format: date-time }
         answeredAt: { type: string, format: date-time, nullable: true }
         endedAt: { type: string, format: date-time, nullable: true }
+        onHoldSince: { type: string, format: date-time, nullable: true }
 
     StartCallResponse:
       allOf:
@@ -2917,6 +2993,7 @@ components:
         - endedBy
         - agentNotes
         - candidateType
+        - onHoldSince
       properties:
         uuid: { type: string, maxLength: 26 }
         callerType: { $ref: "#/components/schemas/CallerType" }
@@ -2949,6 +3026,7 @@ components:
           allOf:
             - $ref: "#/components/schemas/CandidateType"
           nullable: true
+        onHoldSince: { type: string, format: date-time, nullable: true }
 
     AnswerCallResponse:
       allOf:
@@ -3232,7 +3310,7 @@ components:
     # ---- Supervisor Dashboard
     DashboardSnapshot:
       type: object
-      required: [queue, activeCalls, today, agents, tickets, generatedAt]
+      required: [queue, activeCalls, onHold, today, agents, tickets, generatedAt]
       properties:
         queue:
           type: object
@@ -3260,6 +3338,7 @@ components:
                   waitSec: { type: number }
                   status: { type: string, enum: [QUEUED] }
         activeCalls: { type: integer, minimum: 0 }
+        onHold: { type: integer, minimum: 0 }
         today:
           type: object
           description: Asia/Jakarta (WIB) calendar day stats
@@ -3303,7 +3382,7 @@ components:
               type: array
               items:
                 type: object
-                required: [id, fullName, employeeCode, availability, statusChangedAt, currentCallUuid]
+                required: [id, fullName, employeeCode, availability, statusChangedAt, currentCallUuid, onHoldSince]
                 properties:
                   id: { type: integer }
                   fullName: { type: string }
@@ -3311,6 +3390,8 @@ components:
                   availability: { $ref: "#/components/schemas/AgentAvailability" }
                   statusChangedAt: { type: string, format: date-time }
                   currentCallUuid: { type: string, nullable: true }
+                  onHoldSince: { type: string, format: date-time, nullable: true }
+
         tickets:
           type: object
           required: [open, overdue, unassigned]

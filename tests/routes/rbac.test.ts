@@ -43,7 +43,7 @@ const CALL: StaffCallSummary = {
   id: 1, uuid: "CALL-1", callerType: "AUTHENTICATED", customerId: 1, customer: CUSTOMER, deviceId: "dev-1", guestName: null, guestPhone: null,
   callReason: "GENERAL", verificationStatus: "LOGGED_IN", failedVerifications: 0, verifiedBy: null, verifiedAt: null,
   agentId: null, status: "QUEUED", queuedAt: T0, answeredAt: null, endedAt: null, durationSec: null, endedBy: null,
-  agentNotes: null, candidateType: null,
+  agentNotes: null, candidateType: null, heldAt: null,
 };
 const STAFF: StaffSummary = { id: 7, fullName: "Rina", email: "rina@bni.co.id", role: "AGENT", isActive: true, lastLoginAt: null, agent: { employeeCode: "E7", availability: "OFFLINE", statusChangedAt: T0 } };
 const TICKET_STAFF: StaffTicketDetail = {
@@ -58,6 +58,7 @@ const TICKET_CUSTOMER: CustomerTicketDetail = {
 const SNAPSHOT: DashboardSnapshot = {
   queue: { emergency: 0, standard: 0, averageWaitSec: 0, longestWaitSec: 0, emergencySlaBreached: false, calls: [] },
   activeCalls: 0,
+  onHold: 0,
   today: { total: 0, ended: 0, missed: 0, cancelled: 0, failed: 0, abandonedRatePct: 0, averageHandleSec: null, averageAnswerSec: { emergency: null, standard: null } },
   agents: { counts: { OFFLINE: 0, AVAILABLE: 0, BUSY: 0, WRAP_UP: 0, AWAY: 0 }, roster: [] },
   tickets: { open: 0, overdue: 0, unassigned: 0 },
@@ -82,6 +83,8 @@ const callUseCases = {
   answerCall: hit("answerCall", CALL),
   rejectCall: hit("rejectCall", CALL),
   endCall: hit("endCall", CALL),
+  holdCall: hit("holdCall", CALL),
+  resumeCall: hit("resumeCall", CALL),
   updateCallNotes: hit("updateCallNotes", CALL),
   verifyCaller: hit("verifyCaller", { match: true, verificationStatus: "VERIFIED" as const, attemptsLeft: 3, customer: CUSTOMER }),
   listCallerCards: hit("listCallerCards", []),
@@ -178,7 +181,10 @@ const ROUTES: Route[] = [
   { method: "POST", path: "/api/calls/CALL-1/answer", allowed: ["agent"] },
   { method: "POST", path: "/api/calls/CALL-1/reject", allowed: ["agent"] },
   { method: "POST", path: "/api/calls/CALL-1/end", body: {}, allowed: ["agent"] },
+  { method: "POST", path: "/api/calls/CALL-1/hold", allowed: ["agent"] },
+  { method: "POST", path: "/api/calls/CALL-1/resume", allowed: ["agent"] },
   { method: "PUT", path: "/api/calls/CALL-1/notes", body: { notes: "n" }, allowed: ["agent"] },
+
   { method: "POST", path: "/api/calls/CALL-1/verify", body: { phone: "08", birthDate: "1990-01-01", motherMaidenName: "S" }, allowed: ["agent"] },
   { method: "GET", path: "/api/calls/CALL-1/cards", allowed: ["agent"] },
   { method: "POST", path: "/api/calls/CALL-1/cards/5/block", body: { reason: "LOST" }, allowed: ["agent"] },

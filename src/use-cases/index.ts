@@ -51,6 +51,7 @@ export const callUseCases = makeCallUseCases({
   customerRepository,
   staffRepository,
   coreBanking,
+  mediaServer,
   upsertCustomer: customerUseCases.upsertCustomer,
   transaction,
   clock,
@@ -60,7 +61,9 @@ export const callUseCases = makeCallUseCases({
   missedEmergencyMs: config.calls.missedEmergencyMs,
   missedStandardMs: config.calls.missedStandardMs,
   rejectCooldownMs: config.calls.rejectCooldownMs,
+  holdRemindMs: config.calls.holdRemindMs,
 });
+
 
 export const staffUseCases = makeStaffUseCases({
   staffRepository,

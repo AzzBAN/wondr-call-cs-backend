@@ -72,7 +72,7 @@ export type PeerTransportState = {
   bytesReceived: number;
   bytesSent: number;
 };
-export type PeerState = { connected: boolean; transports: PeerTransportState[] };
+export type PeerState = { connected: boolean; held: boolean; consumerPaused: boolean | null; transports: PeerTransportState[] };
 
 export interface MediaServer {
   /** Resolves when every worker is up. */
@@ -81,7 +81,12 @@ export interface MediaServer {
   openRoom(callUuid: string): Promise<{ rtpCapabilities: unknown; created: boolean }>;
   /** Idempotent. */
   closeRoom(callUuid: string): Promise<void>;
+  /** Pauses both peers' consumers and keeps any new/reconnected consumers paused until resumeRoom. Idempotent. */
+  holdRoom(callUuid: string): Promise<void>;
+  /** Resumes every consumer whose client has already called resumeConsumer. Idempotent. */
+  resumeRoom(callUuid: string): Promise<void>;
   listRooms(): string[];
+  listHeldRooms(): string[];
   createTransport(callUuid: string, role: MediaRole, direction: Direction): Promise<TransportParams>;
   connectTransport(callUuid: string, role: MediaRole, transportId: string, dtlsParameters: unknown): Promise<void>;
   restartIce(callUuid: string, role: MediaRole, transportId: string): Promise<{ iceParameters: unknown }>;
@@ -146,6 +151,8 @@ type Peer = {
   recv: ms.WebRtcTransport | null;
   producer: ms.Producer | null;
   consumer: ms.Consumer | null;
+  /** True once the peer has called resumeConsumer for the current consumer; honoured when hold ends. */
+  consumerWantsResume: boolean;
 };
 
 type Room = {
@@ -153,6 +160,8 @@ type Room = {
   slot: Slot;
   router: ms.Router;
   peers: Record<MediaRole, Peer>;
+  /** True while the call is on hold: neither peer hears the other, even across reconnects. */
+  held: boolean;
   /** Since when no transport is connected; null while one is. */
   idleSince: number | null;
   closed: boolean;
@@ -161,7 +170,7 @@ type Room = {
   recording: RoomRecording | null;
 };
 
-const newPeer = (): Peer => ({ send: null, recv: null, producer: null, consumer: null });
+const newPeer = (): Peer => ({ send: null, recv: null, producer: null, consumer: null, consumerWantsResume: false });
 
 const isOpen = <T extends { closed: boolean }>(x: T | null): x is T => x !== null && !x.closed;
 
@@ -292,6 +301,7 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
         slot,
         router,
         peers: { CALLER: newPeer(), AGENT: newPeer() },
+        held: false,
         idleSince: clock(),
         closed: false,
         tail: Promise.resolve(),
@@ -416,7 +426,39 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
 
     openRoom,
     closeRoom,
+
+    holdRoom(callUuid) {
+      return inRoom(callUuid, async (room) => {
+        room.held = true;
+        for (const role of MEDIA_ROLES) {
+          const consumer = room.peers[role].consumer;
+          if (!isOpen(consumer) || consumer.paused) continue;
+          try {
+            await consumer.pause();
+          } catch (err) {
+            fail(err, false);
+          }
+        }
+      });
+    },
+
+    resumeRoom(callUuid) {
+      return inRoom(callUuid, async (room) => {
+        room.held = false;
+        for (const role of MEDIA_ROLES) {
+          const peer = room.peers[role];
+          if (!isOpen(peer.consumer) || !peer.consumerWantsResume || !peer.consumer.paused) continue;
+          try {
+            await peer.consumer.resume();
+          } catch (err) {
+            fail(err, false);
+          }
+        }
+      });
+    },
+
     listRooms: () => [...rooms.keys()],
+    listHeldRooms: () => [...rooms.values()].filter((r) => r.held).map((r) => r.callUuid),
 
     createTransport(callUuid, role, direction) {
       return inRoom(callUuid, async (room) => {
@@ -437,8 +479,12 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
         const peer = room.peers[role];
         const old = peer[direction];
         peer[direction] = transport;
-        if (direction === "send") peer.producer = null;
-        else peer.consumer = null;
+        if (direction === "send") {
+          peer.producer = null;
+        } else {
+          peer.consumer = null;
+          peer.consumerWantsResume = false;
+        }
         if (isOpen(old)) old.close();
         return {
           id: transport.id,
@@ -505,6 +551,7 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
           // One consumer per peer: asking again replaces it (the producer may have been renewed).
           const previous = peer.consumer;
           peer.consumer = null;
+          peer.consumerWantsResume = false;
           if (isOpen(previous)) previous.close();
           const consumer = await transport.consume({ producerId: source.id, rtpCapabilities: capabilities, paused: true });
           peer.consumer = consumer;
@@ -517,8 +564,12 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
 
     resumeConsumer(callUuid, role, consumerId) {
       return inRoom(callUuid, async (room) => {
-        const consumer = room.peers[role].consumer;
+        const peer = room.peers[role];
+        const consumer = peer.consumer;
         if (!isOpen(consumer) || consumer.id !== consumerId) throw new SfuError("NOT_FOUND", "Consumer not found");
+        peer.consumerWantsResume = true;
+        // Privacy first: while the room is held, remember intent but keep the consumer paused.
+        if (room.held) return;
         try {
           await consumer.resume();
         } catch (err) {
@@ -545,8 +596,15 @@ export function createMediaServer(opts: MediaServerOptions): MediaServer {
         }
         transports.push({ direction, iceState: t.iceState, dtlsState: t.dtlsState, bytesReceived, bytesSent });
       }
-      return { connected: transports.some((t) => CONNECTED_ICE_STATES.has(t.iceState)), transports };
+      const consumer = room.peers[role].consumer;
+      return {
+        connected: transports.some((t) => CONNECTED_ICE_STATES.has(t.iceState)),
+        held: room.held,
+        consumerPaused: isOpen(consumer) ? consumer.paused : null,
+        transports,
+      };
     },
+
 
     async sweep() {
       const now = clock();
