@@ -1,4 +1,3 @@
-import type { CallSessionSummary } from "../entities/call/call-session.entity";
 import {
   Cif,
   Customer,
@@ -7,7 +6,7 @@ import {
   type UpdateCustomerProfileInput,
 } from "../entities/customer/customer.entity";
 import { DuplicateCustomer } from "../entities/customer/customer.errors";
-import type { CallSessionRepository } from "../repositories/call-sessions.repo";
+import type { CallSessionRepository, StaffCallSummary } from "../repositories/call-sessions.repo";
 import type { CustomerRepository } from "../repositories/customers.repo";
 import type { Transaction, Tx } from "../repositories/types";
 import { notFound } from "../shared/app-error";
@@ -55,7 +54,7 @@ export interface CustomerUseCases {
   /** DELETE /api/customers/:cif: deletes customer if no call history exists; 409 CUSTOMER_HAS_CALLS otherwise. */
   deleteCustomer(input: { cif: string }): Promise<CustomerDeleted>;
   /** GET /api/customers/:cif/calls: paged call history in `[from, to)` for a customer. Unknown CIF → 404. */
-  listCustomerCalls(input: ListCustomerCallsInput): Promise<Page<CallSessionSummary>>;
+  listCustomerCalls(input: ListCustomerCallsInput): Promise<Page<StaffCallSummary>>;
 }
 
 export type CustomerUseCaseDeps = {

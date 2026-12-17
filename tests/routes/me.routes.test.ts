@@ -2,16 +2,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Router } from "express";
 import type { Server } from "node:http";
 import { makeMeController } from "../../src/controllers/me.controller";
-import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
 import { makeMeRoutes } from "../../src/routes/me.routes";
 import { notFound } from "../../src/shared/app-error";
 import { setupLogger } from "../../src/shared/logger";
+import type { StaffCallSummary } from "../../src/use-cases/call.use-cases";
 import type { CustomerUseCases } from "../../src/use-cases/customer.use-cases";
 import { makeAuthKit, T0 } from "../policies/auth-fakes";
 import { listen, send } from "./test-server";
 
-const CALL: CallSessionSummary = {
-  id: 9, uuid: "CALL-9", callerType: "AUTHENTICATED", customerId: 1, deviceId: "dev-1", guestName: null, guestPhone: null,
+const CALL: StaffCallSummary = {
+  id: 9, uuid: "CALL-9", callerType: "AUTHENTICATED", customerId: 1,
+  customer: { id: 1, cif: "CIF-OWN", wondrUserId: "u-1", fullName: "Nadia", phone: null },
+  deviceId: "dev-1", guestName: null, guestPhone: null,
   callReason: "BLOCK_CARD", verificationStatus: "LOGGED_IN", failedVerifications: 1, verifiedBy: 4242, verifiedAt: T0,
   agentId: 7, status: "ENDED", queuedAt: T0, answeredAt: T0, endedAt: T0, durationSec: 60, endedBy: "AGENT",
   agentNotes: "internal note about the customer", candidateType: "RELAY",

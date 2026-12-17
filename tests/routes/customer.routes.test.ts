@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Router } from "express";
 import type { Server } from "node:http";
 import { makeCustomerController, type CustomerController } from "../../src/controllers/customer.controller";
-import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
 import type { CustomerSummary } from "../../src/entities/customer/customer.entity";
+import type { StaffCallSummary } from "../../src/use-cases/call.use-cases";
 import { CustomerHasCalls, DuplicateCustomer } from "../../src/entities/customer/customer.errors";
 import { makeCustomerRoutes } from "../../src/routes/customer.routes";
 import { notFound } from "../../src/shared/app-error";
@@ -18,11 +18,12 @@ const CUSTOMERS: CustomerSummary[] = [
   { id: 2, cif: "SIM-CIF-02", wondrUserId: null, fullName: "Andi Pratama", phone: "080000000002" },
 ];
 
-const SAMPLE_CALL: CallSessionSummary = {
+const SAMPLE_CALL: StaffCallSummary = {
   id: 9,
   uuid: "SIM-CALL-01",
   callerType: "AUTHENTICATED",
   customerId: 1,
+  customer: CUSTOMERS[0]!,
   deviceId: "dev-1",
   guestName: null,
   guestPhone: null,
@@ -195,7 +196,11 @@ describe("POST / PATCH / DELETE /api/customers & GET /api/customers/:cif/calls",
       },
     ]);
     expect(body.data.items).toHaveLength(1);
-    expect(body.data.items?.[0]).toMatchObject({ uuid: "SIM-CALL-01", status: "QUEUED" });
+    expect(body.data.items?.[0]).toMatchObject({
+      uuid: "SIM-CALL-01",
+      status: "QUEUED",
+      customer: { id: 1, cif: "SIM-CIF-01", fullName: "Nadia Putri", phone: "080000000001", hasWondrAccount: true },
+    });
     expect(body.data.items?.[0]).not.toHaveProperty("id");
   });
 });

@@ -175,6 +175,13 @@ Emitted on join and on every persisted call state change (`CALL_CHANGED`). **Pay
     "uuid": "01JEXAMPLECALLUUID00000001",
     "callerType": "AUTHENTICATED",
     "customerId": 42,
+    "customer": {
+      "id": 42,
+      "cif": "SIM-CIF-01",
+      "fullName": "Nadia Putri",
+      "phone": "080000000001",
+      "hasWondrAccount": true
+    },
     "deviceId": "ios-device-abc",
     "guestName": null,
     "guestPhone": null,

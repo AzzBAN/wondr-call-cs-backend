@@ -507,6 +507,7 @@ export interface StaffCall {
   uuid: string;
   callerType: CallerType;
   customerId: number | null;
+  customer: Customer | null;
   deviceId: string;
   guestName: string | null;
   guestPhone: string | null;

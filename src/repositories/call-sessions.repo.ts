@@ -14,6 +14,7 @@ import {
   type VerificationStatus,
 } from "../entities/call/call-session.entity";
 import type { CallEvent, CallEventType, CallEventView } from "../entities/call/call-session.events";
+import type { CustomerSummary } from "../entities/customer/customer.entity";
 import { conflict } from "../shared/app-error";
 import type { Page, PageParams } from "../shared/page";
 import type { Query, Tx } from "./types";
@@ -29,6 +30,11 @@ export type ListCustomerCallsParams = {
 
 /** The call that makes a new one a 409 (spec rule #1): enough to tell whether it is the same caller's. */
 export type ActiveCallRef = { uuid: string; callerType: CallerType; customerId: number | null; deviceId: string };
+
+/** Read-side projection of a call for staff screens: the call summary plus its linked customer (null for an unverified guest). */
+export type StaffCallSummary = CallSessionSummary & {
+  customer: CustomerSummary | null;
+};
 
 /**
  * Everything use cases can do with CALL_SESSION + CALL_EVENT (one CallSession entity = one row + its events).
@@ -76,9 +82,9 @@ export interface CallSessionRepository {
   save(tx: Tx, call: CallSession): Promise<void>;
 
   // ---- Read side for screens: own pooled connection, plain summaries, no transaction
-  list(params: ListCallSessionsParams): Promise<Page<CallSessionSummary>>;
-  listByCustomer(params: ListCustomerCallsParams): Promise<Page<CallSessionSummary>>;
-  findSummaryByUuid(uuid: string): Promise<CallSessionSummary | null>;
+  list(params: ListCallSessionsParams): Promise<Page<StaffCallSummary>>;
+  listByCustomer(params: ListCustomerCallsParams): Promise<Page<StaffCallSummary>>;
+  findSummaryByUuid(uuid: string): Promise<StaffCallSummary | null>;
   /** Audit trail of one call, oldest first. */
   listEvents(callId: number): Promise<CallEventView[]>;
   /** 1-based position among QUEUED calls, in dispatch order. Only meaningful while the call is QUEUED. */
@@ -126,11 +132,24 @@ type CallSessionRow = {
   FAILED_VERIFICATIONS: number;
 };
 
+type CustomerJoinColumns = {
+  CUST_ID: number | null;
+  CUST_CIF_NUMBER: string | null;
+  CUST_WONDR_USER_ID: string | null;
+  CUST_FULL_NAME: string | null;
+  CUST_PHONE: string | null;
+};
+
+type StaffCallRow = CallSessionRow & CustomerJoinColumns;
+
 type EventRow = { EVENT_TYPE: string; ACTOR_TYPE: string; ACTOR_ID: number | null; DETAIL: string | null; CREATED_AT: Date };
 
 const COLUMNS = `cs.id, cs.call_uuid, cs.caller_type, cs.customer_id, cs.device_id, cs.guest_name, cs.guest_phone,
   cs.call_reason, cs.verification_status, cs.verified_by, cs.verified_at, cs.agent_id, cs.status, cs.queued_at,
   cs.answered_at, cs.ended_at, cs.duration_sec, cs.ended_by, cs.agent_notes, cs.candidate_type`;
+
+const CUSTOMER_COLUMNS = `c.id AS cust_id, c.cif_number AS cust_cif_number, c.wondr_user_id AS cust_wondr_user_id,
+  c.full_name AS cust_full_name, c.phone AS cust_phone`;
 
 // Spec rule #6: failed attempts are counted from CALL_EVENT, not stored on the session.
 // Only use it on a handful of rows (CALL_EVENT.call_id has no index).
@@ -186,6 +205,20 @@ function toEntity(row: CallSessionRow): CallSession {
     },
     row.FAILED_VERIFICATIONS,
   );
+}
+
+function toStaffSummary(row: StaffCallRow): StaffCallSummary {
+  const customer: CustomerSummary | null =
+    row.CUST_ID === null
+      ? null
+      : {
+          id: row.CUST_ID,
+          cif: row.CUST_CIF_NUMBER!,
+          wondrUserId: row.CUST_WONDR_USER_ID,
+          fullName: row.CUST_FULL_NAME!,
+          phone: row.CUST_PHONE,
+        };
+  return { ...toCallSessionSummary(toEntity(row)), customer };
 }
 
 export function makeCallSessionRepository({ query }: { query: Query }): CallSessionRepository {
@@ -352,10 +385,12 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
     },
 
     async list({ q, status, page, pageSize }) {
-      // Page first, then count failed verifications only for that page's rows.
-      const { rows = [] } = await query<CallSessionRow & { TOTAL: number }>(
-        `SELECT p.*, (SELECT COUNT(*) FROM CALL_EVENT e
-                       WHERE e.call_id = p.id AND e.event_type = 'VERIFICATION_FAILED') AS failed_verifications
+      // Page first, then join CUSTOMER and count failed verifications only for that page's rows.
+      const { rows = [] } = await query<StaffCallRow & { TOTAL: number }>(
+        `SELECT p.*,
+                ${CUSTOMER_COLUMNS},
+                (SELECT COUNT(*) FROM CALL_EVENT e
+                  WHERE e.call_id = p.id AND e.event_type = 'VERIFICATION_FAILED') AS failed_verifications
            FROM (SELECT ${COLUMNS}, COUNT(*) OVER () AS total
                    FROM CALL_SESSION cs
                   WHERE (:status IS NULL OR cs.status = :status)
@@ -367,6 +402,7 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
                          OR UPPER(cs.guest_name) LIKE '%' || UPPER(:pattern) || '%' ESCAPE '\\')
                   ORDER BY cs.queued_at DESC, cs.id DESC
                  OFFSET :offset ROWS FETCH NEXT :pageSize ROWS ONLY) p
+           LEFT JOIN CUSTOMER c ON c.id = p.customer_id
           ORDER BY p.queued_at DESC, p.id DESC`,
         {
           status,
@@ -377,13 +413,15 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
           pageSize,
         },
       );
-      return { items: rows.map((r) => toCallSessionSummary(toEntity(r))), page, pageSize, total: rows[0]?.TOTAL ?? 0 };
+      return { items: rows.map(toStaffSummary), page, pageSize, total: rows[0]?.TOTAL ?? 0 };
     },
 
     async listByCustomer({ customerId, from, to, page, pageSize }) {
-      const { rows = [] } = await query<CallSessionRow & { TOTAL: number }>(
-        `SELECT p.*, (SELECT COUNT(*) FROM CALL_EVENT e
-                       WHERE e.call_id = p.id AND e.event_type = 'VERIFICATION_FAILED') AS failed_verifications
+      const { rows = [] } = await query<StaffCallRow & { TOTAL: number }>(
+        `SELECT p.*,
+                ${CUSTOMER_COLUMNS},
+                (SELECT COUNT(*) FROM CALL_EVENT e
+                  WHERE e.call_id = p.id AND e.event_type = 'VERIFICATION_FAILED') AS failed_verifications
            FROM (SELECT ${COLUMNS}, COUNT(*) OVER () AS total
                    FROM CALL_SESSION cs
                   WHERE cs.customer_id = :customerId
@@ -391,6 +429,7 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
                     AND (:toDate IS NULL OR cs.queued_at < :toDate)
                   ORDER BY cs.queued_at DESC, cs.id DESC
                  OFFSET :offset ROWS FETCH NEXT :pageSize ROWS ONLY) p
+           LEFT JOIN CUSTOMER c ON c.id = p.customer_id
           ORDER BY p.queued_at DESC, p.id DESC`,
         {
           customerId,
@@ -400,12 +439,18 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
           pageSize,
         },
       );
-      return { items: rows.map((r) => toCallSessionSummary(toEntity(r))), page, pageSize, total: rows[0]?.TOTAL ?? 0 };
+      return { items: rows.map(toStaffSummary), page, pageSize, total: rows[0]?.TOTAL ?? 0 };
     },
 
     async findSummaryByUuid(uuid) {
-      const { rows = [] } = await query<CallSessionRow>(`${SELECT_ALL} WHERE cs.call_uuid = :uuid`, { uuid });
-      return rows[0] ? toCallSessionSummary(toEntity(rows[0])) : null;
+      const { rows = [] } = await query<StaffCallRow>(
+        `SELECT ${COLUMNS}, ${CUSTOMER_COLUMNS}, ${FAILED_VERIFICATIONS}
+           FROM CALL_SESSION cs
+           LEFT JOIN CUSTOMER c ON c.id = cs.customer_id
+          WHERE cs.call_uuid = :uuid`,
+        { uuid },
+      );
+      return rows[0] ? toStaffSummary(rows[0]) : null;
     },
 
     async listEvents(callId) {

@@ -23,9 +23,13 @@ export function makeRealtimeController(useCases: Pick<RealtimeUseCases, "createC
     async createCallSession(req) {
       const actor = sessionActorOf(req);
       const { params } = validateRequest(req, { params: CallUuidParams });
+      if (actor.type === "CALLER") {
+        const { call, session } = await useCases.createCallSession({ actor, uuid: params.uuid });
+        // The caller never sees agent ids or notes.
+        return ok({ call: toCallerCallResponse(call), session: toSessionResponse(session) });
+      }
       const { call, session } = await useCases.createCallSession({ actor, uuid: params.uuid });
-      // The caller never sees agent ids or notes.
-      return ok({ call: actor.type === "CALLER" ? toCallerCallResponse(call) : toCallResponse(call), session: toSessionResponse(session) });
+      return ok({ call: toCallResponse(call), session: toSessionResponse(session) });
     },
 
     async getTurnCredentials(req) {

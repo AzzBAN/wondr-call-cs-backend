@@ -66,10 +66,19 @@ type CallContextDto = {
   cardLast4?: string;
 };
 
+type CallCustomerDto = {
+  id: number;
+  cif: string;
+  fullName: string;
+  phone: string | null;
+  hasWondrAccount: boolean;
+};
+
 type CallDto = {
   uuid: string;
   callerType: CallerType;
   customerId: number | null;
+  customer: CallCustomerDto | null;
   deviceId: string;
   guestName: string | null;
   guestPhone: string | null;
@@ -1104,7 +1113,7 @@ async function recoverOngoingAgentCall(): Promise<void> {
     const mine = page.items.find((c) => c.agentId === state.staff?.id);
     if (mine) {
       state.activeCall = mine;
-      state.activeCustomer = null;
+      state.activeCustomer = mine.customer;
       state.activeContext = {};
       state.activeCards = [];
       // The REC badge comes back with the recording_state the server sends when "Rejoin Voice" joins the call.
@@ -1198,7 +1207,7 @@ async function handleAnswerIncoming(): Promise<void> {
 
     stopIncomingModal();
     state.activeCall = callDto;
-    state.activeCustomer = inc.customer;
+    state.activeCustomer = callDto.customer ?? inc.customer;
     state.activeContext = inc.context ?? {};
     state.activeCards = [];
     resetRecordingUi();
@@ -1302,6 +1311,7 @@ async function attachVoiceToCall(session: RealtimeSession): Promise<void> {
 function applyCallStateUpdate(call: CallDto): void {
   const prevStatus = state.activeCall?.status;
   state.activeCall = call;
+  if (call.customer) state.activeCustomer = call.customer;
 
   if (isFinalCallStatus(call.status)) {
     if (prevStatus && !isFinalCallStatus(prevStatus)) {
@@ -1444,10 +1454,11 @@ function renderCustomer360Panel(call: CallDto): void {
         ? "badge badge-red"
         : "badge badge-amber";
 
-  byId("c360Name").textContent = state.activeCustomer?.fullName ?? call.guestName ?? (call.callerType === "GUEST" ? "Tamu" : "—");
-  byId("c360Phone").textContent = state.activeCustomer?.phone ?? call.guestPhone ?? "—";
+  const customer = call.customer ?? state.activeCustomer;
+  byId("c360Name").textContent = customer?.fullName ?? call.guestName ?? (call.callerType === "GUEST" ? "Tamu" : "—");
+  byId("c360Phone").textContent = customer?.phone ?? call.guestPhone ?? "—";
   byId("c360Cif").textContent =
-    state.activeCustomer?.cif ?? (call.customerId !== null ? `Customer #${call.customerId}` : "Unlinked Guest");
+    customer?.cif ?? (call.customerId !== null ? `Customer #${call.customerId}` : "Unlinked Guest");
 
   const ctxCard = byId("c360ContextCard");
   if (hasContext(state.activeContext)) {
@@ -1536,6 +1547,7 @@ async function handleRejoinVoice(): Promise<void> {
   try {
     const res = await staffApi<CreateSessionDto>(`/api/calls/${encodeURIComponent(uuid)}/session`, { method: "POST" });
     state.activeCall = res.call;
+    if (res.call.customer) state.activeCustomer = res.call.customer;
     renderActiveCallPanel();
     await attachVoiceToCall(res.session);
     showToast("Rejoined call audio session");
@@ -2427,7 +2439,13 @@ async function loadCallsDirectory(): Promise<void> {
     }
     tbody.innerHTML = res.items
       .map((c) => {
-        const caller = c.guestName ? `${c.guestName} (${c.callerType})` : c.customerId ? `Cust #${c.customerId} (${c.callerType})` : c.callerType;
+        const caller = c.customer
+          ? `${c.customer.fullName} · ${c.customer.cif} (${c.callerType})`
+          : c.guestName
+            ? `${c.guestName} (${c.callerType})`
+            : c.customerId
+              ? `Cust #${c.customerId} (${c.callerType})`
+              : c.callerType;
         return `<tr style="cursor:pointer;" data-inspect-call="${escapeHtml(c.uuid)}">
           <td class="mono" style="font-weight:600;">${escapeHtml(c.uuid)}</td>
           <td>${escapeHtml(caller)}</td>
@@ -2465,8 +2483,8 @@ async function inspectCallFromDirectory(uuid: string): Promise<void> {
         ${call.candidateType ? `<span class="badge badge-teal">${escapeHtml(call.candidateType)}</span>` : ""}
       </div>
       <div class="small">
-        Caller: <strong>${escapeHtml(call.guestName ?? (call.customerId ? `Customer #${call.customerId}` : call.callerType))}</strong>
-        ${call.guestPhone ? ` (${escapeHtml(call.guestPhone)})` : ""} · Duration: <span class="mono">${fmtDuration(call.durationSec)}</span>
+        Caller: <strong>${escapeHtml(call.customer ? `${call.customer.fullName} (${call.customer.cif})` : (call.guestName ?? (call.customerId ? `Customer #${call.customerId}` : call.callerType)))}</strong>
+        ${(call.customer?.phone ?? call.guestPhone) ? ` (${escapeHtml((call.customer?.phone ?? call.guestPhone)!)})` : ""} · Duration: <span class="mono">${fmtDuration(call.durationSec)}</span>
       </div>
       ${call.agentNotes ? `<div class="alert-box" style="margin-top:6px;"><strong>Notes:</strong> ${escapeHtml(call.agentNotes)}</div>` : ""}
     `;

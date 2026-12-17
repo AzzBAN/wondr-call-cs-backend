@@ -2,7 +2,7 @@ import type { Server as HttpServer } from "node:http";
 import { Server as SocketIOServer, type DefaultEventsMap, type Socket } from "socket.io";
 import { z } from "zod";
 import { toCallerCallResponse, toCallResponse, toIncomingCallResponse } from "../controllers/call.dto";
-import { CANDIDATE_TYPES, CONSENT_DECISIONS, isFinal, type CallSessionSummary, type CallSide } from "../entities/call/call-session.entity";
+import { CANDIDATE_TYPES, CONSENT_DECISIONS, isFinal, type CallSide } from "../entities/call/call-session.entity";
 import type { CallEventType } from "../entities/call/call-session.events";
 import { DomainError } from "../entities/domain-error";
 import type { StaffSummary } from "../entities/staff/staff.entity";
@@ -13,7 +13,7 @@ import { logger } from "../shared/logger";
 import type { CallClaims, TokenService } from "../shared/tokens";
 import type { AppEvent, AppEventBus } from "../use-cases/app-events";
 import type { AuthUseCases } from "../use-cases/auth.use-cases";
-import type { CallUseCases } from "../use-cases/call.use-cases";
+import type { CallUseCases, StaffCallSummary } from "../use-cases/call.use-cases";
 import type { ConsentUseCases } from "../use-cases/consent.use-cases";
 import { DEFAULT_SIGNALING_PATH, type AgentIncomingCall, type RealtimeUseCases } from "../use-cases/realtime.use-cases";
 import type { StaffUseCases } from "../use-cases/staff.use-cases";
@@ -53,6 +53,7 @@ export type SignalingDeps = {
   authUseCases: Pick<AuthUseCases, "authenticateStaff">;
   callUseCases: Pick<
     CallUseCases,
+    | "getCall"
     | "listQueuePositions"
     | "listOngoingWithMedia"
     | "failCall"
@@ -102,7 +103,7 @@ export type SignalingHandle = Readonly<{
 type CallSocketData = {
   kind: "call";
   claims: CallClaims;
-  initialCall: CallSessionSummary;
+  initialCall: StaffCallSummary;
   clientIp: string | null;
 };
 
@@ -610,12 +611,11 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
         callConnections.callStatus(call.uuid, call.status);
 
         const callerDto = toCallerCallResponse(call);
-        const staffDto = toCallResponse(call);
         io.to(callSideRoom(call.uuid, "CALLER")).emit("call_state", callerDto);
-        io.to(callSideRoom(call.uuid, "AGENT")).emit("call_state", staffDto);
 
+        let notifyAgentId: number | null = null;
         if (call.agentId !== null) {
-          io.to(agentRoom(call.agentId)).emit("call_state", staffDto);
+          notifyAgentId = call.agentId;
           if (call.status === "RINGING") {
             ringingAgentByCall.set(call.uuid, call.agentId);
           } else {
@@ -626,8 +626,25 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
           const prevAgent = ringingAgentByCall.get(call.uuid);
           if (prevAgent !== undefined) {
             ringingAgentByCall.delete(call.uuid);
-            io.to(agentRoom(prevAgent)).emit("call_state", staffDto);
+            notifyAgentId = prevAgent;
           }
+        }
+
+        const emitStaffState = (customer: StaffCallSummary["customer"]) => {
+          const staffDto = toCallResponse({ ...call, customer });
+          io.to(callSideRoom(call.uuid, "AGENT")).emit("call_state", staffDto);
+          if (notifyAgentId !== null) io.to(agentRoom(notifyAgentId)).emit("call_state", staffDto);
+        };
+
+        if (call.customerId === null) {
+          emitStaffState(null);
+        } else {
+          busSerial.runDetached(`call:${call.uuid}`, "emit staff call_state", async () => {
+            if (closed) return;
+            const loaded = await callUseCases.getCall({ uuid: call.uuid }).catch(() => null);
+            if (closed) return;
+            emitStaffState(loaded?.customer ?? null);
+          });
         }
 
         if (cause === "RECORDING_CONSENT_GIVEN") {

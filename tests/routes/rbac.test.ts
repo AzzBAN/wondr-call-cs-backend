@@ -11,8 +11,8 @@ import { makeRealtimeController } from "../../src/controllers/realtime.controlle
 import { makeRecordingController } from "../../src/controllers/recording.controller";
 import { makeStaffController } from "../../src/controllers/staff.controller";
 import { makeTicketController } from "../../src/controllers/ticket.controller";
-import type { CallSessionSummary } from "../../src/entities/call/call-session.entity";
 import { Staff, type StaffSummary } from "../../src/entities/staff/staff.entity";
+import type { StaffCallSummary } from "../../src/use-cases/call.use-cases";
 import { makeAuthRoutes } from "../../src/routes/auth.routes";
 import { makeCallRoutes } from "../../src/routes/call.routes";
 import { makeCustomerRoutes } from "../../src/routes/customer.routes";
@@ -38,14 +38,14 @@ import { listen, send } from "./test-server";
 // PRD §3.2 / plan Task 4: every route, every kind of credential. The real policies, tokens and
 // controllers run; only the use cases behind them are fakes that record that they were reached.
 
-const CALL: CallSessionSummary = {
-  id: 1, uuid: "CALL-1", callerType: "AUTHENTICATED", customerId: 1, deviceId: "dev-1", guestName: null, guestPhone: null,
+const CUSTOMER = { id: 1, cif: "CIF-1", wondrUserId: null, fullName: "Nadia", phone: null };
+const CALL: StaffCallSummary = {
+  id: 1, uuid: "CALL-1", callerType: "AUTHENTICATED", customerId: 1, customer: CUSTOMER, deviceId: "dev-1", guestName: null, guestPhone: null,
   callReason: "GENERAL", verificationStatus: "LOGGED_IN", failedVerifications: 0, verifiedBy: null, verifiedAt: null,
   agentId: null, status: "QUEUED", queuedAt: T0, answeredAt: null, endedAt: null, durationSec: null, endedBy: null,
   agentNotes: null, candidateType: null,
 };
 const STAFF: StaffSummary = { id: 7, fullName: "Rina", email: "rina@bni.co.id", role: "AGENT", isActive: true, lastLoginAt: null, agent: { employeeCode: "E7", availability: "OFFLINE", statusChangedAt: T0 } };
-const CUSTOMER = { id: 1, cif: "CIF-1", wondrUserId: null, fullName: "Nadia", phone: null };
 const TICKET_STAFF: StaffTicketDetail = {
   ticketNumber: "TKT-20261207-0001", subject: "S", category: "GENERAL", priority: "MEDIUM", status: "CREATED", callUuid: "CALL-1",
   customer: null, contactPhone: "0812", createdBy: 1, assignedTo: null, resolutionNotes: null, slaDueAt: T0, overdue: false,

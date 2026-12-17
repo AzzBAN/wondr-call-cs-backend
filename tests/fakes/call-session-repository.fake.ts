@@ -6,11 +6,13 @@ import {
   toCallSessionSummary,
 } from "../../src/entities/call/call-session.entity";
 import type { CallEvent } from "../../src/entities/call/call-session.events";
+import type { CustomerSummary } from "../../src/entities/customer/customer.entity";
 import type {
   ActiveCallRef,
   CallSessionRepository,
   ListCallSessionsParams,
   ListCustomerCallsParams,
+  StaffCallSummary,
 } from "../../src/repositories/call-sessions.repo";
 import type { Tx } from "../../src/repositories/types";
 import { conflict } from "../../src/shared/app-error";
@@ -48,6 +50,18 @@ export class FakeCallSessionRepository implements CallSessionRepository {
    * tests that have no staff fake see every QUEUED call.
    */
   availableAgentIds: (() => number[]) | null = null;
+
+  /**
+   * The CUSTOMER side of the read-side LEFT JOIN (list, listByCustomer, findSummaryByUuid). null (default) means
+   * no customer rows are attached. Point it at a FakeCustomerRepository when testing staff reads.
+   */
+  customerById: ((id: number) => CustomerSummary | null) | null = null;
+
+  private toStaffSummary(call: CallSession): StaffCallSummary {
+    const summary = toCallSessionSummary(call);
+    const customer = summary.customerId === null ? null : (this.customerById?.(summary.customerId) ?? null);
+    return { ...summary, customer };
+  }
 
   /** Whether `agentId` REJECTED call `callId` after `since` (the CALL_EVENT side of the cooldown). */
   hasRejected(callId: number, agentId: number, since: Date): boolean {
@@ -170,7 +184,7 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     const all = [...this.rows.values()]
       .filter(({ call }) => status === null || call.status === status)
       .sort((a, b) => b.call.snapshot().queuedAt.getTime() - a.call.snapshot().queuedAt.getTime() || b.call.id! - a.call.id!)
-      .map(({ call }) => toCallSessionSummary(call));
+      .map(({ call }) => this.toStaffSummary(call));
     return {
       items: all.slice((page - 1) * pageSize, page * pageSize),
       page,
@@ -189,7 +203,7 @@ export class FakeCallSessionRepository implements CallSessionRepository {
         return true;
       })
       .sort((a, b) => b.call.snapshot().queuedAt.getTime() - a.call.snapshot().queuedAt.getTime() || b.call.id! - a.call.id!)
-      .map(({ call }) => toCallSessionSummary(call));
+      .map(({ call }) => this.toStaffSummary(call));
     return {
       items: all.slice((page - 1) * pageSize, page * pageSize),
       page,
@@ -200,7 +214,7 @@ export class FakeCallSessionRepository implements CallSessionRepository {
 
   async findSummaryByUuid(uuid: string) {
     const row = this.rows.get(uuid);
-    return row ? toCallSessionSummary(row.call) : null;
+    return row ? this.toStaffSummary(row.call) : null;
   }
 
   async listEvents(callId: number) {

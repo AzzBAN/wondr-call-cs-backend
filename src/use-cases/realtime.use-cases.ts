@@ -6,7 +6,7 @@ import { conflict, notFound } from "../shared/app-error";
 import { logger } from "../shared/logger";
 import { callerTurnUser, deviceTurnUser, staffTurnUser, type IceCredentials, type IceServerIssuer } from "../shared/ice-servers";
 import type { CallClaims, CallRole, IssuedToken, TokenService } from "../shared/tokens";
-import type { CallerIdentity, CallUseCases, IncomingCall } from "./call.use-cases";
+import type { CallerIdentity, CallUseCases, IncomingCall, StaffCallSummary } from "./call.use-cases";
 
 // =============================================================================
 // Types
@@ -47,7 +47,9 @@ export interface RealtimeUseCases {
    * POST /api/calls/:uuid/session: a fresh session for rejoining or renewing the token. The caller must own the
    * call, the agent must be the assigned one (otherwise 404); a finished call is a 409.
    */
-  createCallSession(input: { actor: SessionActor; uuid: string }): Promise<{ call: CallSessionSummary; session: RealtimeSession }>;
+  createCallSession(input: { actor: { type: "CALLER"; caller: CallerIdentity }; uuid: string }): Promise<{ call: CallSessionSummary; session: RealtimeSession }>;
+  createCallSession(input: { actor: { type: "AGENT"; agentId: number }; uuid: string }): Promise<{ call: StaffCallSummary; session: RealtimeSession }>;
+  createCallSession(input: { actor: SessionActor; uuid: string }): Promise<{ call: CallSessionSummary | StaffCallSummary; session: RealtimeSession }>;
   /** GET /api/turn-credentials: ICE servers outside a call (pre-call readiness check, agent softphone). */
   getTurnCredentials(input: { actor: SessionActor }): Promise<IceCredentials>;
 
@@ -56,7 +58,7 @@ export interface RealtimeUseCases {
    * May this call token's holder join the call's room? 404 when the call is unknown, not theirs, or (agent) no
    * longer assigned; 409 once the call has been over for longer than the linger time. Returns the call.
    */
-  joinCall(input: { claims: CallClaims }): Promise<CallSessionSummary>;
+  joinCall(input: { claims: CallClaims }): Promise<StaffCallSummary>;
   /** Screen-pop data for a call that rings. */
   getIncomingCall(input: { uuid: string }): Promise<AgentIncomingCall>;
   /** Whether the SFU records this call right now (the REC badge), for a socket that (re)joins. */
@@ -169,12 +171,12 @@ export function makeRealtimeUseCases({
   const useCases: RealtimeUseCases = {
     issueSession,
 
-    async createCallSession({ actor, uuid }) {
+    createCallSession: (async ({ actor, uuid }: { actor: SessionActor; uuid: string }) => {
       const call = actor.type === "CALLER" ? await callUseCases.getCallerCall({ caller: actor.caller, uuid }) : await callUseCases.getCall({ uuid });
       if (actor.type === "AGENT" && call.agentId !== actor.agentId) throw notFound("Call not found");
       if (isFinal(call.status)) throw conflict("The call has finished");
       return { call, session: await issueSession({ actor, call }) };
-    },
+    }) as RealtimeUseCases["createCallSession"],
 
     async getTurnCredentials({ actor }) {
       return iceServers.issue(actor.type === "AGENT" ? staffTurnUser(actor.agentId) : deviceTurnUser(actor.caller.deviceId));

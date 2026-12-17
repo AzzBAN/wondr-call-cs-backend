@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { CallSession } from "../../src/entities/call/call-session.entity";
-import { Cif, Customer } from "../../src/entities/customer/customer.entity";
+import { Cif, Customer, toCustomerSummary } from "../../src/entities/customer/customer.entity";
 import {
   CustomerHasCalls,
   DuplicateCustomer,
@@ -22,11 +22,17 @@ const make = (
   customerRepository = new FakeCustomerRepository(),
   now = T0,
   callSessionRepository = new FakeCallSessionRepository(),
-) => ({
-  customerRepository,
-  callSessionRepository,
-  ...makeCustomerUseCases({ customerRepository, callSessionRepository, transaction, clock: () => now }),
-});
+) => {
+  callSessionRepository.customerById = (id) => {
+    const found = [...customerRepository.rows.values()].find((c) => c.id === id);
+    return found ? toCustomerSummary(found) : null;
+  };
+  return {
+    customerRepository,
+    callSessionRepository,
+    ...makeCustomerUseCases({ customerRepository, callSessionRepository, transaction, clock: () => now }),
+  };
+};
 describe("upsertCustomer", () => {
   test("creates a new customer and returns a plain summary", async () => {
     const { upsertCustomer } = make();
@@ -128,6 +134,7 @@ describe("createCustomer / updateCustomer / deleteCustomer / listCustomerCalls",
 
     const all = await listCustomerCalls({ cif: "C1", from: null, to: null, page: 1, pageSize: 20 });
     expect(all.items.map((x) => x.uuid)).toEqual([callLate.uuid.value, callEarly.uuid.value]);
+    expect(all.items[0]?.customer).toEqual(c1);
 
     // Half-open [T0, T1): includes T0, excludes T1
     const window = await listCustomerCalls({ cif: "C1", from: T0, to: T1, page: 1, pageSize: 20 });
