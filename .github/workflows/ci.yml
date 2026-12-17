@@ -27,7 +27,7 @@ jobs:
       docker_matrix: ${{ steps.result.outputs.docker_matrix }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Filter paths
         if: github.event_name != 'workflow_dispatch'
@@ -153,7 +153,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Ensure build toolchain & ffmpeg
         run: |
@@ -174,7 +174,7 @@ jobs:
           bun-version: latest
 
       - name: Cache Bun packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -197,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate Docker Compose manifests
         env:
@@ -212,14 +212,14 @@ jobs:
           docker compose --env-file /dev/null -f coturn/docker-compose.local.yml config --quiet
           docker compose --env-file /dev/null -f rustfs/docker-compose.local.yml config --quiet
 
-      - name: Check POSIX shell scripts
+      - name: Check shell scripts
         run: |
           set -eu
-          sh -n coturn/start-coturn.sh
+          bash -n coturn/start-coturn.sh
+          bash -n db/setup/docker-init-cs-app.sh
           sh -n coturn/local-up.sh
           sh -n coturn/certbot-deploy-hook.sh
           sh -n rustfs/local-up.sh
-          sh -n db/setup/docker-init-cs-app.sh
 
   docker-smoke:
     name: Docker Build (${{ matrix.service }})
@@ -236,13 +236,13 @@ jobs:
         include: ${{ fromJson(needs.changes.outputs.docker_matrix) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build ${{ matrix.service }} image (smoke, no push)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
