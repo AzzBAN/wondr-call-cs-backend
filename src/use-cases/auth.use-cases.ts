@@ -1,11 +1,12 @@
 import { CallUuid } from "../entities/call/call-session.entity";
 import { toStaffSummary, type StaffSummary } from "../entities/staff/staff.entity";
 import type { WondrTokenVerifier } from "../gateways/wondr-auth/wondr-token-verifier";
+import type { StaffRefreshTokenRepository } from "../repositories/staff-refresh-tokens.repo";
 import type { StaffRepository } from "../repositories/staff.repo";
 import type { Transaction } from "../repositories/types";
 import { AppError, unauthorized } from "../shared/app-error";
 import type { PasswordHasher, PasswordVerifier } from "../shared/password";
-import type { IssuedToken, TokenService } from "../shared/tokens";
+import { hashRefreshToken, type IssuedRefreshToken, type IssuedToken, type TokenService } from "../shared/tokens";
 import type { CallerIdentity } from "./call.use-cases";
 
 // =============================================================================
@@ -14,8 +15,18 @@ import type { CallerIdentity } from "./call.use-cases";
 
 export type StaffLoginInput = { email: string; password: string };
 
-/** A signed-in staff member: the token to send as `Authorization: Bearer`, and who they are. */
-export type StaffSession = IssuedToken & { staff: StaffSummary };
+export type RefreshStaffInput = { refreshToken: string };
+
+export type LogoutStaffInput = { refreshToken: string };
+
+/** A signed-in staff member: the short-lived access token (`Authorization: Bearer`), rotating refresh token, and profile. */
+export type StaffSession = IssuedToken & {
+  refreshToken: string;
+  refreshExpiresAt: Date;
+  staff: StaffSummary;
+};
+
+export type StaffLogoutResult = { revoked: true };
 
 export type AuthenticatedStaff = { staff: StaffSummary; expiresAt: Date };
 
@@ -30,6 +41,13 @@ export interface AuthUseCases {
    * same 401 after the same work (one BCrypt check), so neither the answer nor the time says which accounts exist.
    */
   loginStaff(input: StaffLoginInput): Promise<StaffSession>;
+  /**
+   * POST /api/auth/staff/refresh. Rotates a valid, unrevoked, unexpired refresh token into a new access + refresh
+   * token pair. Reusing an already-revoked refresh token revokes every active refresh token for that staff member.
+   */
+  refreshStaff(input: RefreshStaffInput): Promise<StaffSession>;
+  /** POST /api/auth/staff/logout. Idempotently revokes the given refresh token. */
+  logoutStaff(input: LogoutStaffInput): Promise<StaffLogoutResult>;
   /** The active staff member behind a staff token and when that token expires (long-lived streams must end then), or null (bad/expired token, unknown or deactivated account). Role and `is_active` come from the database on every call (decision 3). */
   authenticateStaff(input: { token: string }): Promise<AuthenticatedStaff | null>;
   /**
@@ -43,6 +61,7 @@ export interface AuthUseCases {
 
 export type AuthUseCaseDeps = {
   staffRepository: Pick<StaffRepository, "findByEmail" | "findById" | "findSummaryById" | "save">;
+  staffRefreshTokenRepository: StaffRefreshTokenRepository;
   passwordHasher: PasswordHasher & PasswordVerifier;
   tokens: TokenService;
   wondrTokenVerifier: WondrTokenVerifier;
@@ -52,19 +71,36 @@ export type AuthUseCaseDeps = {
 
 const MAX_LOGIN_RECORD_ATTEMPTS = 3;
 const INVALID_LOGIN = "Invalid email or password";
+const INVALID_REFRESH_TOKEN = "Invalid or expired refresh token";
 
-export function makeAuthUseCases({ staffRepository, passwordHasher, tokens, wondrTokenVerifier, transaction, clock }: AuthUseCaseDeps): AuthUseCases {
-  /** Sets `last_login_at`. Retried on a version conflict (dispatch may change an agent's state meanwhile). */
-  async function recordLogin(staffId: number): Promise<StaffSummary> {
+export function makeAuthUseCases({
+  staffRepository,
+  staffRefreshTokenRepository,
+  passwordHasher,
+  tokens,
+  wondrTokenVerifier,
+  transaction,
+  clock,
+}: AuthUseCaseDeps): AuthUseCases {
+  /** Sets `last_login_at` and persists the newly minted refresh token hash. Retried on an agent availability conflict. */
+  async function recordLogin(staffId: number): Promise<{ staff: StaffSummary; refresh: IssuedRefreshToken }> {
     for (let attempt = 1; ; attempt++) {
       try {
         return await transaction(async (tx) => {
           const staff = await staffRepository.findById(tx, staffId);
           // Deactivated between the password check and now.
           if (!staff || !staff.snapshot().isActive) throw unauthorized(INVALID_LOGIN);
-          staff.recordLogin(clock());
+          const now = clock();
+          staff.recordLogin(now);
           await staffRepository.save(tx, staff);
-          return toStaffSummary(staff);
+          const refresh = tokens.issueStaffRefreshToken();
+          await staffRefreshTokenRepository.create(tx, {
+            staffId,
+            tokenHash: refresh.tokenHash,
+            expiresAt: refresh.expiresAt,
+            createdAt: now,
+          });
+          return { staff: toStaffSummary(staff), refresh };
         });
       } catch (err) {
         const conflict = err instanceof AppError && err.code === "CONFLICT";
@@ -82,9 +118,73 @@ export function makeAuthUseCases({ staffRepository, passwordHasher, tokens, wond
       const matches = await passwordHasher.verify(password, found?.passwordHash ?? "");
       if (!found || !matches || !found.isActive) throw unauthorized(INVALID_LOGIN);
 
-      const staff = await recordLogin(found.id!);
+      const { staff, refresh } = await recordLogin(found.id!);
       const issued = await tokens.issueStaffToken(staff.id);
-      return { ...issued, staff };
+      return {
+        ...issued,
+        refreshToken: refresh.token,
+        refreshExpiresAt: refresh.expiresAt,
+        staff,
+      };
+    },
+
+    async refreshStaff({ refreshToken }) {
+      const oldTokenHash = hashRefreshToken(refreshToken.trim());
+      const nextRefresh = tokens.issueStaffRefreshToken();
+
+      // Return null instead of throwing inside the transaction when revoking on theft/deactivation,
+      // so withTransaction commits the revocation before we answer 401.
+      const staff = await transaction(async (tx) => {
+        const now = clock();
+        const current = await staffRefreshTokenRepository.findByHashForUpdate(tx, oldTokenHash);
+        if (!current) return null;
+
+        if (current.revokedAt !== null) {
+          await staffRefreshTokenRepository.revokeAllForStaff(tx, { staffId: current.staffId, revokedAt: now });
+          return null;
+        }
+
+        if (current.expiresAt.getTime() <= now.getTime()) return null;
+
+        const account = await staffRepository.findById(tx, current.staffId);
+        if (!account || !account.snapshot().isActive) {
+          await staffRefreshTokenRepository.revokeAllForStaff(tx, { staffId: current.staffId, revokedAt: now });
+          return null;
+        }
+
+        const newId = await staffRefreshTokenRepository.create(tx, {
+          staffId: current.staffId,
+          tokenHash: nextRefresh.tokenHash,
+          expiresAt: nextRefresh.expiresAt,
+          createdAt: now,
+        });
+        const rotated = await staffRefreshTokenRepository.markRotated(tx, {
+          id: current.id,
+          replacedBy: newId,
+          revokedAt: now,
+        });
+        if (!rotated) throw unauthorized(INVALID_REFRESH_TOKEN);
+
+        return toStaffSummary(account);
+      });
+
+      if (!staff) throw unauthorized(INVALID_REFRESH_TOKEN);
+
+      const issued = await tokens.issueStaffToken(staff.id);
+      return {
+        ...issued,
+        refreshToken: nextRefresh.token,
+        refreshExpiresAt: nextRefresh.expiresAt,
+        staff,
+      };
+    },
+
+    async logoutStaff({ refreshToken }) {
+      const tokenHash = hashRefreshToken(refreshToken.trim());
+      await transaction(async (tx) => {
+        await staffRefreshTokenRepository.revokeByHash(tx, { tokenHash, revokedAt: clock() });
+      });
+      return { revoked: true };
     },
 
     async authenticateStaff({ token }) {

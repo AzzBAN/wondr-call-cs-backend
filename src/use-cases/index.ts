@@ -10,6 +10,7 @@ import {
   customerRepository,
   dashboardRepository,
   recordingConsentRepository,
+  staffRefreshTokenRepository,
   staffRepository,
   ticketRepository,
   transaction,
@@ -63,6 +64,7 @@ export const callUseCases = makeCallUseCases({
 
 export const staffUseCases = makeStaffUseCases({
   staffRepository,
+  staffRefreshTokenRepository,
   passwordHasher: bcryptPasswordHasher,
   transaction,
   clock,
@@ -105,6 +107,7 @@ export const consentUseCases = makeConsentUseCases({
 
 export const authUseCases = makeAuthUseCases({
   staffRepository,
+  staffRefreshTokenRepository,
   passwordHasher: bcryptPasswordHasher,
   tokens: tokenService,
   wondrTokenVerifier,

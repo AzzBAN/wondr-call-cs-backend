@@ -5,6 +5,7 @@ import {
   type StaffRole,
   type StaffSummary,
 } from "../entities/staff/staff.entity";
+import type { StaffRefreshTokenRepository } from "../repositories/staff-refresh-tokens.repo";
 import type { ListStaffParams, StaffRepository } from "../repositories/staff.repo";
 import type { Transaction } from "../repositories/types";
 import { notFound } from "../shared/app-error";
@@ -75,6 +76,8 @@ export interface StaffUseCases {
 
 export type StaffUseCaseDeps = {
   staffRepository: StaffRepository;
+  /** Revokes active refresh sessions when an account's password changes or it is deactivated. */
+  staffRefreshTokenRepository?: Pick<StaffRefreshTokenRepository, "revokeAllForStaff">;
   passwordHasher: PasswordHasher;
   transaction: Transaction;
   clock: () => Date;
@@ -92,6 +95,7 @@ const DEFAULT_WRAP_UP_MS = 30_000;
 
 export function makeStaffUseCases({
   staffRepository,
+  staffRefreshTokenRepository,
   passwordHasher,
   transaction,
   clock,
@@ -149,8 +153,12 @@ export function makeStaffUseCases({
       return unitOfWork.run(async (tx, unit) => {
         const staff = await staffRepository.findById(tx, id);
         if (!staff) throw notFound("Staff not found");
-        staff.updateProfile({ ...patch, passwordHash, now: clock() });
+        const now = clock();
+        staff.updateProfile({ ...patch, passwordHash, now });
         await saveStaff(tx, unit, staffRepository, staff);
+        if (passwordHash !== undefined || patch.isActive === false) {
+          await staffRefreshTokenRepository?.revokeAllForStaff(tx, { staffId: id, revokedAt: now });
+        }
         return toStaffSummary(staff);
       });
     },
@@ -159,8 +167,10 @@ export function makeStaffUseCases({
       return unitOfWork.run(async (tx, unit) => {
         const staff = await staffRepository.findById(tx, id);
         if (!staff) throw notFound("Staff not found");
-        staff.deactivate(clock());
+        const now = clock();
+        staff.deactivate(now);
         await saveStaff(tx, unit, staffRepository, staff);
+        await staffRefreshTokenRepository?.revokeAllForStaff(tx, { staffId: id, revokedAt: now });
         return toStaffSummary(staff);
       });
     },

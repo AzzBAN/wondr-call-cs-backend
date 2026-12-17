@@ -28,7 +28,7 @@ function build(rateLimits: RateLimitConfig) {
 
 const servers: Server[] = [];
 // Invalid requests count against the address limit too, so tests that send many use a roomy one.
-const ROOMY: RateLimitConfig = { ...TEST_RATE_LIMITS, guestSessionPerIp: 100, staffLoginPerIp: 100 };
+const ROOMY: RateLimitConfig = { ...TEST_RATE_LIMITS, guestSessionPerIp: 100, staffLoginPerIp: 100, staffRefreshPerIp: 100 };
 async function start(o: { trustProxyHops?: number; rateLimits?: RateLimitConfig } = {}) {
   const { kit, routes } = build(o.rateLimits ?? ROOMY);
   const { base, server: s } = await listen(routes, { trustProxyHops: o.trustProxyHops });
@@ -39,15 +39,24 @@ beforeAll(() => setupLogger("silent"));
 afterAll(() => servers.forEach((s) => s.close()));
 
 describe("POST /api/auth/staff/login", () => {
-  test("logs in, returns a bearer token usable on /me, never the hash", async () => {
+  test("logs in, returns a 15m bearer token + 7d refresh token usable on /me, never the hash", async () => {
     const { kit, base } = await start();
     const staff = await kit.addStaff("AGENT");
     const login = await send(base, "POST", "/api/auth/staff/login", { body: { email: ` ${staff.email.toUpperCase()} `, password: "s3cret-pass" } });
     expect(login.status).toBe(200);
     expect(login.headers.get("cache-control")).toBe("no-store");
-    const data = login.body.data as { token: string; tokenType: string; expiresAt: string; staff: Record<string, unknown> };
+    const data = login.body.data as {
+      token: string;
+      tokenType: string;
+      expiresAt: string;
+      refreshToken: string;
+      refreshExpiresAt: string;
+      staff: Record<string, unknown>;
+    };
     expect(data.tokenType).toBe("Bearer");
-    expect(new Date(data.expiresAt).getTime()).toBe(T0.getTime() + 3600_000);
+    expect(new Date(data.expiresAt).getTime()).toBe(T0.getTime() + 900_000);
+    expect(data.refreshToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(new Date(data.refreshExpiresAt).getTime()).toBe(T0.getTime() + 7 * 86_400_000);
     expect(data.staff).toMatchObject({ id: staff.id, role: "AGENT", email: staff.email, lastLoginAt: T0.toISOString() });
     expect(JSON.stringify(login.body)).not.toContain("hash(");
 
@@ -120,6 +129,68 @@ describe("GET /api/auth/staff/me", () => {
     const { kit, base } = await start();
     const guest = await kit.authUseCases.startGuestSession({ deviceId: "d", guestName: "B", guestPhone: null });
     expect((await send(base, "GET", "/api/auth/staff/me", { token: guest.token })).status).toBe(401);
+  });
+});
+
+describe("POST /api/auth/staff/refresh & POST /api/auth/staff/logout", () => {
+  test("rotates refresh token after access token expires, detects reuse theft, and revokes on logout", async () => {
+    const { kit, base } = await start();
+    const staff = await kit.addStaff("SUPERVISOR");
+    const login = await send(base, "POST", "/api/auth/staff/login", { body: { email: staff.email, password: "s3cret-pass" } });
+    const s1 = login.body.data as { token: string; refreshToken: string };
+
+    // Advance 20 minutes: access token (15m) is now expired, refresh token (7d) is still active.
+    kit.clock.now = new Date(T0.getTime() + 20 * 60_000);
+    expect((await send(base, "GET", "/api/auth/staff/me", { token: s1.token })).status).toBe(401);
+
+    const refreshed = await send(base, "POST", "/api/auth/staff/refresh", { body: { refreshToken: s1.refreshToken } });
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.headers.get("cache-control")).toBe("no-store");
+    const s2 = refreshed.body.data as { token: string; refreshToken: string; expiresAt: string; refreshExpiresAt: string };
+    expect(s2.token).not.toBe(s1.token);
+    expect(s2.refreshToken).not.toBe(s1.refreshToken);
+    expect(new Date(s2.expiresAt).getTime()).toBe(kit.clock.now.getTime() + 900_000);
+    expect((await send(base, "GET", "/api/auth/staff/me", { token: s2.token })).status).toBe(200);
+
+    // Reusing the rotated s1.refreshToken triggers theft detection and invalidates s2.refreshToken too.
+    const theft = await send(base, "POST", "/api/auth/staff/refresh", { body: { refreshToken: s1.refreshToken } });
+    expect(theft.status).toBe(401);
+    expect(theft.body.error).toEqual({ code: "UNAUTHORIZED", message: "Invalid or expired refresh token" });
+    expect((await send(base, "POST", "/api/auth/staff/refresh", { body: { refreshToken: s2.refreshToken } })).status).toBe(401);
+
+    // Fresh login -> explicit logout revokes refresh token even without an Authorization header.
+    const login2 = await send(base, "POST", "/api/auth/staff/login", { body: { email: staff.email, password: "s3cret-pass" } });
+    const s3 = login2.body.data as { refreshToken: string };
+    const logout = await send(base, "POST", "/api/auth/staff/logout", { body: { refreshToken: s3.refreshToken } });
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get("cache-control")).toBe("no-store");
+    expect(logout.body.data).toEqual({ revoked: true });
+    expect((await send(base, "POST", "/api/auth/staff/refresh", { body: { refreshToken: s3.refreshToken } })).status).toBe(401);
+  });
+
+  test("validates refresh and logout bodies", async () => {
+    const { base } = await start();
+    for (const path of ["/api/auth/staff/refresh", "/api/auth/staff/logout"]) {
+      for (const bad of [{}, { refreshToken: "" }, { refreshToken: "   " }, { refreshToken: "x".repeat(257) }, { refreshToken: 123 }]) {
+        expect((await send(base, "POST", path, { body: bad })).status).toBe(400);
+      }
+    }
+  });
+
+  test("rate limits refresh and logout independently per client IP", async () => {
+    const { base } = await start({ rateLimits: { ...TEST_RATE_LIMITS, staffRefreshPerIp: 3 } });
+    for (let i = 0; i < 3; i++) {
+      expect((await send(base, "POST", "/api/auth/staff/refresh", { body: { refreshToken: "bad-token" } })).status).toBe(401);
+    }
+    const limitedRefresh = await send(base, "POST", "/api/auth/staff/refresh", { body: { refreshToken: "bad-token" } });
+    expect(limitedRefresh.status).toBe(429);
+    expect(limitedRefresh.headers.get("retry-after")).toBe("900");
+
+    // Logout has its own independent limiter window.
+    for (let i = 0; i < 3; i++) {
+      expect((await send(base, "POST", "/api/auth/staff/logout", { body: { refreshToken: "bad-token" } })).status).toBe(200);
+    }
+    expect((await send(base, "POST", "/api/auth/staff/logout", { body: { refreshToken: "bad-token" } })).status).toBe(429);
   });
 });
 
@@ -199,6 +270,8 @@ describe("caching", () => {
     const staff = await kit.addStaff("ADMIN");
     for (const res of [
       await send(base, "POST", "/api/auth/staff/login", { body: { email: staff.email, password: "s3cret-pass" } }),
+      await send(base, "POST", "/api/auth/staff/refresh", { body: { refreshToken: "any-token" } }),
+      await send(base, "POST", "/api/auth/staff/logout", { body: { refreshToken: "any-token" } }),
       await send(base, "GET", "/api/auth/staff/me", { token: staff.token }),
       await send(base, "POST", "/api/guest/session", { body: { deviceId: "d", guestName: "B" } }),
     ]) {

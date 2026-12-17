@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { Staff } from "../../src/entities/staff/staff.entity";
+import { FakeStaffRefreshTokenRepository } from "../fakes/staff-refresh-token-repository.fake";
 import { FakeHasher, FakeStaffRepo, type Account } from "../policies/auth-fakes";
 import type { WondrCustomer, WondrTokenVerifier } from "../../src/gateways/wondr-auth/wondr-token-verifier";
 import type { Tx } from "../../src/repositories/types";
-import { makeTokenService } from "../../src/shared/tokens";
+import { hashRefreshToken, makeTokenService } from "../../src/shared/tokens";
 import { makeAuthUseCases, type AuthUseCaseDeps } from "../../src/use-cases/auth.use-cases";
 
 const T0 = new Date("2026-12-07T08:00:00Z");
@@ -13,9 +14,17 @@ const SECRET = "test-secret-test-secret-test-secret-123";
 function setup(accounts: Account[] = []) {
   const staffRepository = new FakeStaffRepo();
   for (const a of accounts) staffRepository.add(a);
+  const staffRefreshTokenRepository = new FakeStaffRefreshTokenRepository();
   const passwordHasher = new FakeHasher();
   let now = T0;
-  const tokens = makeTokenService({ secret: SECRET, staffTtlSec: 3600, guestTtlSec: 900, callTtlSec: 1800, clock: () => now });
+  const tokens = makeTokenService({
+    secret: SECRET,
+    staffTtlSec: 3600,
+    staffRefreshTtlSec: 7 * 86_400,
+    guestTtlSec: 900,
+    callTtlSec: 1800,
+    clock: () => now,
+  });
   const wondr = { result: null as WondrCustomer | null, error: null as Error | null, seen: [] as string[] };
   const wondrTokenVerifier: WondrTokenVerifier = {
     async verify(token) {
@@ -26,25 +35,47 @@ function setup(accounts: Account[] = []) {
   };
   const deps: AuthUseCaseDeps = {
     staffRepository: staffRepository as unknown as AuthUseCaseDeps["staffRepository"],
+    staffRefreshTokenRepository,
     passwordHasher,
     tokens,
     wondrTokenVerifier,
     transaction: (fn) => fn(fakeTx),
     clock: () => now,
   };
-  return { auth: makeAuthUseCases(deps), staffRepository, passwordHasher, tokens, wondr, advance: (ms: number) => void (now = new Date(now.getTime() + ms)) };
+  return {
+    auth: makeAuthUseCases(deps),
+    staffRepository,
+    staffRefreshTokenRepository,
+    passwordHasher,
+    tokens,
+    wondr,
+    advance: (ms: number) => void (now = new Date(now.getTime() + ms)),
+  };
 }
 
 const RINA = { id: 7, email: "rina@bni.co.id", password: "s3cret-pass", role: "AGENT" as const };
 
 describe("loginStaff", () => {
-  test("returns a staff token for the account and records last_login_at", async () => {
-    const { auth, tokens, staffRepository } = setup([RINA]);
+  test("returns a staff access + refresh token pair, stores only SHA-256 hash, and records last_login_at", async () => {
+    const { auth, tokens, staffRepository, staffRefreshTokenRepository } = setup([RINA]);
     const session = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
     expect(session.staff).toMatchObject({ id: 7, role: "AGENT", email: "rina@bni.co.id", lastLoginAt: T0 });
     expect(JSON.stringify(session)).not.toContain("hash(");
     expect(await tokens.verifyStaffToken(session.token)).toEqual({ staffId: 7, expiresAt: session.expiresAt });
+    expect(session.refreshToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(session.refreshExpiresAt).toEqual(new Date(T0.getTime() + 7 * 86_400_000));
     expect(staffRepository.rows.get(7)!.snapshot().lastLoginAt).toEqual(T0);
+
+    expect(staffRefreshTokenRepository.rows.size).toBe(1);
+    const stored = staffRefreshTokenRepository.rows.get(1)!;
+    expect(stored).toMatchObject({
+      staffId: 7,
+      tokenHash: hashRefreshToken(session.refreshToken),
+      expiresAt: session.refreshExpiresAt,
+      revokedAt: null,
+      replacedBy: null,
+    });
+    expect(JSON.stringify([...staffRefreshTokenRepository.rows.values()])).not.toContain(session.refreshToken);
   });
 
   test("the email is matched case-insensitively and trimmed", async () => {
@@ -87,7 +118,7 @@ describe("loginStaff", () => {
   });
 
   test("hashing happens outside the transaction", async () => {
-    const { passwordHasher, staffRepository, tokens, wondr } = setup([RINA]);
+    const { passwordHasher, staffRepository, staffRefreshTokenRepository, tokens, wondr } = setup([RINA]);
     let open = 0;
     let verifiedWhileOpen = false;
     const hasher = Object.assign(Object.create(passwordHasher) as FakeHasher, {
@@ -98,6 +129,7 @@ describe("loginStaff", () => {
     });
     const auth = makeAuthUseCases({
       staffRepository: staffRepository as unknown as AuthUseCaseDeps["staffRepository"],
+      staffRefreshTokenRepository,
       passwordHasher: hasher,
       tokens,
       wondrTokenVerifier: { verify: async () => wondr.result },
@@ -130,10 +162,109 @@ describe("loginStaff", () => {
     const a = setup([RINA]);
     a.staffRepository.conflicts = 2;
     expect((await a.auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" })).staff.id).toBe(7);
+    expect(a.staffRefreshTokenRepository.rows.size).toBe(1);
 
     const b = setup([RINA]);
     b.staffRepository.conflicts = 3;
     await expect(b.auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" })).rejects.toMatchObject({ status: 409 });
+    expect(b.staffRefreshTokenRepository.rows.size).toBe(0);
+  });
+});
+
+describe("refreshStaff & logoutStaff", () => {
+  test("rotates an active refresh token into a new access + refresh pair and links replaced_by", async () => {
+    const { auth, tokens, staffRefreshTokenRepository, advance } = setup([RINA]);
+    const login = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+
+    advance(1800_000); // 30 minutes later
+    const rotated = await auth.refreshStaff({ refreshToken: `  ${login.refreshToken}  ` });
+    expect(rotated.token).not.toBe(login.token);
+    expect(rotated.refreshToken).not.toBe(login.refreshToken);
+    expect(await tokens.verifyStaffToken(rotated.token)).toEqual({ staffId: 7, expiresAt: rotated.expiresAt });
+    expect(rotated.refreshExpiresAt).toEqual(new Date(T0.getTime() + 1800_000 + 7 * 86_400_000));
+
+    const firstRow = staffRefreshTokenRepository.rows.get(1)!;
+    const secondRow = staffRefreshTokenRepository.rows.get(2)!;
+    expect(firstRow.revokedAt).toEqual(new Date(T0.getTime() + 1800_000));
+    expect(firstRow.replacedBy).toBe(2);
+    expect(secondRow.revokedAt).toBeNull();
+    expect(secondRow.replacedBy).toBeNull();
+    expect(secondRow.tokenHash).toBe(hashRefreshToken(rotated.refreshToken));
+  });
+
+  test("reusing a rotated refresh token triggers theft detection: revokes all active tokens for that staff member and commits before throwing 401", async () => {
+    const OTHER = { id: 9, email: "other@bni.co.id", password: "pass", role: "ADMIN" as const };
+    let commits = 0;
+    let rollbacks = 0;
+    const base = setup([RINA, OTHER]);
+    const auth = makeAuthUseCases({
+      staffRepository: base.staffRepository as unknown as AuthUseCaseDeps["staffRepository"],
+      staffRefreshTokenRepository: base.staffRefreshTokenRepository,
+      passwordHasher: base.passwordHasher,
+      tokens: base.tokens,
+      wondrTokenVerifier: { verify: async () => null },
+      transaction: async (fn) => {
+        try {
+          const out = await fn(fakeTx);
+          commits++;
+          return out;
+        } catch (err) {
+          rollbacks++;
+          throw err;
+        }
+      },
+      clock: () => T0,
+    });
+
+    const laptopA = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+    const laptopB = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+    const otherStaff = await auth.loginStaff({ email: "other@bni.co.id", password: "pass" });
+
+    // Legitimate rotation on Laptop A: laptopA.refreshToken is now revoked + replaced.
+    const laptopARotated = await auth.refreshStaff({ refreshToken: laptopA.refreshToken });
+
+    // Attacker (or stolen copy) replays the old laptopA.refreshToken!
+    const commitsBefore = commits;
+    const rollbacksBefore = rollbacks;
+    await expect(auth.refreshStaff({ refreshToken: laptopA.refreshToken })).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      status: 401,
+      message: "Invalid or expired refresh token",
+    });
+    expect(commits).toBe(commitsBefore + 1);
+    expect(rollbacks).toBe(rollbacksBefore);
+
+    // Every active refresh token of Rina (both laptopARotated and laptopB) is now revoked!
+    await expect(auth.refreshStaff({ refreshToken: laptopARotated.refreshToken })).rejects.toMatchObject({ status: 401 });
+    await expect(auth.refreshStaff({ refreshToken: laptopB.refreshToken })).rejects.toMatchObject({ status: 401 });
+
+    // Other staff accounts are completely unaffected.
+    const otherRotated = await auth.refreshStaff({ refreshToken: otherStaff.refreshToken });
+    expect(otherRotated.staff.id).toBe(9);
+  });
+
+  test("rejects unknown, expired, and deactivated-account refresh tokens with 401", async () => {
+    const { auth, staffRepository, advance } = setup([RINA]);
+    await expect(auth.refreshStaff({ refreshToken: "unknown-token" })).rejects.toMatchObject({ status: 401 });
+
+    const expiring = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+    advance(7 * 86_400_000); // exact expiry boundary
+    await expect(auth.refreshStaff({ refreshToken: expiring.refreshToken })).rejects.toMatchObject({ status: 401 });
+
+    const deactivatedSession = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+    staffRepository.rows.get(7)!.deactivate(T0);
+    await expect(auth.refreshStaff({ refreshToken: deactivatedSession.refreshToken })).rejects.toMatchObject({ status: 401 });
+  });
+
+  test("logoutStaff revokes the refresh token idempotently", async () => {
+    const { auth } = setup([RINA]);
+    const session = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+
+    expect(await auth.logoutStaff({ refreshToken: session.refreshToken })).toEqual({ revoked: true });
+    expect(await auth.logoutStaff({ refreshToken: session.refreshToken })).toEqual({ revoked: true });
+    expect(await auth.logoutStaff({ refreshToken: "non-existent-token" })).toEqual({ revoked: true });
+
+    await expect(auth.refreshStaff({ refreshToken: session.refreshToken })).rejects.toMatchObject({ status: 401 });
   });
 });
 

@@ -121,7 +121,7 @@ paths:
       operationId: loginStaff
       summary: Staff login (AGENT, SUPERVISOR, ADMIN)
       description: |
-        Authenticates an active staff account and issues a Bearer JWT.
+        Authenticates an active staff account and issues a short-lived Bearer JWT (`15m` default) plus an opaque rotating refresh token (`7d` default).
         Response sets `Cache-Control: no-store`. Rate-limited per client IP.
       requestBody:
         required: true
@@ -148,6 +148,77 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/auth/staff/refresh:
+    post:
+      tags: [Auth & Sessions]
+      operationId: refreshStaff
+      summary: Rotate staff refresh token and mint a new access JWT
+      description: |
+        Validates and rotates an active staff refresh token into a new Bearer access token + refresh token pair.
+        Reusing an already-revoked refresh token signals token theft and immediately revokes all active refresh tokens for that staff account.
+        Response sets `Cache-Control: no-store`. Rate-limited per client IP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffRefreshRequest"
+      responses:
+        "200":
+          description: Staff session refreshed and refresh token rotated
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffSessionResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/auth/staff/logout:
+    post:
+      tags: [Auth & Sessions]
+      operationId: logoutStaff
+      summary: Revoke staff refresh token
+      description: |
+        Idempotently revokes the supplied staff refresh token so it can no longer mint access tokens.
+        Response sets `Cache-Control: no-store`. Rate-limited per client IP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffLogoutRequest"
+      responses:
+        "200":
+          description: Refresh token revoked
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/StaffLogoutResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
@@ -2629,13 +2700,33 @@ components:
             - $ref: "#/components/schemas/StaffAgentProfile"
           nullable: true
 
+    StaffRefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string, minLength: 1, maxLength: 256 }
+
+    StaffLogoutRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string, minLength: 1, maxLength: 256 }
+
+    StaffLogoutResponse:
+      type: object
+      required: [revoked]
+      properties:
+        revoked: { type: boolean, enum: [true], example: true }
+
     StaffSessionResponse:
       type: object
-      required: [token, tokenType, expiresAt, staff]
+      required: [token, tokenType, expiresAt, refreshToken, refreshExpiresAt, staff]
       properties:
         token: { type: string }
         tokenType: { type: string, enum: [Bearer] }
         expiresAt: { type: string, format: date-time }
+        refreshToken: { type: string }
+        refreshExpiresAt: { type: string, format: date-time }
         staff: { $ref: "#/components/schemas/Staff" }
 
     GuestSessionRequest:

@@ -88,7 +88,7 @@ export interface Page<T> {
 | `409` | `CUSTOMER_HAS_CALLS` | Tried to delete a customer who has call history |
 | `410` | `GONE` | The recording was purged at the end of its retention period (`recording-url`, audio). Metadata, timeline and access log stay readable |
 | `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `100kb` |
-| `429` | `TOO_MANY_REQUESTS` | Rate limit exceeded (`POST /api/auth/staff/login`, `POST /api/guest/session`, `POST /api/guest/tickets/lookup`, or Socket.IO handshake) |
+| `429` | `TOO_MANY_REQUESTS` | Rate limit exceeded (`POST /api/auth/staff/{login,refresh,logout}`, `POST /api/guest/session`, `POST /api/guest/tickets/lookup`, or Socket.IO handshake) |
 | `502` | `UPSTREAM_ERROR` | Core Banking call failed or timed out, or the recording object storage (RustFS/S3) failed or timed out (`S3_TIMEOUT_MS`) |
 | `503` | `SERVICE_UNAVAILABLE` | Oracle DB or SFU temporarily unavailable, or call recording is turned off (`RECORDING_ENABLED=false`) on `recording-url` / audio, and on the SFU webhooks `/internal/sfu/**` (`requireSfu`: recording disabled or no `SFU_WEBHOOK_KEY`) |
 
@@ -104,7 +104,7 @@ Responses carrying credentials (`login`, `me`, `guest/session`, `POST /api/calls
 | **Wondr Customer JWT** (RS256) | Production: Wondr Auth SSO<br>Local dev: `POST http://localhost:4000/wondr/auth/login` | **wondr Mobile App** (logged-in customer) | `POST /api/calls`, `/api/calls/:uuid/{queue-position,cancel,hang-up,callback,session}`, `/api/turn-credentials`, `/api/me/*` |
 | **Guest Session JWT** (HS256) | `POST /api/guest/session` | **wondr Mobile App** (unauthenticated caller) | `POST /api/calls` *(no `context`)*, `/api/calls/:uuid/{queue-position,cancel,hang-up,callback,session}`, `/api/turn-credentials` |
 | **Call Token** (`session.callToken`) | Returned in `data.session.callToken` from `POST /api/calls`, `POST /api/calls/:uuid/answer`, or `POST /api/calls/:uuid/session` | **Mobile App (Caller)** & **Web Console (Agent)** | Socket.IO `/ws/signaling` (Call Socket); caller can also use it on `/api/calls/:uuid/*` & `/api/turn-credentials` *(cannot start a new call)* |
-| **Staff JWT** (HS256) | `POST /api/auth/staff/login` | **Web Console** (`AGENT`, `SUPERVISOR`, `ADMIN`) | Role-gated staff endpoints, SSE `/api/dashboard/stream` (`SUPERVISOR`/`ADMIN`), Socket.IO `/ws/signaling` Agent Socket (`AGENT`) |
+| **Staff JWT** (HS256, `15m`) + **Staff Refresh Token** (opaque, `7d`) | `POST /api/auth/staff/login`, rotated via `POST /api/auth/staff/refresh`, revoked via `POST /api/auth/staff/logout` | **Web Console** (`AGENT`, `SUPERVISOR`, `ADMIN`) | Role-gated staff endpoints, SSE `/api/dashboard/stream` (`SUPERVISOR`/`ADMIN`), Socket.IO `/ws/signaling` Agent Socket (`AGENT`) |
 | **Recording playback token** (HS256) | `url` in the answer of `GET /api/calls/:uuid/recording-url` (`SUPERVISOR` only) | **Web Console** `<audio src>` | `GET /api/recordings/:uuid/audio?token=…` only, for that one call, `RECORDING_URL_TTL_SEC` (default 300 s) |
 
 ### Local Dev Wondr Customer Login (`core-sim`, Port `4000`)
@@ -140,7 +140,7 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 
 ---
 
-## 4. Complete REST Endpoint Reference (55 Endpoints)
+## 4. Complete REST Endpoint Reference (57 Endpoints)
 
 ### 4.1 Health
 
@@ -153,9 +153,11 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 
 | Method | Path | Auth | Status | Request Body | Response `data` |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/auth/staff/login` | Public *(rate-limited)* | `200` | `{ email, password }` | `StaffSessionResponse` |
+| `POST` | `/api/auth/staff/login` | Public *(rate-limited)* | `200` | `{ email, password }` | `StaffSession` |
+| `POST` | `/api/auth/staff/refresh` | Public *(rate-limited, rotating refresh token)* | `200` | `{ refreshToken }` | `StaffSession` |
+| `POST` | `/api/auth/staff/logout` | Public *(rate-limited)* | `200` | `{ refreshToken }` | `{ revoked: true }` |
 | `GET` | `/api/auth/staff/me` | Staff (any role) | `200` | — | `Staff` |
-| `POST` | `/api/guest/session` | Public *(rate-limited)* | `201` | `{ deviceId, guestName?, guestPhone? }` | `GuestSessionResponse` |
+| `POST` | `/api/guest/session` | Public *(rate-limited)* | `201` | `{ deviceId, guestName?, guestPhone? }` | `GuestSession` |
 
 ### 4.3 Calls — Caller (wondr Mobile App)
 
@@ -460,7 +462,13 @@ export interface StaffSession {
   token: string;
   tokenType: "Bearer";
   expiresAt: string;
+  refreshToken: string;
+  refreshExpiresAt: string;
   staff: Staff;
+}
+
+export interface StaffLogout {
+  revoked: true;
 }
 
 export interface GuestSession {

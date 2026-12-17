@@ -54,6 +54,8 @@ type StaffSessionDto = {
   token: string;
   tokenType: "Bearer";
   expiresAt: string;
+  refreshToken: string;
+  refreshExpiresAt: string;
   staff: StaffDto;
 };
 
@@ -275,6 +277,9 @@ type TabId = "softphone" | "tickets" | "wallboard" | "directory" | "recordings";
 
 const state = {
   token: null as string | null,
+  refreshToken: null as string | null,
+  refreshExpiresAt: null as string | null,
+  refreshInFlight: null as Promise<boolean> | null,
   staff: null as StaffDto | null,
   activeTab: "softphone" as TabId,
   agentSocket: null as Socket | null,
@@ -483,8 +488,16 @@ async function staffApi<T>(path: string, opts: { method?: string; body?: unknown
     });
     return env.data;
   } catch (err) {
-    // 401 = the token itself is no longer accepted (expired, account deactivated). 403 is a role check: stay in.
+    // 401 = the access token expired or the account was deactivated. Try rotating the refresh token once before logging out.
     if ((err as { status?: number }).status === 401 && state.token === token) {
+      if (state.refreshToken && (await refreshStaffSession())) {
+        const retried = await apiFetch<ApiEnvelope<T>>(`${backendUrl()}${path}`, {
+          method: opts.method ?? "GET",
+          token: state.token!,
+          body: opts.body,
+        });
+        return retried.data;
+      }
       handleLogout("Session expired, please sign in again");
     }
     throw err;
@@ -597,7 +610,14 @@ function resetRecordingUi(): void {
 // The staff session survives a page reload until Logout or the token's expiresAt (mock only: a real console
 // would keep the token in an httpOnly cookie, not in localStorage where any injected script can read it).
 const STAFF_SESSION_KEY = "wondr_mock_staff_session";
-type SavedStaffSession = { token: string; expiresAt: string; backendUrl: string; icePolicy: string };
+type SavedStaffSession = {
+  token: string;
+  expiresAt: string;
+  refreshToken: string;
+  refreshExpiresAt: string;
+  backendUrl: string;
+  icePolicy: string;
+};
 
 function saveStaffSession(session: SavedStaffSession): void {
   try {
@@ -615,20 +635,25 @@ function clearStaffSession(): void {
   }
 }
 
-/** The saved session, or null when there is none, it is malformed, or its token has expired. */
+/** The saved session, or null when there is none, it is malformed, or both tokens have expired. */
 function loadStaffSession(): SavedStaffSession | null {
   try {
     const raw = localStorage.getItem(STAFF_SESSION_KEY);
     if (!raw) return null;
     const saved = JSON.parse(raw) as Partial<SavedStaffSession>;
     const expiresMs = typeof saved.expiresAt === "string" ? Date.parse(saved.expiresAt) : NaN;
-    if (typeof saved.token !== "string" || !Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+    const refreshExpiresMs = typeof saved.refreshExpiresAt === "string" ? Date.parse(saved.refreshExpiresAt) : NaN;
+    const hasValidRefresh = typeof saved.refreshToken === "string" && Number.isFinite(refreshExpiresMs) && refreshExpiresMs > Date.now();
+    const hasValidAccess = typeof saved.token === "string" && Number.isFinite(expiresMs) && expiresMs > Date.now();
+    if (typeof saved.token !== "string" || (!hasValidAccess && !hasValidRefresh)) {
       clearStaffSession();
       return null;
     }
     return {
       token: saved.token,
-      expiresAt: saved.expiresAt!,
+      expiresAt: saved.expiresAt ?? new Date(0).toISOString(),
+      refreshToken: typeof saved.refreshToken === "string" ? saved.refreshToken : "",
+      refreshExpiresAt: typeof saved.refreshExpiresAt === "string" ? saved.refreshExpiresAt : new Date(0).toISOString(),
       backendUrl: typeof saved.backendUrl === "string" ? saved.backendUrl : "",
       icePolicy: saved.icePolicy === "relay" ? "relay" : "all",
     };
@@ -643,9 +668,70 @@ function isAuthFailure(err: unknown): boolean {
   return status === 401 || status === 403;
 }
 
+const REFRESH_LEAD_MS = 60_000;
+
+function scheduleSessionRefresh(expiresAt: string): void {
+  if (state.sessionExpiryTimer) clearTimeout(state.sessionExpiryTimer);
+  const untilExpiryMs = Date.parse(expiresAt) - Date.now();
+  const delayMs = Math.min(Math.max(0, untilExpiryMs - REFRESH_LEAD_MS), 2_147_000_000);
+  state.sessionExpiryTimer = setTimeout(() => {
+    void (async () => {
+      if (!(await refreshStaffSession())) {
+        handleLogout("Session expired, please sign in again");
+      }
+    })();
+  }, delayMs);
+}
+
+/** Single-flight rotation via POST /api/auth/staff/refresh. Updates live socket auth and localStorage. */
+async function refreshStaffSession(explicitOrigin?: string): Promise<boolean> {
+  if (state.refreshInFlight) return state.refreshInFlight;
+  const rt = state.refreshToken;
+  if (!rt) return false;
+
+  const run = (async () => {
+    try {
+      const origin = explicitOrigin ?? backendUrl();
+      const env = await apiFetch<ApiEnvelope<StaffSessionDto>>(`${origin}/api/auth/staff/refresh`, {
+        method: "POST",
+        body: { refreshToken: rt },
+      });
+      const res = env.data;
+      state.token = res.token;
+      state.refreshToken = res.refreshToken;
+      state.refreshExpiresAt = res.refreshExpiresAt;
+      state.staff = res.staff;
+      if (state.agentSocket) {
+        state.agentSocket.auth = { token: res.token };
+      }
+      const rawUrl = byId<HTMLInputElement>(state.token ? "hdrBackendUrl" : "loginBackendUrl").value.trim().replace(/\/+$/, "");
+      saveStaffSession({
+        token: res.token,
+        expiresAt: res.expiresAt,
+        refreshToken: res.refreshToken,
+        refreshExpiresAt: res.refreshExpiresAt,
+        backendUrl: rawUrl,
+        icePolicy: icePolicy(),
+      });
+      scheduleSessionRefresh(res.expiresAt);
+      addLog("Staff session token rotated", { expiresAt: res.expiresAt, refreshExpiresAt: res.refreshExpiresAt });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      state.refreshInFlight = null;
+    }
+  })();
+
+  state.refreshInFlight = run;
+  return run;
+}
+
 /** Shows the workspace for a signed-in staff member (fresh login or a session restored after a reload). */
 function enterWorkspace(session: SavedStaffSession, staff: StaffDto, restored: boolean): void {
   state.token = session.token;
+  state.refreshToken = session.refreshToken || null;
+  state.refreshExpiresAt = session.refreshExpiresAt || null;
   state.staff = staff;
 
   // Sync header config inputs with login form values
@@ -656,10 +742,7 @@ function enterWorkspace(session: SavedStaffSession, staff: StaffDto, restored: b
   byId("loginView").classList.add("hidden");
   byId("workspaceView").classList.remove("hidden");
 
-  if (state.sessionExpiryTimer) clearTimeout(state.sessionExpiryTimer);
-  // setTimeout overflows past ~24.8 days; staff tokens live hours, the clamp only guards odd configs.
-  const msLeft = Math.min(Date.parse(session.expiresAt) - Date.now(), 2_147_000_000);
-  state.sessionExpiryTimer = setTimeout(() => handleLogout("Session expired, please sign in again"), Math.max(0, msLeft));
+  scheduleSessionRefresh(session.expiresAt);
 
   renderHeaderForStaff(staff);
   const verb = restored ? "Session restored" : "Signed in";
@@ -677,25 +760,61 @@ function enterWorkspace(session: SavedStaffSession, staff: StaffDto, restored: b
   }
 }
 
-/** On page load: re-enter the workspace with the saved token if the backend still accepts it. */
+/** On page load: re-enter the workspace with the saved token (rotating first if the short-lived access JWT expired). */
 async function restoreStaffSession(): Promise<void> {
   const saved = loadStaffSession();
   if (!saved) return;
   byId<HTMLInputElement>("loginBackendUrl").value = saved.backendUrl;
   byId<HTMLSelectElement>("loginIcePolicy").value = saved.icePolicy;
+  const origin = saved.backendUrl || defaultBackendOrigin();
   const errBox = byId("loginError");
   try {
-    const env = await apiFetch<ApiEnvelope<StaffDto>>(`${saved.backendUrl || defaultBackendOrigin()}/api/auth/staff/me`, {
-      token: saved.token,
+    let active = saved;
+    if (Date.parse(saved.expiresAt) <= Date.now() + 5_000 && saved.refreshToken) {
+      const refreshed = await apiFetch<ApiEnvelope<StaffSessionDto>>(`${origin}/api/auth/staff/refresh`, {
+        method: "POST",
+        body: { refreshToken: saved.refreshToken },
+      });
+      active = {
+        ...saved,
+        token: refreshed.data.token,
+        expiresAt: refreshed.data.expiresAt,
+        refreshToken: refreshed.data.refreshToken,
+        refreshExpiresAt: refreshed.data.refreshExpiresAt,
+      };
+      saveStaffSession(active);
+      enterWorkspace(active, refreshed.data.staff, true);
+      return;
+    }
+    const env = await apiFetch<ApiEnvelope<StaffDto>>(`${origin}/api/auth/staff/me`, {
+      token: active.token,
     });
-    enterWorkspace(saved, env.data, true);
+    enterWorkspace(active, env.data, true);
   } catch (err) {
+    if (isAuthFailure(err) && saved.refreshToken && Date.parse(saved.expiresAt) > Date.now() + 5_000) {
+      try {
+        const refreshed = await apiFetch<ApiEnvelope<StaffSessionDto>>(`${origin}/api/auth/staff/refresh`, {
+          method: "POST",
+          body: { refreshToken: saved.refreshToken },
+        });
+        const nextSession: SavedStaffSession = {
+          ...saved,
+          token: refreshed.data.token,
+          expiresAt: refreshed.data.expiresAt,
+          refreshToken: refreshed.data.refreshToken,
+          refreshExpiresAt: refreshed.data.refreshExpiresAt,
+        };
+        saveStaffSession(nextSession);
+        enterWorkspace(nextSession, refreshed.data.staff, true);
+        return;
+      } catch (refreshErr) {
+        err = refreshErr;
+      }
+    }
     if (isAuthFailure(err)) {
-      // Revoked, deactivated, or signed with an old secret: the saved session is useless.
       clearStaffSession();
       errBox.textContent = "Your session has ended, please sign in again.";
     } else {
-      // Backend down or unreachable: keep the session so the next reload can try again.
       errBox.textContent = `Could not restore your session (${errorMessage(err)}). Reload to retry, or sign in.`;
     }
     errBox.classList.remove("hidden");
@@ -723,7 +842,14 @@ async function handleLogin(ev: Event): Promise<void> {
       body: { email, password },
     });
     const res = env.data;
-    const session: SavedStaffSession = { token: res.token, expiresAt: res.expiresAt, backendUrl: rawUrl, icePolicy: policy === "relay" ? "relay" : "all" };
+    const session: SavedStaffSession = {
+      token: res.token,
+      expiresAt: res.expiresAt,
+      refreshToken: res.refreshToken,
+      refreshExpiresAt: res.refreshExpiresAt,
+      backendUrl: rawUrl,
+      icePolicy: policy === "relay" ? "relay" : "all",
+    };
     saveStaffSession(session);
     enterWorkspace(session, res.staff, false);
   } catch (err) {
@@ -782,10 +908,18 @@ function renderHeaderForStaff(staff: StaffDto): void {
 
 /** Logout button, token expiry, or the backend refusing the token (401/403). */
 function handleLogout(reason?: string): void {
+  const refreshToRevoke = !reason ? state.refreshToken : null;
+  const originForRevoke = refreshToRevoke ? backendUrl() : null;
   clearStaffSession();
   if (state.sessionExpiryTimer) {
     clearTimeout(state.sessionExpiryTimer);
     state.sessionExpiryTimer = null;
+  }
+  if (refreshToRevoke && originForRevoke) {
+    void apiFetch(`${originForRevoke}/api/auth/staff/logout`, {
+      method: "POST",
+      body: { refreshToken: refreshToRevoke },
+    }).catch(() => undefined);
   }
   disconnectSseStream();
   disconnectAgentSocket();
@@ -794,6 +928,9 @@ function handleLogout(reason?: string): void {
   stopElapsedTimer();
 
   state.token = null;
+  state.refreshToken = null;
+  state.refreshExpiresAt = null;
+  state.refreshInFlight = null;
   state.staff = null;
   state.activeCall = null;
   state.activeCustomer = null;

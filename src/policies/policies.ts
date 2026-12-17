@@ -12,6 +12,8 @@ export type RateLimitConfig = {
   guestSessionPerDevice: number;
   guestSessionPerIp: number;
   staffLoginPerIp: number;
+  /** Defaults to `staffLoginPerIp * 2` when omitted. */
+  staffRefreshPerIp?: number;
   ticketLookupPerIp: number;
   /** Defaults to min(10, ticketLookupPerIp) so rotating IPs cannot brute-force one ticket. */
   ticketLookupPerTicket?: number;
@@ -55,6 +57,10 @@ export type Policies = {
   requireRecordingToken: RequestHandler;
   /** Limits for POST /api/auth/staff/login, per client address. */
   limitStaffLogin: RequestHandler[];
+  /** Limits for POST /api/auth/staff/refresh, per client address. */
+  limitStaffRefresh: RequestHandler[];
+  /** Limits for POST /api/auth/staff/logout, per client address. */
+  limitStaffLogout: RequestHandler[];
   /** Limits for POST /api/guest/session: per client address, then per device id. */
   limitGuestSession: RequestHandler[];
   /** Limits for POST /api/guest/tickets/lookup: per client address, then per ticket number. */
@@ -102,6 +108,7 @@ export function makePolicies({ authUseCases, rateLimits, tokens, recording, cloc
     return normalized.length > 0 && normalized.length <= MAX_TICKET_NUMBER_LENGTH ? normalized : null;
   };
   const perTicket = rateLimits.ticketLookupPerTicket ?? Math.min(10, rateLimits.ticketLookupPerIp);
+  const perStaffRefresh = rateLimits.staffRefreshPerIp ?? rateLimits.staffLoginPerIp * 2;
 
   const callerPolicy = (customerOnly: boolean): RequestHandler => async (req, res, next) => {
     const token = bearerToken(req);
@@ -159,6 +166,8 @@ export function makePolicies({ authUseCases, rateLimits, tokens, recording, cloc
       next();
     },
     limitStaffLogin: [rateLimit(makeRateLimiter({ limit: rateLimits.staffLoginPerIp, windowMs, clock }), byIp)],
+    limitStaffRefresh: [rateLimit(makeRateLimiter({ limit: perStaffRefresh, windowMs, clock }), byIp)],
+    limitStaffLogout: [rateLimit(makeRateLimiter({ limit: perStaffRefresh, windowMs, clock }), byIp)],
     limitGuestSession: [
       rateLimit(makeRateLimiter({ limit: rateLimits.guestSessionPerIp, windowMs, clock }), byIp),
       rateLimit(makeRateLimiter({ limit: rateLimits.guestSessionPerDevice, windowMs, clock }), byDevice),

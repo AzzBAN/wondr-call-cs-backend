@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   BASE_TABLES,
   checksumOf,
@@ -7,6 +9,8 @@ import {
   type HistoryRow,
   type MigrationFile,
 } from "../../scripts/lib/migrations";
+import { parseScript } from "../../scripts/lib/sql-script";
+import { REQUIRED_SCHEMA_VERSION } from "../../src/schema-version";
 
 const file = (version: number, sum = `sum${version}`): MigrationFile => ({ version, name: `m${version}`, checksum: sum });
 const row = (version: number, status: HistoryRow["status"] = "APPLIED", sum = `sum${version}`): HistoryRow => ({
@@ -109,5 +113,26 @@ describe("planMigrations", () => {
   test("a pending version after a FAILED one is still planned, after the retry", () => {
     const p = plan([file(1), file(2), file(3)], [row(1), row(2, "FAILED")]);
     expect(p.steps.map((s) => s.action)).toEqual(["SKIP", "RETRY", "APPLY"]);
+  });
+});
+
+describe("db/migrations on-disk parity", () => {
+  test("every file in db/migrations parses cleanly, is contiguous from V1, and matches REQUIRED_SCHEMA_VERSION", () => {
+    const dir = resolve(import.meta.dir, "../../db/migrations");
+    const entries = readdirSync(dir).filter((f) => !f.startsWith(".")).sort();
+    const files: MigrationFile[] = [];
+
+    for (const name of entries) {
+      const parsed = parseMigrationFileName(name);
+      expect(parsed, `Invalid migration filename: ${name}`).not.toBeNull();
+      const text = readFileSync(resolve(dir, name), "utf8");
+      const statements = parseScript(text, name);
+      expect(statements.length, `${name} should contain SQL statements`).toBeGreaterThan(0);
+      files.push({ version: parsed!.version, name: parsed!.name, checksum: checksumOf(text) });
+    }
+
+    const planned = planMigrations({ files, history: [], existingTables: new Set() });
+    expect(planned.errors).toEqual([]);
+    expect(Math.max(...files.map((f) => f.version))).toBe(REQUIRED_SCHEMA_VERSION);
   });
 });

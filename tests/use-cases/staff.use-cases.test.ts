@@ -6,6 +6,7 @@ import { makeEventBus } from "../../src/shared/event-bus";
 import { setupLogger } from "../../src/shared/logger";
 import type { AppEvent } from "../../src/use-cases/app-events";
 import { makeStaffUseCases } from "../../src/use-cases/staff.use-cases";
+import { FakeStaffRefreshTokenRepository } from "../fakes/staff-refresh-token-repository.fake";
 import { FakeStaffRepository } from "../fakes/staff-repository.fake";
 import { makeFakeTransaction } from "../fakes/transaction.fake";
 
@@ -17,6 +18,7 @@ const tx = {} as Tx; // fakes ignore it
 
 function make(opts: { onAgentAvailable?: () => Promise<void>; now?: () => Date; wrapUpMs?: number; graceMs?: number } = {}) {
   const staffRepository = new FakeStaffRepository();
+  const staffRefreshTokenRepository = new FakeStaffRefreshTokenRepository();
   const hashed: string[] = [];
   const passwordHasher = {
     async hash(plain: string) {
@@ -31,13 +33,15 @@ function make(opts: { onAgentAvailable?: () => Promise<void>; now?: () => Date; 
   const presence = makeAgentPresence({ graceMs: opts.graceMs ?? 15_000, clock });
   return {
     staffRepository,
+    staffRefreshTokenRepository,
     hashed,
     published,
     presence,
     ...makeStaffUseCases({
       staffRepository,
+      staffRefreshTokenRepository,
       passwordHasher,
-      transaction: makeFakeTransaction({ staff: staffRepository }),
+      transaction: makeFakeTransaction({ staff: staffRepository, refreshTokens: staffRefreshTokenRepository }),
       clock,
       bus,
       presence,
@@ -112,6 +116,29 @@ describe("updateStaff / deactivateStaff", () => {
     await updateStaff({ id: 1, password: "new-password-123" });
     expect(hashed).toEqual(["new-password-123"]);
     expect(staffRepository.rows.get(1)!.snapshot().passwordHash).toBe("hashed:16");
+  });
+
+  test("revokes all active refresh tokens on password change or deactivation, but keeps them on profile edits", async () => {
+    const { createStaff, updateStaff, deactivateStaff, staffRefreshTokenRepository } = make();
+    await createStaff(AGENT);
+    await createStaff({ fullName: "Budi", email: "budi@bni.co.id", password: "s3cret-pass", role: "ADMIN" });
+
+    const hashOf = (n: string) => n.padEnd(64, "a");
+    await staffRefreshTokenRepository.create(tx, { staffId: 1, tokenHash: hashOf("1"), expiresAt: T1, createdAt: T0 });
+    await staffRefreshTokenRepository.create(tx, { staffId: 2, tokenHash: hashOf("2"), expiresAt: T1, createdAt: T0 });
+
+    // Non-security profile edit leaves refresh tokens active.
+    await updateStaff({ id: 1, fullName: "Rina Updated" });
+    expect(staffRefreshTokenRepository.rows.get(1)!.revokedAt).toBeNull();
+
+    // Password reset revokes staff 1's active refresh tokens only.
+    await updateStaff({ id: 1, password: "rotated-password" });
+    expect(staffRefreshTokenRepository.rows.get(1)!.revokedAt).toEqual(T0);
+    expect(staffRefreshTokenRepository.rows.get(2)!.revokedAt).toBeNull();
+
+    // Deactivation revokes staff 2's active refresh tokens.
+    await deactivateStaff({ id: 2 });
+    expect(staffRefreshTokenRepository.rows.get(2)!.revokedAt).toEqual(T0);
   });
 
   test("updateStaff maps duplicate email to DuplicateStaff and unknown id to 404", async () => {
