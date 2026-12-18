@@ -37,6 +37,10 @@ export async function launchChrome(binary: string): Promise<Chrome> {
       `--user-data-dir=${profile}`,
       "--no-first-run",
       "--no-default-browser-check",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--disable-extensions",
+      "--disable-sync",
       "--use-fake-device-for-media-stream",
       "--use-fake-ui-for-media-stream",
       "--autoplay-policy=no-user-gesture-required",
@@ -55,24 +59,36 @@ export async function launchChrome(binary: string): Promise<Chrome> {
 
   // The DevTools URL is printed on stderr once Chrome is ready.
   const wsUrl = await new Promise<string>(async (resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Chrome did not start")), 10_000);
     const decoder = new TextDecoder();
     let text = "";
     const reader = proc.stderr.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value);
-      const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) {
-        clearTimeout(timer);
-        reader.releaseLock();
-        resolve(m[1]!);
-        return;
+    const tail = () => {
+      const trimmed = text.trim();
+      return trimmed ? ` (stderr: ${trimmed.slice(-400)})` : "";
+    };
+    const timer = setTimeout(() => {
+      void reader.cancel().catch(() => undefined);
+      reject(new Error(`Chrome did not start${tail()}`));
+    }, 25_000);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value);
+        const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
+        if (m) {
+          clearTimeout(timer);
+          reader.releaseLock();
+          resolve(m[1]!);
+          return;
+        }
       }
+      clearTimeout(timer);
+      reject(new Error(`Chrome exited before it was ready${tail()}`));
+    } catch (err) {
+      clearTimeout(timer);
+      reject(err);
     }
-    clearTimeout(timer);
-    reject(new Error("Chrome exited before it was ready"));
   }).catch(async (err) => {
     await cleanup();
     throw err;
