@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "In-App Call CS (wondr by BNI) · Backend API",
-    "description": "Complete Phase 1 + Phase 1.5 API collection for the In-App Call CS backend (`src/routes/`), SFU (`sfu/`), and Wondr Core Simulator (`core-sim/`).\n\nResponses follow `{ success: true, data, server_time }`; errors follow `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**Authentication (Bearer JWTs — `Authorization: Bearer <token>`):**\n- **Staff** (`{{agentToken}}`, `{{supervisorToken}}`, `{{adminToken}}`): issued by `POST /api/auth/staff/login`. Run `DEV_STAFF_PASSWORD='password123' bun run db:seed-dev-staff` once to create `agent1@dev.local`, `agent2@dev.local`, `supervisor@dev.local`, and `admin@dev.local`.\n- **Wondr Customer** (`{{wondrAccessToken}}`): RS256 token issued by `POST {{coreBaseUrl}}/wondr/auth/login` (verified via JWKS).\n- **Guest Caller** (`{{guestToken}}`): issued by `POST /api/guest/session` (scoped to one `callUuid`).\n- **Call Signaling / Participant** (`{{callToken}}`): issued by `POST /api/calls` (caller) or refreshed via `POST /api/calls/:uuid/session`.\n- **Internal services**: SFU `/rooms` uses `X-API-Key: {{sfuApiKey}}`; Core Banking `/mb/**` uses `X-API-Key: {{coreApiKey}}` when configured.\n\n**Recommended End-to-End Flow:**\n1. **Auth & Guest Session** → **Staff Login (Agent / Supervisor / Admin)** (auto-saves `agentToken`, `agentId`, `supervisorToken`, `adminToken`).\n2. **Wondr Core Simulator** → **Wondr Auth Login** (auto-saves `wondrAccessToken`, `wondrRefreshToken`) — or **Start Guest Session** (auto-saves `guestToken`).\n3. **Staff & Agents** → **Set My Availability** (`AVAILABLE`).\n4. **Calls · Caller** → **Start Call** (dispatches `QUEUED → RINGING`, auto-saves `callUuid` and `callToken`).\n5. **Calls · Agent & Supervisor** → **Answer Call** → **Verify Caller** / **List Caller Cards** / **Block Card** / **Report Fraud** → **End Call**.\n6. **Mini-Tickets · Staff** → **Create Ticket** (auto-saves `ticketNumber`) → **Update Ticket** (`IN_PROGRESS` / `WAITING_CUSTOMER` / `COMPLETED`) → **Customer Reply** / **Guest Lookup**.\n\nVariables default to `baseUrl=http://localhost:3000`, `coreBaseUrl=http://localhost:4000`, `sfuBaseUrl=http://localhost:4100`, `devStaffPassword=password123`.",
+    "description": "Complete Phase 1 + Phase 1.5 API collection for the In-App Call CS backend (`src/routes/`), SFU (`sfu/`), and Wondr Core Simulator (`core-sim/`).\n\nResponses follow `{ success: true, data, server_time }`; errors follow `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**Authentication (Bearer JWTs — `Authorization: Bearer <token>`):**\n- **Staff** (`{{agentToken}}`, `{{supervisorToken}}`, `{{adminToken}}`): short-lived HS256 access JWT (`15m`) + rotating opaque refresh token (`7d`) issued by `POST /api/auth/staff/login`, rotated via `POST /api/auth/staff/refresh`, and revoked via `POST /api/auth/staff/logout`. Run `DEV_STAFF_PASSWORD='password123' bun run db:seed-dev-staff` once to create `agent1@dev.local`, `agent2@dev.local`, `supervisor@dev.local`, and `admin@dev.local`.\n- **Wondr Customer** (`{{wondrAccessToken}}`): RS256 token issued by `POST {{coreBaseUrl}}/wondr/auth/login` (verified via JWKS).\n- **Guest Caller** (`{{guestToken}}`): issued by `POST /api/guest/session` (scoped to one `callUuid`).\n- **Call Signaling / Participant** (`{{callToken}}`): issued by `POST /api/calls` (caller) or refreshed via `POST /api/calls/:uuid/session`.\n- **Internal services**: SFU `/rooms` uses `X-API-Key: {{sfuApiKey}}`; Core Banking `/mb/**` uses `X-API-Key: {{coreApiKey}}` when configured.\n\n**Recommended End-to-End Flow:**\n1. **Auth & Guest Session** → **Staff Login (Agent / Supervisor / Admin)** (auto-saves `agentToken`/`agentRefreshToken`, `agentId`, `supervisorToken`/`supervisorRefreshToken`, `adminToken`/`adminRefreshToken`).\n2. **Wondr Core Simulator** → **Wondr Auth Login** (auto-saves `wondrAccessToken`, `wondrRefreshToken`) — or **Start Guest Session** (auto-saves `guestToken`).\n3. **Staff & Agents** → **Set My Availability** (`AVAILABLE`).\n4. **Calls · Caller** → **Start Call** (dispatches `QUEUED → RINGING`, auto-saves `callUuid` and `callToken`).\n5. **Calls · Agent & Supervisor** → **Answer Call** → **Hold / Resume Call** → **Verify Caller** / **List Caller Cards** / **Block Card** / **Report Fraud** → **End Call**.\n6. **Mini-Tickets · Staff** → **Create Ticket** (auto-saves `ticketNumber`) → **Update Ticket** (`IN_PROGRESS` / `WAITING_CUSTOMER` / `COMPLETED`) → **Customer Reply** / **Guest Lookup**.\n\nVariables default to `baseUrl=http://localhost:3000`, `coreBaseUrl=http://localhost:4000`, `sfuBaseUrl=http://localhost:4100`, `devStaffPassword=password123`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -41,17 +41,32 @@
     {
       "key": "agentToken",
       "value": "",
-      "description": "Bearer JWT for AGENT staff; auto-set by Staff Login (Agent)"
+      "description": "Short-lived Bearer JWT (15m) for AGENT staff; auto-set by Staff Login (Agent) / Staff Refresh Token"
+    },
+    {
+      "key": "agentRefreshToken",
+      "value": "",
+      "description": "Rotating opaque refresh token (7d) for AGENT staff; auto-set by Staff Login (Agent) / Staff Refresh Token"
     },
     {
       "key": "supervisorToken",
       "value": "",
-      "description": "Bearer JWT for SUPERVISOR staff; auto-set by Staff Login (Supervisor)"
+      "description": "Short-lived Bearer JWT (15m) for SUPERVISOR staff; auto-set by Staff Login (Supervisor)"
+    },
+    {
+      "key": "supervisorRefreshToken",
+      "value": "",
+      "description": "Rotating opaque refresh token (7d) for SUPERVISOR staff; auto-set by Staff Login (Supervisor)"
     },
     {
       "key": "adminToken",
       "value": "",
-      "description": "Bearer JWT for ADMIN staff; auto-set by Staff Login (Admin)"
+      "description": "Short-lived Bearer JWT (15m) for ADMIN staff; auto-set by Staff Login (Admin)"
+    },
+    {
+      "key": "adminRefreshToken",
+      "value": "",
+      "description": "Rotating opaque refresh token (7d) for ADMIN staff; auto-set by Staff Login (Admin)"
     },
     {
       "key": "wondrAccessToken",
@@ -341,7 +356,7 @@
     },
     {
       "name": "Auth & Guest Session",
-      "description": "Staff sign-in (`AGENT`, `SUPERVISOR`, `ADMIN`), current staff profile, and guest caller session bootstrap. All responses carry `Cache-Control: no-store`.",
+      "description": "Staff sign-in (`AGENT`, `SUPERVISOR`, `ADMIN`), rotating refresh tokens, logout revocation, current staff profile, and guest caller session bootstrap. All responses carry `Cache-Control: no-store`.",
       "auth": {
         "type": "noauth"
       },
@@ -377,7 +392,7 @@
                 "login"
               ]
             },
-            "description": "Signs in as seeded `AGENT` (`agent1@dev.local`). Saves `agentToken` and `agentId`. Rate-limited per IP."
+            "description": "Signs in as seeded `AGENT` (`agent1@dev.local`). Issues short-lived access JWT (`15m`) + rotating refresh token (`7d`). Saves `agentToken`, `agentRefreshToken`, and `agentId`. Rate-limited per IP."
           },
           "event": [
             {
@@ -388,6 +403,7 @@
                   "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
                   "const data = pm.response.json()?.data;",
                   "if (data?.token) pm.collectionVariables.set(\"agentToken\", data.token);",
+                  "if (data?.refreshToken) pm.collectionVariables.set(\"agentRefreshToken\", data.refreshToken);",
                   "if (data?.staff?.id) pm.collectionVariables.set(\"agentId\", String(data.staff.id));"
                 ]
               }
@@ -425,7 +441,7 @@
                 "login"
               ]
             },
-            "description": "Signs in as seeded `SUPERVISOR` (`supervisor@dev.local`). Saves `supervisorToken`."
+            "description": "Signs in as seeded `SUPERVISOR` (`supervisor@dev.local`). Saves `supervisorToken` and `supervisorRefreshToken`."
           },
           "event": [
             {
@@ -435,7 +451,8 @@
                 "exec": [
                   "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
                   "const data = pm.response.json()?.data;",
-                  "if (data?.token) pm.collectionVariables.set(\"supervisorToken\", data.token);"
+                  "if (data?.token) pm.collectionVariables.set(\"supervisorToken\", data.token);",
+                  "if (data?.refreshToken) pm.collectionVariables.set(\"supervisorRefreshToken\", data.refreshToken);"
                 ]
               }
             }
@@ -472,7 +489,7 @@
                 "login"
               ]
             },
-            "description": "Signs in as seeded `ADMIN` (`admin@dev.local`). Saves `adminToken`."
+            "description": "Signs in as seeded `ADMIN` (`admin@dev.local`). Saves `adminToken` and `adminRefreshToken`."
           },
           "event": [
             {
@@ -482,7 +499,106 @@
                 "exec": [
                   "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
                   "const data = pm.response.json()?.data;",
-                  "if (data?.token) pm.collectionVariables.set(\"adminToken\", data.token);"
+                  "if (data?.token) pm.collectionVariables.set(\"adminToken\", data.token);",
+                  "if (data?.refreshToken) pm.collectionVariables.set(\"adminRefreshToken\", data.refreshToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Staff Refresh Token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{agentRefreshToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "refresh"
+              ]
+            },
+            "description": "Rotates an active staff refresh token (`7d`) into a fresh short-lived access JWT (`15m`) + new refresh token. Replaying an already-rotated or revoked refresh token revokes every active refresh token for that staff member (`401`). Auto-saves `agentToken` and `agentRefreshToken`. Rate-limited per IP."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json()?.data;",
+                  "pm.test(\"returns rotated access and refresh tokens\", () => {",
+                  "  pm.expect(data?.token).to.be.a(\"string\");",
+                  "  pm.expect(data?.refreshToken).to.be.a(\"string\").and.not.eql(pm.collectionVariables.get(\"agentRefreshToken\"));",
+                  "});",
+                  "if (data?.token) pm.collectionVariables.set(\"agentToken\", data.token);",
+                  "if (data?.refreshToken) pm.collectionVariables.set(\"agentRefreshToken\", data.refreshToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Staff Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refreshToken\": \"{{agentRefreshToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/staff/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "staff",
+                "logout"
+              ]
+            },
+            "description": "Idempotently revokes the given staff refresh token (`{ revoked: true }`). Rate-limited per IP."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"revoked true\", () => pm.expect(pm.response.json()?.data?.revoked).to.eql(true));"
                 ]
               }
             }
@@ -1098,6 +1214,70 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Hold Call",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/hold",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "hold"
+              ]
+            },
+            "description": "Put an `ONGOING` call on hold (`AGENT` only). Pauses both SFU consumers first, then records `HOLD_STARTED` and emits `hold_state`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"onHoldSince set\", () => pm.expect(pm.response.json().data.onHoldSince).to.be.a(\"string\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resume Call",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/resume",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "resume"
+              ]
+            },
+            "description": "Resume a held `ONGOING` call (`AGENT` only). Commits `HOLD_ENDED` first, then resumes SFU consumers. Idempotent retry safe after `502`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"onHoldSince cleared\", () => pm.expect(pm.response.json().data.onHoldSince).to.eql(null));"
                 ]
               }
             }
@@ -3742,7 +3922,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('includes count, rooms, held', () => {",
+                  "  pm.expect(body.count).to.be.a('number');",
+                  "  pm.expect(body.rooms).to.be.an('array');",
+                  "  pm.expect(body.held).to.be.an('array');",
+                  "});"
                 ]
               }
             }
@@ -3758,7 +3944,8 @@
               "path": [
                 "rooms"
               ]
-            }
+            },
+            "description": "Lists active SFU rooms and held rooms (`{ count, rooms, held }`)."
           },
           "response": []
         },
@@ -4020,6 +4207,170 @@
               ]
             },
             "description": "Resumes a paused consumer after `consume`."
+          },
+          "response": []
+        },
+        {
+          "name": "Hold Room (Pause Consumers)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/hold",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "hold"
+              ]
+            },
+            "description": "Pauses all consumers in the room and keeps newly created/reconnected consumers paused until resumed (`204 No Content`). Producers and recording remain active."
+          },
+          "response": []
+        },
+        {
+          "name": "Resume Room (Unpause Consumers)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/hold",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "hold"
+              ]
+            },
+            "description": "Unpauses all consumers in a held room (`204 No Content`, idempotent)."
+          },
+          "response": []
+        },
+        {
+          "name": "Start Recording",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 or 201', () => pm.expect([200, 201]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/recording",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "recording"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"consentId\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Starts (or idempotently confirms) SFU audio recording for the room (`201 Created` on first start, `200 OK` if already active; `503` when SFU recording is disabled)."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Recording State",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/recording",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "recording"
+              ]
+            },
+            "description": "Returns the room's current SFU recording state (`{ active, startedAt?, consentId? }`)."
+          },
+          "response": []
+        },
+        {
+          "name": "Stop Recording",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('202 Accepted', () => pm.response.to.have.status(202));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{sfuBaseUrl}}/rooms/{{sfuRoomId}}/recording",
+              "host": [
+                "{{sfuBaseUrl}}"
+              ],
+              "path": [
+                "rooms",
+                "{{sfuRoomId}}",
+                "recording"
+              ]
+            },
+            "description": "Stops SFU recording for the room and starts background merge + backend webhook upload (`202 Accepted`)."
           },
           "response": []
         },

@@ -176,7 +176,7 @@ describe("GET /api/dashboard/stream", () => {
 
   test("the first frame is a snapshot with an id, in the REST snapshot's shape", async () => {
     const { base, repo, supervisor } = await setup();
-    repo.queue = { emergency: queueGroup([new Date(Date.now() - 45_000)]), standard: queueGroup([]), ongoing: 2 };
+    repo.queue = { emergency: queueGroup([new Date(Date.now() - 45_000)]), standard: queueGroup([]), ongoing: 2, onHold: 1 };
     const res = await stream(base, supervisor.token);
     const sse = frames(res);
     const first = await sse.next();
@@ -214,10 +214,10 @@ describe("GET /api/dashboard/stream", () => {
     const sse = frames(await stream(base, supervisor.token));
     await sse.next();
     await new Promise((r) => setTimeout(r, 30));
-    repo.queue = { emergency: queueGroup([]), standard: queueGroup([]), ongoing: 9 };
-    bus.publish(changed("ANSWERED"));
+    repo.queue = { emergency: queueGroup([]), standard: queueGroup([]), ongoing: 9, onHold: 2 };
+    bus.publish(changed("HOLD_STARTED"));
     const next = await sse.nextEvent();
-    expect(next).toMatchObject({ event: "snapshot", data: { activeCalls: 9 } });
+    expect(next).toMatchObject({ event: "snapshot", data: { activeCalls: 9, onHold: 2 } });
     await sse.cancel();
   });
 
@@ -351,10 +351,10 @@ describe("GET /api/dashboard/stream", () => {
 describe("GET /api/dashboard/snapshot", () => {
   test("answers in the standard envelope with the wallboard numbers", async () => {
     const { base, repo, supervisor } = await setup();
-    repo.queue = { emergency: queueGroup([]), standard: queueGroup([new Date(Date.now() - 10_000)]), ongoing: 3 };
+    repo.queue = { emergency: queueGroup([]), standard: queueGroup([new Date(Date.now() - 10_000)]), ongoing: 3, onHold: 1 };
     repo.day = { ...repo.day, total: 10, ended: 6, missed: 2, cancelled: 1, failed: 1 };
     repo.tickets = { open: 4, overdue: 1, unassigned: 2 };
-    repo.agents = [{ id: 1, fullName: "A", employeeCode: "E1", availability: "BUSY", statusChangedAt: new Date("2026-12-07T01:00:00Z"), currentCallUuid: "CALL-1" }];
+    repo.agents = [{ id: 1, fullName: "A", employeeCode: "E1", availability: "BUSY", statusChangedAt: new Date("2026-12-07T01:00:00Z"), currentCallUuid: "CALL-1", onHoldSince: new Date("2026-12-07T01:05:00Z") }];
     const res = await send(base, "GET", "/api/dashboard/snapshot", { token: supervisor.token });
     expect(res.status).toBe(200);
     const body = res.body as unknown as { success: boolean; server_time: string; data: Record<string, any> };
@@ -362,9 +362,11 @@ describe("GET /api/dashboard/snapshot", () => {
     expect(new Date(body.server_time).toString()).not.toBe("Invalid Date");
     expect(body.data.queue).toMatchObject({ emergency: 0, standard: 1, emergencySlaBreached: false });
     expect(body.data.activeCalls).toBe(3);
+    expect(body.data.onHold).toBe(1);
     expect(body.data.today).toMatchObject({ total: 10, abandonedRatePct: 30 });
     expect(body.data.agents.counts).toEqual({ OFFLINE: 0, AVAILABLE: 0, BUSY: 1, WRAP_UP: 0, AWAY: 0 });
-    expect(body.data.agents.roster[0]).toEqual({ id: 1, fullName: "A", employeeCode: "E1", availability: "BUSY", statusChangedAt: "2026-12-07T01:00:00.000Z", currentCallUuid: "CALL-1" });
+    expect(body.data.agents.roster[0]).toEqual({ id: 1, fullName: "A", employeeCode: "E1", availability: "BUSY", statusChangedAt: "2026-12-07T01:00:00.000Z", currentCallUuid: "CALL-1", onHoldSince: "2026-12-07T01:05:00.000Z" });
+
     expect(body.data.tickets).toEqual({ open: 4, overdue: 1, unassigned: 2 });
   });
 

@@ -32,6 +32,7 @@ export type AgentRosterEntry = {
   availability: AgentAvailability;
   statusChangedAt: Date;
   currentCallUuid: string | null;
+  onHoldSince: Date | null;
 };
 
 /** What the supervisor wallboard shows. Seconds are rounded to one decimal; a day is the Asia/Jakarta calendar day. */
@@ -46,8 +47,10 @@ export type DashboardSnapshot = {
     /** The first 50 waiting calls. */
     calls: QueueCallSummary[];
   };
-  /** ONGOING calls. */
+  /** ONGOING calls (includes held calls). */
   activeCalls: number;
+  /** ONGOING calls currently on hold. */
+  onHold: number;
   today: {
     total: number;
     ended: number;
@@ -151,7 +154,9 @@ export function makeDashboardUseCases({ dashboardRepository: repo, bus, getStaff
         })),
       },
       activeCalls: queue.ongoing,
+      onHold: queue.onHold,
       today: {
+
         total: day.total,
         ended: day.ended,
         missed: day.missed,

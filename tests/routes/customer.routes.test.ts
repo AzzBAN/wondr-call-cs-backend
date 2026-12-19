@@ -41,7 +41,9 @@ const SAMPLE_CALL: StaffCallSummary = {
   endedBy: null,
   agentNotes: null,
   candidateType: null,
+  heldAt: null,
 };
+
 
 const seen: unknown[][] = [];
 const fakeUseCases: Pick<CustomerUseCases, keyof CustomerController> = {

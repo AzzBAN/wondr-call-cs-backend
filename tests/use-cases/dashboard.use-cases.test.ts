@@ -26,7 +26,7 @@ function setup(now: Date = NOW) {
 describe("getSnapshot: queue", () => {
   test("splits emergency and standard and works out waits from the clock", async () => {
     const { repo, useCases } = setup();
-    repo.queue = { emergency: queueGroup([ago(10), ago(20)]), standard: queueGroup([ago(100)]), ongoing: 0 };
+    repo.queue = { emergency: queueGroup([ago(10), ago(20)]), standard: queueGroup([ago(100)]), ongoing: 0, onHold: 0 };
     const { queue } = await useCases.getSnapshot();
     expect(queue.emergency).toBe(2);
     expect(queue.standard).toBe(1);
@@ -42,15 +42,15 @@ describe("getSnapshot: queue", () => {
 
   test("the emergency SLA is breached only when an emergency call waited MORE than 30 seconds", async () => {
     const { repo, useCases } = setup();
-    repo.queue = { emergency: queueGroup([ago(30)]), standard: queueGroup([ago(500)]), ongoing: 0 };
+    repo.queue = { emergency: queueGroup([ago(30)]), standard: queueGroup([ago(500)]), ongoing: 0, onHold: 0 };
     expect((await useCases.getSnapshot()).queue.emergencySlaBreached).toBe(false);
-    repo.queue = { emergency: queueGroup([ago(31), ago(5)]), standard: queueGroup([]), ongoing: 0 };
+    repo.queue = { emergency: queueGroup([ago(31), ago(5)]), standard: queueGroup([]), ongoing: 0, onHold: 0 };
     expect((await useCases.getSnapshot()).queue.emergencySlaBreached).toBe(true);
   });
 
   test("a long standard wait alone never breaches the emergency SLA", async () => {
     const { repo, useCases } = setup();
-    repo.queue = { emergency: queueGroup([]), standard: queueGroup([ago(900)]), ongoing: 0 };
+    repo.queue = { emergency: queueGroup([]), standard: queueGroup([ago(900)]), ongoing: 0, onHold: 0 };
     expect((await useCases.getSnapshot()).queue.emergencySlaBreached).toBe(false);
   });
 
@@ -72,10 +72,12 @@ describe("getSnapshot: queue", () => {
     ]);
   });
 
-  test("activeCalls counts ONGOING calls", async () => {
+  test("activeCalls counts ONGOING calls and onHold counts held calls separately", async () => {
     const { repo, useCases } = setup();
-    repo.queue = { emergency: queueGroup([]), standard: queueGroup([]), ongoing: 6 };
-    expect((await useCases.getSnapshot()).activeCalls).toBe(6);
+    repo.queue = { emergency: queueGroup([]), standard: queueGroup([]), ongoing: 6, onHold: 2 };
+    const snap = await useCases.getSnapshot();
+    expect(snap.activeCalls).toBe(6);
+    expect(snap.onHold).toBe(2);
   });
 });
 
@@ -119,15 +121,16 @@ describe("getSnapshot: agents and tickets", () => {
   test("counts every availability, including zero, and keeps the roster", async () => {
     const { repo, useCases } = setup();
     const at = ago(60);
+    const heldAt = ago(25);
     repo.agents = [
-      { id: 1, fullName: "A", employeeCode: "E1", availability: "AVAILABLE", statusChangedAt: at, currentCallUuid: null },
-      { id: 2, fullName: "B", employeeCode: "E2", availability: "BUSY", statusChangedAt: at, currentCallUuid: "CALL-1" },
-      { id: 3, fullName: "C", employeeCode: "E3", availability: "AVAILABLE", statusChangedAt: at, currentCallUuid: null },
+      { id: 1, fullName: "A", employeeCode: "E1", availability: "AVAILABLE", statusChangedAt: at, currentCallUuid: null, onHoldSince: null },
+      { id: 2, fullName: "B", employeeCode: "E2", availability: "BUSY", statusChangedAt: at, currentCallUuid: "CALL-1", onHoldSince: heldAt },
+      { id: 3, fullName: "C", employeeCode: "E3", availability: "AVAILABLE", statusChangedAt: at, currentCallUuid: null, onHoldSince: null },
     ];
     const { agents } = await useCases.getSnapshot();
     expect(agents.counts).toEqual({ OFFLINE: 0, AVAILABLE: 2, BUSY: 1, WRAP_UP: 0, AWAY: 0 });
     expect(agents.roster).toHaveLength(3);
-    expect(agents.roster[1]).toEqual({ id: 2, fullName: "B", employeeCode: "E2", availability: "BUSY", statusChangedAt: at, currentCallUuid: "CALL-1" });
+    expect(agents.roster[1]).toEqual({ id: 2, fullName: "B", employeeCode: "E2", availability: "BUSY", statusChangedAt: at, currentCallUuid: "CALL-1", onHoldSince: heldAt });
   });
 
   test("tickets come from the repository, with the clock deciding what is overdue", async () => {

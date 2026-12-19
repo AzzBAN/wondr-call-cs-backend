@@ -83,12 +83,13 @@ export type ReportFraudBody = z.infer<typeof ReportFraudBody>;
 // ---- Responses
 
 /** For the staff dashboard. The internal row id stays inside; `uuid` is the public id. */
-export type CallResponse = Omit<CallSessionSummary, "id"> & {
+export type CallResponse = Omit<CallSessionSummary, "id" | "heldAt"> & {
+  onHoldSince: Date | null;
   customer: CustomerResponse | null;
 };
 
-export function toCallResponse({ id: _id, customer, ...rest }: StaffCallSummary): CallResponse {
-  return { ...rest, customer: customer ? toCustomerResponse(customer) : null };
+export function toCallResponse({ id: _id, heldAt, customer, ...rest }: StaffCallSummary): CallResponse {
+  return { ...rest, onHoldSince: heldAt, customer: customer ? toCustomerResponse(customer) : null };
 }
 
 /** For the caller's app: no agent ids, notes or verification internals. */
@@ -100,6 +101,7 @@ export type CallerCallResponse = {
   queuedAt: Date;
   answeredAt: Date | null;
   endedAt: Date | null;
+  onHoldSince: Date | null;
 };
 
 export function toCallerCallResponse(c: CallSessionSummary): CallerCallResponse {
@@ -111,8 +113,10 @@ export function toCallerCallResponse(c: CallSessionSummary): CallerCallResponse 
     queuedAt: c.queuedAt,
     answeredAt: c.answeredAt,
     endedAt: c.endedAt,
+    onHoldSince: c.heldAt,
   };
 }
+
 
 export type QueuePositionResponse = { status: CallStatus; position: number | null };
 

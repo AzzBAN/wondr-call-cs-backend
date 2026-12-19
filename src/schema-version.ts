@@ -1,7 +1,8 @@
 import { query } from "./database";
 
-/** Newest migration in `db/migrations/` this code needs (V7 = staff refresh token rotation + revocation). */
-export const REQUIRED_SCHEMA_VERSION = 7;
+/** Newest migration in `db/migrations/` this code needs (V8 = call hold + HOLD_STARTED/HOLD_ENDED events). */
+export const REQUIRED_SCHEMA_VERSION = 8;
+
 
 type QueryFn = (sql: string) => Promise<{ rows?: { NEWEST: number | null }[] }>;
 

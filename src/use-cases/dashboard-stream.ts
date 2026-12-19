@@ -270,9 +270,11 @@ export function makeDashboardStream(deps: DashboardStreamDeps): DashboardStream 
       case "TICKET_CHANGED":
         return changed();
       case "CARD_BLOCKED":
+      case "HOLD_REMINDER":
         return; // the CALL_CHANGED that goes with it is enough
     }
   }
+
 
   // ---- keeping the right people
 

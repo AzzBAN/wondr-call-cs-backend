@@ -96,6 +96,7 @@ type CallDto = {
   endedBy: "CALLER" | "AGENT" | "SYSTEM" | null;
   agentNotes: string | null;
   candidateType: "DIRECT" | "RELAY" | null;
+  onHoldSince: string | null;
 };
 
 type AnswerCallDto = CallDto & { session: RealtimeSession };
@@ -198,6 +199,7 @@ type DashboardSnapshotDto = {
     }[];
   };
   activeCalls: number;
+  onHold: number;
   today: {
     total: number;
     ended: number;
@@ -217,6 +219,7 @@ type DashboardSnapshotDto = {
       availability: AgentAvailability;
       statusChangedAt: string;
       currentCallUuid: string | null;
+      onHoldSince: string | null;
     }[];
   };
   tickets: { open: number; overdue: number; unassigned: number };
@@ -243,6 +246,9 @@ type CallbackDto = {
 
 /** `recording_state` signaling event: drives the REC badge (the SFU is really recording, not just consent). */
 type RecordingStateEvent = { active: true; startedAt: string } | { active: false };
+
+/** `hold_state` signaling event: drives the agent's Hold button and "On hold mm:ss" badge. */
+type HoldStateEvent = { onHold: true; since: string } | { onHold: false };
 
 /** GET /api/recordings item (src/controllers/recording.dto.ts RecordingResponse). */
 type RecordingDto = {
@@ -301,6 +307,10 @@ const state = {
   activeConsent: null as ConsentDecision | null,
   /** Last `recording_state` of the active call (REC badge). */
   activeRecording: { active: false } as RecordingStateEvent,
+  /** Last `hold_state` of the active call. */
+  activeHold: { onHold: false } as HoldStateEvent,
+  holdBusy: false,
+  holdTimer: null as ReturnType<typeof setInterval> | null,
   activeCards: [] as CardDto[],
   callElapsedTimer: null as ReturnType<typeof setInterval> | null,
 
@@ -606,10 +616,67 @@ function renderRecBadge(): void {
   }
 }
 
-/** Clears both badges (new call, logout, call cleared). */
+/** Clears recording and hold badges (new call, logout, call cleared). */
 function resetRecordingUi(): void {
   state.activeRecording = { active: false };
+  updateHoldState({ onHold: false });
   updateConsentBadge(null);
+}
+
+function stopHoldTimer(): void {
+  if (state.holdTimer) {
+    clearInterval(state.holdTimer);
+    state.holdTimer = null;
+  }
+}
+
+function updateHoldState(hold: HoldStateEvent): void {
+  state.activeHold = hold;
+  renderHoldUi();
+}
+
+function renderHoldUi(): void {
+  const badge = byId("callHoldBadge");
+  const btn = byId<HTMLButtonElement>("holdBtn");
+  const ongoing = state.activeCall?.status === "ONGOING";
+  const held = ongoing && state.activeHold.onHold;
+
+  btn.disabled = !ongoing || state.holdBusy;
+  btn.textContent = state.holdBusy ? "…" : held ? "▶ Resume" : "⏸ Hold";
+  btn.className = held ? "btn btn-orange btn-sm" : "btn btn-secondary btn-sm";
+
+  stopHoldTimer();
+  if (!held || !state.activeHold.onHold) {
+    badge.classList.add("hidden");
+    return;
+  }
+  const sinceMs = Date.parse(state.activeHold.since);
+  const tick = () => {
+    const sec = Number.isNaN(sinceMs) ? 0 : Math.max(0, Math.floor((Date.now() - sinceMs) / 1000));
+    badge.textContent = `On hold ${fmtDuration(sec)}`;
+  };
+  badge.classList.remove("hidden");
+  tick();
+  state.holdTimer = setInterval(tick, 1000);
+}
+
+async function handleToggleHold(): Promise<void> {
+  const call = state.activeCall;
+  if (!call || call.status !== "ONGOING" || state.holdBusy) return;
+  const action = state.activeHold.onHold ? "resume" : "hold";
+  state.holdBusy = true;
+  renderHoldUi();
+  try {
+    const updated = await staffApi<CallDto>(`/api/calls/${encodeURIComponent(call.uuid)}/${action}`, { method: "POST" });
+
+    addLog(`POST /api/calls/${call.uuid}/${action}`, { onHoldSince: updated.onHoldSince });
+    applyCallStateUpdate(updated);
+  } catch (err) {
+    showToast(`Failed to ${action} call: ${errorMessage(err)}`, "danger");
+  } finally {
+    state.holdBusy = false;
+    renderHoldUi();
+  }
 }
 
 // =============================================================================
@@ -1093,6 +1160,11 @@ function connectAgentSocket(): void {
     }
   });
 
+  sock.on("hold_reminder", (payload: { callUuid: string; heldSec: number }) => {
+    addLog("Event: hold_reminder", payload);
+    showToast(`Call ${payload.callUuid} has been on hold for ${fmtDuration(payload.heldSec)}`, "warn");
+  });
+
   sock.on("server_shutdown", (payload: unknown) => {
     addLog("Event: server_shutdown", payload);
     showToast("Backend server is shutting down", "warn");
@@ -1272,6 +1344,12 @@ async function attachVoiceToCall(session: RealtimeSession): Promise<void> {
         void refreshActiveCallEvents();
       });
 
+      s.on("hold_state", (payload: HoldStateEvent) => {
+        addLog("Event: hold_state", payload);
+        updateHoldState(payload);
+        void refreshActiveCallEvents();
+      });
+
       // Sent on join while ONGOING and after RECORDING_STARTED / RECORDING_STOPPED (docs/realtime-api.md).
       s.on("recording_state", (payload: RecordingStateEvent) => {
         addLog("Event: recording_state", payload);
@@ -1312,6 +1390,12 @@ function applyCallStateUpdate(call: CallDto): void {
   const prevStatus = state.activeCall?.status;
   state.activeCall = call;
   if (call.customer) state.activeCustomer = call.customer;
+
+  if (call.status === "ONGOING") {
+    updateHoldState(call.onHoldSince ? { onHold: true, since: call.onHoldSince } : { onHold: false });
+  } else {
+    updateHoldState({ onHold: false });
+  }
 
   if (isFinalCallStatus(call.status)) {
     if (prevStatus && !isFinalCallStatus(prevStatus)) {
@@ -1389,6 +1473,7 @@ function renderActiveCallPanel(): void {
 
   if (!call) {
     stopElapsedTimer();
+    stopHoldTimer();
     placeholder.classList.remove("hidden");
     activeBody.classList.add("hidden");
     statusBadge.className = "badge";
@@ -1430,6 +1515,7 @@ function renderActiveCallPanel(): void {
   byId<HTMLButtonElement>("rejoinVoiceBtn").disabled = !ongoing;
   byId<HTMLButtonElement>("endCallBtn").disabled = !ongoing;
   updateMuteButtonUi();
+  renderHoldUi();
   startElapsedTimer(call);
 
   if (call.agentNotes !== null && document.activeElement !== notesInput) {
@@ -2200,7 +2286,7 @@ function renderWallboardSnapshot(snap: DashboardSnapshotDto): void {
 
   byId("kpiActiveVal").textContent = String(snap.activeCalls);
   byId("kpiAgentsOnlineSub").textContent =
-    `Avail ${snap.agents.counts.AVAILABLE ?? 0} · Busy ${snap.agents.counts.BUSY ?? 0} · Wrap ${snap.agents.counts.WRAP_UP ?? 0}`;
+    `On hold ${snap.onHold ?? 0} · Avail ${snap.agents.counts.AVAILABLE ?? 0} · Busy ${snap.agents.counts.BUSY ?? 0} · Wrap ${snap.agents.counts.WRAP_UP ?? 0}`;
 
   byId("kpiTodayTotalVal").textContent = String(snap.today.total);
   const avgHandle = snap.today.averageHandleSec !== null ? `${snap.today.averageHandleSec}s` : "—";
@@ -2262,7 +2348,7 @@ function renderWallboardSnapshot(snap: DashboardSnapshotDto): void {
             <span class="${badgeClassForAvail(a.availability)}">${escapeHtml(a.availability)}</span>
           </div>
           <div class="small muted">Changed: <span class="mono">${escapeHtml(fmtTime(a.statusChangedAt))}</span></div>
-          <div class="small">Call: <span class="mono">${a.currentCallUuid ? escapeHtml(a.currentCallUuid) : "—"}</span></div>
+          <div class="small">Call: <span class="mono">${a.currentCallUuid ? escapeHtml(a.currentCallUuid) : "—"}</span>${a.onHoldSince ? ` <span class="badge badge-amber">On hold ${escapeHtml(fmtDuration(Math.max(0, Math.floor((Date.now() - Date.parse(a.onHoldSince)) / 1000))))}</span>` : ""}</div>
           <div class="row" style="justify-content:flex-end;margin-top:auto;">
             <button type="button" class="btn btn-danger btn-sm" data-force-offline="${a.id}" data-agent-busy="${a.availability === "BUSY" ? "1" : "0"}" ${isOffline ? "disabled" : ""}>
               Force Offline
@@ -2853,9 +2939,11 @@ function wireEvents(): void {
     voice.toggleMute();
     updateMuteButtonUi();
   });
+  byId("holdBtn").addEventListener("click", () => void handleToggleHold());
   byId("restartIceBtn").addEventListener("click", () => {
     void voice.restartIce().catch((err) => showToast(`ICE restart failed: ${errorMessage(err)}`, "danger"));
   });
+
   byId("rejoinVoiceBtn").addEventListener("click", () => void handleRejoinVoice());
   byId("endCallBtn").addEventListener("click", () => void handleEndCall());
   byId("clearEndedCallBtn").addEventListener("click", () => {

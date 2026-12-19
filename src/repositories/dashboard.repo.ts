@@ -9,7 +9,7 @@ import type { Query } from "./types";
 /** QUEUED calls of one priority tier. `queuedEpochSecSum` lets the caller work out the average wait without fetching the rows. */
 export type QueueGroupStats = { count: number; queuedEpochSecSum: number; oldestQueuedAt: Date | null };
 
-export type QueueStats = { emergency: QueueGroupStats; standard: QueueGroupStats; ongoing: number };
+export type QueueStats = { emergency: QueueGroupStats; standard: QueueGroupStats; ongoing: number; onHold: number };
 
 export type QueuedCall = { uuid: string; position: number; callReason: CallReason; callerType: CallerType; queuedAt: Date };
 
@@ -32,6 +32,7 @@ export type RosterRow = {
   availability: AgentAvailability;
   statusChangedAt: Date;
   currentCallUuid: string | null;
+  onHoldSince: Date | null;
 };
 
 export type TicketStats = { open: number; overdue: number; unassigned: number };
@@ -87,10 +88,11 @@ const TICKET_OF_CALL = `SELECT 1 FROM TICKET t WHERE t.call_id = cs.id AND t.sta
 export function makeDashboardRepository({ query }: { query: Query }): DashboardRepository {
   const repository: DashboardRepository = {
     async queueStats() {
-      const { rows = [] } = await query<{ STATUS: string; EMERGENCY: number; N: number; EPOCH_SUM: number | null; OLDEST: Date | null }>(
+      const { rows = [] } = await query<{ STATUS: string; EMERGENCY: number; N: number; ON_HOLD: number; EPOCH_SUM: number | null; OLDEST: Date | null }>(
         `SELECT status,
                 CASE WHEN call_reason IN ${EMERGENCY} THEN 1 ELSE 0 END AS emergency,
                 COUNT(*) AS n,
+                COUNT(held_at) AS on_hold,
                 SUM(${seconds("(queued_at - TIMESTAMP '1970-01-01 00:00:00')")}) AS epoch_sum,
                 MIN(queued_at) AS oldest
            FROM CALL_SESSION
@@ -98,10 +100,14 @@ export function makeDashboardRepository({ query }: { query: Query }): DashboardR
           GROUP BY status, CASE WHEN call_reason IN ${EMERGENCY} THEN 1 ELSE 0 END`,
       );
       const empty = (): QueueGroupStats => ({ count: 0, queuedEpochSecSum: 0, oldestQueuedAt: null });
-      const stats: QueueStats = { emergency: empty(), standard: empty(), ongoing: 0 };
+      const stats: QueueStats = { emergency: empty(), standard: empty(), ongoing: 0, onHold: 0 };
       for (const row of rows) {
-        if (row.STATUS === "ONGOING") stats.ongoing += row.N;
-        else stats[row.EMERGENCY === 1 ? "emergency" : "standard"] = { count: row.N, queuedEpochSecSum: row.EPOCH_SUM ?? 0, oldestQueuedAt: row.OLDEST };
+        if (row.STATUS === "ONGOING") {
+          stats.ongoing += row.N;
+          stats.onHold += row.ON_HOLD;
+        } else {
+          stats[row.EMERGENCY === 1 ? "emergency" : "standard"] = { count: row.N, queuedEpochSecSum: row.EPOCH_SUM ?? 0, oldestQueuedAt: row.OLDEST };
+        }
       }
       return stats;
     },
@@ -172,11 +178,12 @@ export function makeDashboardRepository({ query }: { query: Query }): DashboardR
         AVAILABILITY: string;
         STATUS_CHANGED_AT: Date;
         CALL_UUID: string | null;
+        HELD_AT: Date | null;
       }>(
-        `SELECT u.id, u.full_name, a.employee_code, a.availability, a.status_changed_at, c.call_uuid
+        `SELECT u.id, u.full_name, a.employee_code, a.availability, a.status_changed_at, c.call_uuid, c.held_at
            FROM STAFF_USER u
            JOIN AGENT a ON a.user_id = u.id
-           LEFT JOIN (SELECT agent_id, call_uuid FROM CALL_SESSION WHERE status IN ('RINGING', 'ONGOING')) c ON c.agent_id = a.user_id
+           LEFT JOIN (SELECT agent_id, call_uuid, held_at FROM CALL_SESSION WHERE status IN ('RINGING', 'ONGOING')) c ON c.agent_id = a.user_id
           WHERE u.is_active = 1 AND u.role = 'AGENT'
           ORDER BY u.full_name, u.id`,
       );
@@ -187,8 +194,10 @@ export function makeDashboardRepository({ query }: { query: Query }): DashboardR
         availability: r.AVAILABILITY as AgentAvailability,
         statusChangedAt: r.STATUS_CHANGED_AT,
         currentCallUuid: r.CALL_UUID,
+        onHoldSince: r.HELD_AT,
       }));
     },
+
 
     async ticketStats(now) {
       const { rows = [] } = await query<{ OPEN_COUNT: number; OVERDUE: number; UNASSIGNED: number }>(

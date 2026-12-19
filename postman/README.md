@@ -4,8 +4,8 @@ This folder contains the full Postman setup for the **Phase 1 + Phase 1.5** back
 
 | File | Purpose |
 | --- | --- |
-| [`wondr-call-cs.postman_collection.json`](./wondr-call-cs.postman_collection.json) | **Full API Reference Collection** (12 folders, 90 requests) covering every HTTP endpoint across CS Backend (`:3000`), `core-sim` (`:4000`), and `sfu` (`:4100`), with Bearer JWT auth and auto-saved tokens/IDs. Includes the **Recordings (QA)** folder (see below). |
-| [`wondr-call-cs-e2e-runner.postman_collection.json`](./wondr-call-cs-e2e-runner.postman_collection.json) | **Automated E2E Postman Runner Suite** (8 folders, 72 requests) designed to execute sequentially top-to-bottom in Postman Collection Runner or Postman CLI with full `pm.test(...)` assertions and repeat-run safety. |
+| [`wondr-call-cs.postman_collection.json`](./wondr-call-cs.postman_collection.json) | **Full API Reference Collection** (12 folders, 99 requests) covering every HTTP endpoint across CS Backend (`:3000`), `core-sim` (`:4000`), and `sfu` (`:4100`), with Bearer JWT auth, rotating staff refresh tokens, call hold/resume, and auto-saved tokens/IDs. Includes the **Recordings (QA)** folder (see below). |
+| [`wondr-call-cs-e2e-runner.postman_collection.json`](./wondr-call-cs-e2e-runner.postman_collection.json) | **Automated E2E Postman Runner Suite** (8 folders, 80 requests) designed to execute sequentially top-to-bottom in Postman Collection Runner or Postman CLI with full `pm.test(...)` assertions and repeat-run safety. |
 | [`wondr-local.postman_environment.json`](./wondr-local.postman_environment.json) | **Local Development Environment** with default URLs (`:3000`, `:4000`, `:4100`) and seeded test customer (`SIM-CIF-03`). |
 
 ## Setup

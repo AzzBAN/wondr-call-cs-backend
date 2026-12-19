@@ -32,6 +32,14 @@ function make(over: { clock?: () => Date; mediaThrows?: Error; roomCreated?: boo
       mediaCalls.push(`close:${uuid}`);
       if (over.mediaThrows) throw over.mediaThrows;
     },
+    holdRoom: async (uuid: string) => {
+      mediaCalls.push(`hold:${uuid}`);
+      if (over.mediaThrows) throw over.mediaThrows;
+    },
+    resumeRoom: async (uuid: string) => {
+      mediaCalls.push(`resume:${uuid}`);
+      if (over.mediaThrows) throw over.mediaThrows;
+    },
     createTransport: async (peer: MediaPeer, direction: string) => (peers.push(peer), mediaCalls.push(`transport:${peer.role}:${direction}`), { id: "t1", iceParameters: {}, iceCandidates: [], dtlsParameters: {} }),
     connectTransport: async () => void mediaCalls.push("connect"),
     restartIce: async () => ({ iceParameters: { x: 1 } }),
@@ -271,4 +279,16 @@ describe("recording re-arm and state", () => {
     await t.calls.save({} as never, call);
     expect(await t.getRecordingState({ uuid: c.uuid })).toEqual({ active: true, startedAt: T0 });
   });
+
+  test("a held call's recreated room is re-held before getRtpCapabilities returns", async () => {
+    const t = make({ roomCreated: true });
+    const c = await t.seedCall("ONGOING");
+    const entity = (await t.calls.findByUuid({} as never, CallUuid.of(c.uuid)))!;
+    entity.hold(c.agentId, T0);
+    await t.calls.save({} as never, entity);
+
+    expect(await t.getRtpCapabilities({ claims: t.callerClaims(c) })).toEqual({ rtpCapabilities: { codecs: [] } });
+    expect(t.mediaCalls).toEqual([`open:${c.uuid}`, `hold:${c.uuid}`]);
+  });
 });
+

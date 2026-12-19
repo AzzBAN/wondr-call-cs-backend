@@ -16,8 +16,9 @@ const CALL: StaffCallSummary = {
   deviceId: "dev-1", guestName: null, guestPhone: null,
   callReason: "BLOCK_CARD", verificationStatus: "LOGGED_IN", failedVerifications: 1, verifiedBy: 4242, verifiedAt: T0,
   agentId: 7, status: "ENDED", queuedAt: T0, answeredAt: T0, endedAt: T0, durationSec: 60, endedBy: "AGENT",
-  agentNotes: "internal note about the customer", candidateType: "RELAY",
+  agentNotes: "internal note about the customer", candidateType: "RELAY", heldAt: null,
 };
+
 
 const seen: unknown[] = [];
 let known = true;
@@ -55,7 +56,9 @@ describe("GET /api/me/calls", () => {
           queuedAt: T0.toISOString(),
           answeredAt: T0.toISOString(),
           endedAt: T0.toISOString(),
+          onHoldSince: null,
         },
+
       ],
       page: 2,
       pageSize: 5,

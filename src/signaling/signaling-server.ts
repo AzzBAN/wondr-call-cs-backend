@@ -147,6 +147,10 @@ const otherSide = (role: CallSide): CallSide => (role === "CALLER" ? "AGENT" : "
 const recordingStatePayload = (state: { active: boolean; startedAt: Date | null }) =>
   state.active && state.startedAt !== null ? { active: true, startedAt: state.startedAt.toISOString() } : { active: false };
 
+/** `hold_state` payload: drives the caller's hold music + mic pause and the agent's hold timer. */
+const holdStatePayload = (heldAt: Date | null) =>
+  heldAt !== null ? { onHold: true, since: heldAt.toISOString() } : { onHold: false };
+
 const defaultTimers: Timers = {
   setTimeout(fn, ms) {
     const t = setTimeout(fn, ms);
@@ -442,6 +446,8 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
     }
 
     if (initialCall.status === "ONGOING") {
+      // Reconnecting caller restarts hold music and pauses mic; agent keeps the hold timer in sync.
+      socket.emit("hold_state", holdStatePayload(initialCall.heldAt));
       // Both sides show the REC badge, so both get the current state on (re)join.
       busSerial.runDetached(`join:${socket.id}`, "emit initial recording state", async () => {
         const state = await realtimeUseCases.getRecordingState({ uuid: callUuid });
@@ -653,6 +659,10 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
           io.to(callRoom(call.uuid)).emit("consent_recorded", { decision: "DECLINED" });
         }
 
+        if (cause === "HOLD_STARTED" || cause === "HOLD_ENDED") {
+          io.to(callRoom(call.uuid)).emit("hold_state", holdStatePayload(call.heldAt));
+        }
+
         if (cause === "RECORDING_STARTED" || cause === "RECORDING_STOPPED") {
           // Read back the flag (it carries startedAt); queued per call so a start and a stop arrive in order.
           busSerial.runDetached(`call:${call.uuid}`, "emit recording_state", async () => {
@@ -722,6 +732,14 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
             statusChangedAt: event.staff.agent.statusChangedAt.toISOString(),
           });
         }
+        return;
+      }
+
+      case "HOLD_REMINDER": {
+        io.to(agentRoom(event.agentId)).emit("hold_reminder", {
+          callUuid: event.callUuid,
+          heldSec: event.heldSec,
+        });
         return;
       }
 

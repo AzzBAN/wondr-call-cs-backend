@@ -108,7 +108,7 @@ export function createSfuApp(deps: SfuAppDeps): Express {
 
   rooms.get("/", (_req, res) => {
     const uuids = media.listRooms();
-    res.status(200).json({ count: uuids.length, rooms: uuids });
+    res.status(200).json({ count: uuids.length, rooms: uuids, held: media.listHeldRooms() });
   });
 
   rooms.put("/:callUuid", async (req, res) => {
@@ -122,6 +122,19 @@ export function createSfuApp(deps: SfuAppDeps): Express {
     await media.closeRoom(params.callUuid);
     res.status(204).end();
   });
+
+  rooms.post("/:callUuid/hold", async (req, res) => {
+    const { params } = parseRequest(req, { params: RoomParams });
+    await media.holdRoom(params.callUuid);
+    res.status(204).end();
+  });
+
+  rooms.delete("/:callUuid/hold", async (req, res) => {
+    const { params } = parseRequest(req, { params: RoomParams });
+    await media.resumeRoom(params.callUuid);
+    res.status(204).end();
+  });
+
 
   rooms.put("/:callUuid/recording", async (req, res) => {
     const { params, body } = parseRequest(req, { params: RoomParams, body: StartRecordingBody });

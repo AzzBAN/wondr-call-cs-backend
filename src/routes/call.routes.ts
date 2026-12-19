@@ -46,7 +46,10 @@ export function makeCallRoutes({ controller, realtimeController, ticketControlle
   router.post("/:uuid/answer", noStore, agent, makeCallback(controller.answerCall)); // → call + session
   router.post("/:uuid/reject", agent, makeCallback(controller.rejectCall));
   router.post("/:uuid/end", agent, makeCallback(controller.endCall)); // { notes? }
+  router.post("/:uuid/hold", agent, makeCallback(controller.holdCall));
+  router.post("/:uuid/resume", agent, makeCallback(controller.resumeCall));
   router.put("/:uuid/notes", agent, makeCallback(controller.updateCallNotes)); // { notes }
+
   router.post("/:uuid/verify", agent, makeCallback(controller.verifyCaller)); // { phone, birthDate, motherMaidenName }
   router.get("/:uuid/cards", agent, makeCallback(controller.listCallerCards));
   router.post("/:uuid/cards/:cardId/block", agent, makeCallback(controller.blockCard)); // { reason }

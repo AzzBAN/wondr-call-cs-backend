@@ -155,6 +155,7 @@ export class VoiceEngine {
   /** The pending mic prompt + produce, shared by concurrent `enableMicrophone` calls. */
   private micRequest: Promise<void> | null = null;
   private permissionWatched = false;
+  private holdMuted = false;
   muted = false;
 
   constructor(private readonly cb: VoiceEngineCallbacks) {}
@@ -310,6 +311,7 @@ export class VoiceEngine {
     this.localStream = stream;
     this.producer = producer;
     this.muted = false;
+    if (this.holdMuted) producer.pause();
     this.cb.onMicState?.("ACTIVE");
 
     this.startMeters();
@@ -431,10 +433,18 @@ export class VoiceEngine {
   toggleMute(): boolean {
     if (!this.producer) return false;
     this.muted = !this.muted;
-    if (this.muted) this.producer.pause();
+    if (this.muted || this.holdMuted) this.producer.pause();
     else this.producer.resume();
     this.cb.onLog(this.muted ? "Microphone muted" : "Microphone unmuted");
     return this.muted;
+  }
+
+  /** Caller hold rule: pause local mic producer while held; resume on unhold only if user did not mute. */
+  setHoldMuted(held: boolean): void {
+    this.holdMuted = held;
+    if (!this.producer) return;
+    if (held) this.producer.pause();
+    else if (!this.muted) this.producer.resume();
   }
 
   private async detectCandidate(): Promise<{ candidateType: "DIRECT" | "RELAY"; rawLocalType: string; relayProtocol: string | null; rttMs: number | null }> {
@@ -571,9 +581,64 @@ export class VoiceEngine {
     this.peerProducerRenewed = false;
     this.mediaStarted = false;
     this.micRequest = null;
+    this.holdMuted = false;
     this.muted = false;
     this.cb.onLevels?.(0, 0);
     this.cb.onMediaState?.("IDLE");
     this.cb.onMicState?.("IDLE");
   }
 }
+
+/**
+ * Local client-side hold music loop (royalty-free synthesized chime played through the browser's audio output).
+ * Never transmitted over WebRTC, never reaches the recording, works offline/on bad networks.
+ */
+export class HoldMusicPlayer {
+  private ctx: AudioContext | null = null;
+  private src: AudioBufferSourceNode | null = null;
+
+  start(): void {
+    if (this.ctx) return;
+    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      const ctx = new AudioCtx();
+      const notes = [261.63, 329.63, 392.0, 523.25, 440.0, 392.0, 329.63, 293.66];
+      const noteSec = 0.5;
+      const totalSec = notes.length * noteSec;
+      const buf = ctx.createBuffer(1, Math.round(ctx.sampleRate * totalSec), ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) {
+        const t = i / ctx.sampleRate;
+        const idx = Math.min(notes.length - 1, Math.floor(t / noteSec));
+        const elapsed = t - idx * noteSec;
+        const env = Math.max(0, Math.min(elapsed / 0.03, (noteSec - elapsed) / 0.14, 1));
+        data[i] = 0.1 * env * Math.sin(2 * Math.PI * notes[idx]! * elapsed);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.connect(ctx.destination);
+      src.start();
+      void ctx.resume().catch(() => undefined);
+      this.ctx = ctx;
+      this.src = src;
+    } catch {
+      this.stop();
+    }
+  }
+
+  stop(): void {
+    try {
+      this.src?.stop();
+    } catch {
+      // already stopped
+    }
+    this.src = null;
+    if (this.ctx) {
+      void this.ctx.close().catch(() => undefined);
+      this.ctx = null;
+    }
+  }
+}
+

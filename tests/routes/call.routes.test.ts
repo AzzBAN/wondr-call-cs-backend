@@ -34,6 +34,7 @@ const CALL: StaffCallSummary = {
   endedBy: null,
   agentNotes: "secret note",
   candidateType: "RELAY",
+  heldAt: null,
 };
 
 const VERIFIED_CALL: StaffCallSummary = {
@@ -76,6 +77,8 @@ const fakeUseCases: Pick<CallUseCases, keyof CallController> = {
   answerCall: record("answerCall", CALL),
   rejectCall: record("rejectCall", CALL),
   endCall: record("endCall", CALL),
+  holdCall: record("holdCall", { ...CALL, heldAt: T0 }),
+  resumeCall: record("resumeCall", CALL),
   updateCallNotes: record("updateCallNotes", CALL),
   verifyCaller: record("verifyCaller", {
     match: true,
@@ -145,6 +148,7 @@ describe("caller routes", () => {
       queuedAt: T0.toISOString(),
       answeredAt: T0.toISOString(),
       endedAt: null,
+      onHoldSince: null,
     });
     // The session is how the app joins signaling; it is never cached.
     expect(session).toMatchObject({ callToken: "call-token", signalingPath: "/ws/signaling", reconnect: { graceSec: 45 } });
@@ -249,6 +253,20 @@ describe("staff routes", () => {
     expect((body.data as { session: { callToken: string } }).session.callToken).toBe("call-token");
     expect(headers.get("cache-control")).toBe("no-store");
   });
+
+  test("hold and resume call the use cases with the token's agent id and return onHoldSince", async () => {
+    const held = await call("POST", "/api/calls/SIM-CALL-03/hold", { as: "agent" });
+    expect(held.status).toBe(200);
+    expect(seen.at(-1)).toEqual(["holdCall", { agentId, uuid: "SIM-CALL-03" }]);
+    expect(held.body.data.onHoldSince).toBe(T0.toISOString());
+    expect(held.body.data).not.toHaveProperty("heldAt");
+
+    const resumed = await call("POST", "/api/calls/SIM-CALL-03/resume", { as: "agent" });
+    expect(resumed.status).toBe(200);
+    expect(seen.at(-1)).toEqual(["resumeCall", { agentId, uuid: "SIM-CALL-03" }]);
+    expect(resumed.body.data.onHoldSince).toBeNull();
+  });
+
 
   test("verify validates answers and never echoes them", async () => {
     const bad = await call("POST", "/api/calls/SIM-CALL-03/verify", {

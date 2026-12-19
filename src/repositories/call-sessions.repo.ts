@@ -93,6 +93,8 @@ export interface CallSessionRepository {
   listQueuePositions(): Promise<{ uuid: string; position: number }[]>;
   /** ONGOING calls whose audio connected at least once (candidate_type is set), for restart recovery. */
   listOngoingWithMedia(): Promise<{ uuid: string; agentId: number }[]>;
+  /** ONGOING calls held at or before `cutoff`, oldest hold first. Uses ix_call_status. */
+  listHeldSince(cutoff: Date): Promise<{ uuid: string; agentId: number; heldAt: Date }[]>;
   /**
    * Whether the SFU is recording this call: the newest of its RECORDING_STARTED / RECORDING_STOPPED events decides.
    * `startedAt` is that RECORDING_STARTED time while active, otherwise null. Used when a socket rejoins.
@@ -129,6 +131,7 @@ type CallSessionRow = {
   ENDED_BY: string | null;
   AGENT_NOTES: string | null;
   CANDIDATE_TYPE: string | null;
+  HELD_AT: Date | null;
   FAILED_VERIFICATIONS: number;
 };
 
@@ -146,7 +149,7 @@ type EventRow = { EVENT_TYPE: string; ACTOR_TYPE: string; ACTOR_ID: number | nul
 
 const COLUMNS = `cs.id, cs.call_uuid, cs.caller_type, cs.customer_id, cs.device_id, cs.guest_name, cs.guest_phone,
   cs.call_reason, cs.verification_status, cs.verified_by, cs.verified_at, cs.agent_id, cs.status, cs.queued_at,
-  cs.answered_at, cs.ended_at, cs.duration_sec, cs.ended_by, cs.agent_notes, cs.candidate_type`;
+  cs.answered_at, cs.ended_at, cs.duration_sec, cs.ended_by, cs.agent_notes, cs.candidate_type, cs.held_at`;
 
 const CUSTOMER_COLUMNS = `c.id AS cust_id, c.cif_number AS cust_cif_number, c.wondr_user_id AS cust_wondr_user_id,
   c.full_name AS cust_full_name, c.phone AS cust_phone`;
@@ -177,6 +180,7 @@ const UPDATABLE: Record<CallColumn, string> = {
   endedBy: "ended_by",
   agentNotes: "agent_notes",
   candidateType: "candidate_type",
+  heldAt: "held_at",
 };
 
 function toEntity(row: CallSessionRow): CallSession {
@@ -202,6 +206,7 @@ function toEntity(row: CallSessionRow): CallSession {
       endedBy: row.ENDED_BY as EndedBy | null,
       agentNotes: row.AGENT_NOTES,
       candidateType: row.CANDIDATE_TYPE as CandidateType | null,
+      heldAt: row.HELD_AT,
     },
     row.FAILED_VERIFICATIONS,
   );
@@ -326,10 +331,10 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         const result = await query<{ id: number[] }>(
           `INSERT INTO CALL_SESSION (call_uuid, caller_type, customer_id, device_id, guest_name, guest_phone, call_reason,
              verification_status, verified_by, verified_at, agent_id, status, queued_at, answered_at, ended_at,
-             duration_sec, ended_by, agent_notes, candidate_type)
+             duration_sec, ended_by, agent_notes, candidate_type, held_at)
            VALUES (:uuid, :callerType, :customerId, :deviceId, :guestName, :guestPhone, :callReason,
              :verificationStatus, :verifiedBy, :verifiedAt, :agentId, :status, :queuedAt, :answeredAt, :endedAt,
-             :durationSec, :endedBy, :agentNotes, :candidateType)
+             :durationSec, :endedBy, :agentNotes, :candidateType, :heldAt)
            RETURNING id INTO :id`,
           {
             uuid: s.uuid.value,
@@ -351,6 +356,7 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
             endedBy: s.endedBy,
             agentNotes: s.agentNotes,
             candidateType: s.candidateType,
+            heldAt: s.heldAt,
             id: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
           },
           {},
@@ -366,13 +372,20 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         id = s.id!;
         const changed = call.changedColumns();
         const sets = changed.map((column) => `${UPDATABLE[column]} = :set_${column}`);
-        const binds: Record<string, unknown> = { id, loadedStatus: loaded.status, loadedVerification: loaded.verificationStatus, loadedAgent: loaded.agentId };
+        const binds: Record<string, unknown> = {
+          id,
+          loadedStatus: loaded.status,
+          loadedVerification: loaded.verificationStatus,
+          loadedAgent: loaded.agentId,
+          loadedHeldAt: loaded.heldAt,
+        };
         for (const column of changed) binds[`set_${column}`] = s[column];
         const result = await query(
           `UPDATE CALL_SESSION
               SET ${sets.length > 0 ? sets.join(", ") : "status = status"}
             WHERE id = :id AND status = :loadedStatus AND verification_status = :loadedVerification
-              AND (agent_id = :loadedAgent OR (agent_id IS NULL AND :loadedAgent IS NULL))`,
+              AND (agent_id = :loadedAgent OR (agent_id IS NULL AND :loadedAgent IS NULL))
+              AND (held_at = :loadedHeldAt OR (held_at IS NULL AND :loadedHeldAt IS NULL))`,
           binds as oracledb.BindParameters,
           {},
           tx,
@@ -529,6 +542,18 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
       );
       return rows.map((r) => ({ uuid: r.CALL_UUID, agentId: r.AGENT_ID }));
     },
+
+    async listHeldSince(cutoff) {
+      const { rows = [] } = await query<{ CALL_UUID: string; AGENT_ID: number; HELD_AT: Date }>(
+        `SELECT call_uuid, agent_id, held_at
+           FROM CALL_SESSION
+          WHERE status = 'ONGOING' AND held_at IS NOT NULL AND held_at <= :cutoff
+          ORDER BY held_at, id`,
+        { cutoff },
+      );
+      return rows.map((r) => ({ uuid: r.CALL_UUID, agentId: r.AGENT_ID, heldAt: r.HELD_AT }));
+    },
+
   };
   return Object.freeze(db);
 }

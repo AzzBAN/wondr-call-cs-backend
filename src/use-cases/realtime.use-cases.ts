@@ -202,14 +202,19 @@ export function makeRealtimeUseCases({
     },
 
     async getRtpCapabilities({ claims }) {
-      await ongoingCallOf(claims);
+      const call = await ongoingCallOf(claims);
       const { rtpCapabilities, created } = await mediaServer.openRoom(claims.callUuid);
+      // Privacy first: a held call must never get an open room (e.g. after SFU restart or worker death).
+      if (call.heldAt !== null) {
+        await mediaServer.holdRoom(claims.callUuid);
+      }
       if (created && onRoomCreated) {
         const rearm = async () => onRoomCreated(claims.callUuid);
         void rearm().catch((err: unknown) => logger.warn(`Re-arming the recording of call ${claims.callUuid} failed (${err instanceof Error ? err.name : "error"})`));
       }
       return { rtpCapabilities };
     },
+
 
     async createTransport({ claims, direction }) {
       await ongoingCallOf(claims);

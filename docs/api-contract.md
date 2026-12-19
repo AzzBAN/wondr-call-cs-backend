@@ -72,7 +72,9 @@ export interface Page<T> {
 | `409` | `INVALID_CALL_INPUT` | Invalid call UUID or `context` containing card-like digits (`13–19` digits) / `;` / `=` |
 | `409` | `INVALID_CALL_TRANSITION` | Illegal call status transition (e.g., answering a `CANCELLED` call) |
 | `409` | `AGENT_NOT_ASSIGNED` | Agent tried to act on a call assigned to another agent |
-| `409` | `CALL_NOT_ONGOING` | Action requires `status === "ONGOING"` (e.g., verify, list cards, block card, fraud report) |
+| `409` | `CALL_NOT_ONGOING` | Action requires `status === "ONGOING"` (e.g., hold, resume, verify, list cards, block card, fraud report) |
+| `409` | `CALL_ALREADY_ON_HOLD` | Call is already on hold |
+| `409` | `CALL_NOT_ON_HOLD` | Call is not on hold |
 | `409` | `VERIFICATION_NOT_REQUIRED` | Caller is already `LOGGED_IN` or `VERIFIED` |
 | `409` | `VERIFICATION_LIMIT_REACHED` | Guest already failed verification 3 times (`verificationStatus === "FAILED"`) |
 | `409` | `CALLER_NOT_VERIFIED` | Agent attempted card listing, card block, or fraud report on an `UNVERIFIED` / `FAILED` guest |
@@ -89,7 +91,7 @@ export interface Page<T> {
 | `410` | `GONE` | The recording was purged at the end of its retention period (`recording-url`, audio). Metadata, timeline and access log stay readable |
 | `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `100kb` |
 | `429` | `TOO_MANY_REQUESTS` | Rate limit exceeded (`POST /api/auth/staff/{login,refresh,logout}`, `POST /api/guest/session`, `POST /api/guest/tickets/lookup`, or Socket.IO handshake) |
-| `502` | `UPSTREAM_ERROR` | Core Banking call failed or timed out, or the recording object storage (RustFS/S3) failed or timed out (`S3_TIMEOUT_MS`) |
+| `502` | `UPSTREAM_ERROR` | Core Banking call failed or timed out, recording object storage (RustFS/S3) failed or timed out (`S3_TIMEOUT_MS`), or the SFU was unreachable during hold/resume |
 | `503` | `SERVICE_UNAVAILABLE` | Oracle DB or SFU temporarily unavailable, or call recording is turned off (`RECORDING_ENABLED=false`) on `recording-url` / audio, and on the SFU webhooks `/internal/sfu/**` (`requireSfu`: recording disabled or no `SFU_WEBHOOK_KEY`) |
 
 ---
@@ -186,6 +188,8 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 | `POST` | `/api/calls/:uuid/answer` | `AGENT` | `200` | — | `StaffCall & { session: RealtimeSession }` |
 | `POST` | `/api/calls/:uuid/reject` | `AGENT` | `200` | — | `StaffCall` |
 | `POST` | `/api/calls/:uuid/end` | `AGENT` | `200` | `{ notes? }` | `StaffCall` |
+| `POST` | `/api/calls/:uuid/hold` | `AGENT` | `200` | — | `StaffCall` *(pauses SFU consumers first, then sets `onHoldSince` and logs `HOLD_STARTED`; `502` if SFU unreachable without committing)* |
+| `POST` | `/api/calls/:uuid/resume` | `AGENT` | `200` | — | `StaffCall` *(commits `HOLD_ENDED` first, then resumes SFU consumers; idempotent retry safe after `502`)* |
 | `PUT` | `/api/calls/:uuid/notes` | `AGENT` | `200` | `{ notes }` | `StaffCall` |
 | `POST` | `/api/calls/:uuid/verify` | `AGENT` | `200` | `{ phone, birthDate, motherMaidenName }` | `VerificationResponse` |
 | `GET` | `/api/calls/:uuid/cards` | `AGENT` *(caller must be `LOGGED_IN`/`VERIFIED`)* | `200` | — | `Card[]` |
@@ -338,8 +342,10 @@ const callSocket = io(API_BASE, {
 
 | Event | Audience | Payload |
 | --- | --- | --- |
-| `call_state` | Caller & Agent | `{ uuid, status, verificationStatus, queuedAt, answeredAt, endedAt, endedBy? }` |
+| `call_state` | Caller & Agent | `{ uuid, status, verificationStatus, queuedAt, answeredAt, endedAt, onHoldSince, endedBy? }` |
 | `queue_position` | Caller only | `{ uuid, position: number }` |
+| `hold_state` | Caller & Agent | `{ onHold: true, since }` \| `{ onHold: false }`: **drives caller hold music + mic pause and agent hold timer**. Sent on `HOLD_STARTED` / `HOLD_ENDED` and on (re)join while `ONGOING` |
+| `hold_reminder` | Agent socket | `{ callUuid, heldSec }`: sent to `agent:<staffId>` every `CALL_HOLD_REMIND_SEC` (default 60 s) while a call remains on hold |
 | `consent_prompt` | Caller only | `{ textVersion, textBody, textHash, nonce }` *(Recording consent prompt — "Tombol 1")* |
 | `consent_recorded` | Caller & Agent | `{ decision: "GIVEN" \| "DECLINED" }` *(consent stored; not yet a recording)* |
 | `recording_state` | Caller & Agent | `{ active: true, startedAt }` \| `{ active: false }`: **drives the REC indicator**. Sent after `RECORDING_STARTED` / `RECORDING_STOPPED` and on (re)join while `ONGOING` |
@@ -501,6 +507,7 @@ export interface CallerCall {
   queuedAt: string;
   answeredAt: string | null;
   endedAt: string | null;
+  onHoldSince: string | null;
 }
 
 export interface StaffCall {
@@ -525,6 +532,7 @@ export interface StaffCall {
   endedBy: EndedBy | null;
   agentNotes: string | null;
   candidateType: CandidateType | null;
+  onHoldSince: string | null;
 }
 
 export interface Customer {
@@ -630,6 +638,7 @@ export interface DashboardSnapshot {
     }>;
   };
   activeCalls: number;
+  onHold: number;
   today: {
     total: number;
     ended: number;
@@ -649,7 +658,9 @@ export interface DashboardSnapshot {
       availability: AgentAvailability;
       statusChangedAt: string;
       currentCallUuid: string | null;
+      onHoldSince: string | null;
     }>;
+
   };
   tickets: { open: number; overdue: number; unassigned: number };
   generatedAt: string;

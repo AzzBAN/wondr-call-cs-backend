@@ -91,6 +91,8 @@ const EnvSchema = z.object({
   CALL_MISSED_EMERGENCY_SEC: seconds(180),
   CALL_MISSED_STANDARD_SEC: seconds(300),
   CALL_RECONNECT_GRACE_SEC: seconds(45),
+  // How often an agent gets a hold_reminder while a call stays on hold (never auto-resumes).
+  CALL_HOLD_REMIND_SEC: seconds(60),
   AGENT_WRAP_UP_SEC: seconds(30),
   // How long an agent's browser may be disconnected before an AVAILABLE agent goes OFFLINE.
   AGENT_OFFLINE_GRACE_SEC: seconds(15),
@@ -212,7 +214,9 @@ function loadConfig() {
       missedEmergencyMs: env.CALL_MISSED_EMERGENCY_SEC * 1000,
       missedStandardMs: env.CALL_MISSED_STANDARD_SEC * 1000,
       reconnectGraceMs: env.CALL_RECONNECT_GRACE_SEC * 1000,
+      holdRemindMs: env.CALL_HOLD_REMIND_SEC * 1000,
     },
+
     agents: {
       wrapUpMs: env.AGENT_WRAP_UP_SEC * 1000,
       offlineGraceMs: env.AGENT_OFFLINE_GRACE_SEC * 1000,

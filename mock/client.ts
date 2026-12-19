@@ -9,6 +9,7 @@ import {
   fmtDateTime,
   fmtDuration,
   fmtTime,
+  HoldMusicPlayer,
   MicrophoneError,
   VoiceEngine,
   type MicState,
@@ -63,6 +64,7 @@ type CallerCallResponse = {
   queuedAt: string;
   answeredAt: string | null;
   endedAt: string | null;
+  onHoldSince: string | null;
 };
 
 type StartCallResponse = CallerCallResponse & {
@@ -139,6 +141,9 @@ type PeerConnectionEvent = {
 /** `recording_state`: on join while ONGOING and after RECORDING_STARTED / RECORDING_STOPPED (docs/realtime-api.md). */
 type RecordingStateEvent = { active: true; startedAt: string } | { active: false };
 
+/** `hold_state`: drives local hold music + mic pause on the caller client. */
+type HoldStateEvent = { onHold: true; since: string } | { onHold: false };
+
 // =============================================================================
 // Constants & Labels
 // =============================================================================
@@ -214,6 +219,8 @@ const state: {
   consentDecision: "GIVEN" | "DECLINED" | null;
   /** Last `recording_state` (drives the REC pill: the SFU is really recording, not just consent). */
   recording: RecordingStateEvent;
+  /** Last `hold_state` of the active call. */
+  hold: HoldStateEvent;
   cardBlocks: CardBlockedEvent[];
   ticketsCreated: TicketCreatedEvent[];
   callbackTicket: CustomerTicketDetailResponse | null;
@@ -245,6 +252,7 @@ const state: {
   consentPrompt: null,
   consentDecision: null,
   recording: { active: false },
+  hold: { onHold: false },
   cardBlocks: [],
   ticketsCreated: [],
   callbackTicket: null,
@@ -436,6 +444,44 @@ function getKnownCallerPhone(): string | null {
 // =============================================================================
 // VoiceEngine Instance (mediasoup-client + Socket.IO)
 // =============================================================================
+
+const holdMusic = new HoldMusicPlayer();
+let holdUiTimer: ReturnType<typeof setInterval> | null = null;
+let holdGraceTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearHoldGraceTimer(): void {
+  if (holdGraceTimer) {
+    clearTimeout(holdGraceTimer);
+    holdGraceTimer = null;
+  }
+}
+
+function applyHoldState(hold: HoldStateEvent): void {
+  state.hold = hold;
+  if (holdUiTimer) {
+    clearInterval(holdUiTimer);
+    holdUiTimer = null;
+  }
+  const banner = byId("holdBanner");
+  const timerEl = byId("holdTimer");
+  const ongoing = state.activeCall?.status === "ONGOING";
+  if (ongoing && hold.onHold) {
+    voice.setHoldMuted(true);
+    holdMusic.start();
+    const sinceMs = Date.parse(hold.since);
+    const tick = () => {
+      const sec = Number.isNaN(sinceMs) ? 0 : Math.max(0, Math.floor((Date.now() - sinceMs) / 1000));
+      timerEl.textContent = fmtDuration(sec);
+    };
+    banner.classList.remove("hidden");
+    tick();
+    holdUiTimer = setInterval(tick, 1000);
+  } else {
+    holdMusic.stop();
+    voice.setHoldMuted(false);
+    banner.classList.add("hidden");
+  }
+}
 
 const voice = new VoiceEngine({
   onLog: (msg, detail) => logEvent(`[Voice] ${msg}`, detail),
@@ -1026,13 +1072,17 @@ async function applyCallState(next: CallerCallResponse): Promise<void> {
         else toast(`Audio gagal dimulai (${msg}). Kontrol panggilan tetap aktif.`, "warn");
       }
     }
+    applyHoldState(next.onHoldSince ? { onHold: true, since: next.onHoldSince } : { onHold: false });
     return;
   }
+
 
   if (isFinalStatus(next.status)) {
     forgetActiveCall(next.uuid);
     const sessionForLinger = state.activeSession;
     stopCallTimer();
+    clearHoldGraceTimer();
+    applyHoldState({ onHold: false });
     voice.stopAll();
     // The call socket is closed now, so the closing recording_state cannot arrive: recording ends with the call.
     state.recording = { active: false };
@@ -1062,6 +1112,8 @@ async function attachCallSocketAndEnter(call: CallerCallResponse, session: Realt
   state.consentPrompt = null;
   state.consentDecision = null;
   state.recording = { active: false };
+  clearHoldGraceTimer();
+  applyHoldState({ onHold: false });
   state.cardBlocks = [];
   state.ticketsCreated = [];
   state.callbackTicket = null;
@@ -1077,8 +1129,21 @@ async function attachCallSocketAndEnter(call: CallerCallResponse, session: Realt
 
   try {
     await voice.connectCallSocket(getBackendUrl(), session, (s) => {
-      s.on("connect", () => setSocketStatus("Connected", "ok"));
-      s.on("disconnect", (reason) => setSocketStatus(`Disconnected (${reason})`, "warn"));
+      s.on("connect", () => {
+        clearHoldGraceTimer();
+        setSocketStatus("Connected", "ok");
+      });
+      s.on("disconnect", (reason) => {
+        setSocketStatus(`Disconnected (${reason})`, "warn");
+        // Stop hold music if the socket stays disconnected beyond the reconnect grace period.
+        if (state.hold.onHold && !holdGraceTimer) {
+          const graceMs = (state.activeSession?.reconnect.graceSec ?? 45) * 1000;
+          holdGraceTimer = setTimeout(() => {
+            holdGraceTimer = null;
+            applyHoldState({ onHold: false });
+          }, graceMs);
+        }
+      });
       s.on("connect_error", (err) => setSocketStatus(`Error: ${err.message}`, "err"));
 
       s.on("call_state", (payload: CallerCallResponse) => {
@@ -1102,6 +1167,11 @@ async function attachCallSocketAndEnter(call: CallerCallResponse, session: Realt
         logEvent("Event: consent_recorded", payload);
         state.consentDecision = payload.decision;
         renderConsentUi();
+      });
+
+      s.on("hold_state", (payload: HoldStateEvent) => {
+        logEvent("Event: hold_state", payload);
+        applyHoldState(payload);
       });
 
       s.on("recording_state", (payload: RecordingStateEvent) => {
@@ -1552,7 +1622,10 @@ async function handleHangUp(): Promise<void> {
 function handleCallAgain(): void {
   closeWrapUpSocket();
   stopCallTimer();
+  clearHoldGraceTimer();
+  applyHoldState({ onHold: false });
   voice.stopAll();
+
   setSocketStatus("Idle");
   state.activeCall = null;
   state.activeSession = null;

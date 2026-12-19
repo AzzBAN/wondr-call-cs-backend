@@ -130,7 +130,7 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
     const extraInSpec = [...specRoutes].filter((r) => !appRoutes.has(r)).sort();
     expect(missingInSpec).toEqual([]);
     expect(extraInSpec).toEqual([]);
-    expect(specRoutes.size).toBe(59);
+    expect(specRoutes.size).toBe(61);
   });
 
   test("serves Swagger UI, OpenAPI YAML, and static assets outside production", async () => {
@@ -157,7 +157,9 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
 
       const assetRes = await fetch(`${base}/docs/assets/swagger-ui-bundle.js`);
       expect(assetRes.status).toBe(200);
+      await assetRes.body?.cancel();
     } finally {
+      server.closeAllConnections?.();
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
@@ -175,7 +177,10 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
       expect(htmlRes.status).toBe(404);
       const yamlRes = await fetch(`${base}/docs/openapi.yaml`);
       expect(yamlRes.status).toBe(404);
+      await htmlRes.body?.cancel();
+      await yamlRes.body?.cancel();
     } finally {
+      server.closeAllConnections?.();
       await new Promise<void>((r) => server.close(() => r()));
     }
   });

@@ -141,7 +141,8 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     if (loaded === null && stored) throw uniqueViolation(); // uq_call_session_call_uuid
     if (loaded) {
       const now = stored?.call;
-      if (!now || now.status !== loaded.status || now.verificationStatus !== loaded.verificationStatus || now.agentId !== loaded.agentId) {
+      const heldSame = (now?.heldAt?.getTime() ?? null) === (loaded.heldAt?.getTime() ?? null);
+      if (!now || now.status !== loaded.status || now.verificationStatus !== loaded.verificationStatus || now.agentId !== loaded.agentId || !heldSame) {
         throw conflict("changed");
       }
     }
@@ -259,6 +260,14 @@ export class FakeCallSessionRepository implements CallSessionRepository {
       .filter(({ call }) => call.status === "ONGOING" && call.candidateType !== null)
       .map(({ call }) => ({ uuid: call.uuid.value, agentId: call.agentId! }));
   }
+
+  async listHeldSince(cutoff: Date) {
+    return [...this.rows.values()]
+      .filter(({ call }) => call.status === "ONGOING" && call.heldAt !== null && call.heldAt.getTime() <= cutoff.getTime())
+      .sort((a, b) => a.call.heldAt!.getTime() - b.call.heldAt!.getTime() || a.call.id! - b.call.id!)
+      .map(({ call }) => ({ uuid: call.uuid.value, agentId: call.agentId!, heldAt: call.heldAt! }));
+  }
+
 
   async findRecordingFlag(callUuid: string) {
     const id = this.rows.get(callUuid)?.call.id;

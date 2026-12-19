@@ -67,6 +67,15 @@ export class HttpMediaServerClient implements MediaServerClient {
     await this.request("DELETE", this.room(callUuid), Empty, undefined, [404]);
   }
 
+  async holdRoom(callUuid: string): Promise<void> {
+    await this.request("POST", `${this.room(callUuid)}/hold`, Empty, {});
+  }
+
+  async resumeRoom(callUuid: string): Promise<void> {
+    await this.request("DELETE", `${this.room(callUuid)}/hold`, Empty);
+  }
+
+
   async createTransport(peer: MediaPeer, direction: "send" | "recv"): Promise<TransportParams> {
     return this.request("POST", `${this.peer(peer)}/transports`, TransportResponse, { direction });
   }

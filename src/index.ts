@@ -97,7 +97,9 @@ const sweepSteps = [
   { name: "ring timeouts", run: () => callUseCases.timeOutRingingCalls() },
   { name: "wrap-ups", run: () => staffUseCases.finishWrapUps() },
   { name: "missed calls", run: () => callUseCases.markMissedCalls() },
+  { name: "hold reminders", run: () => callUseCases.remindHeldCalls() },
   { name: "waiting tickets", run: () => ticketUseCases.expireWaitingTickets() },
+
   {
     name: "dispatch",
     run: async () => {
