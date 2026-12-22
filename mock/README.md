@@ -7,7 +7,7 @@ Two complete interactive views wired directly to the real Phase 1 + Phase 1.5 ba
 
 ## Caller location
 
-- **Bagikan lokasi** sends one position per tap (`navigator.geolocation`). Tapped before a call, it is sent right after the call is created; tapped during a call, at once. Denying the permission or a GPS timeout only shows a toast.
+- **Bagikan lokasi** sends one position per tap (`navigator.geolocation`). Tapped before a call, it is kept for one minute and sent when the call is created (or when **Sambung Ulang** rejoins a running one); after that it is dropped and you tap again. Tapped during a call, it is sent at once. Denying the permission or a GPS timeout only shows a toast.
 - Browsers allow geolocation only on **HTTPS** or `localhost`: on a phone, use the Cloudflare tunnel below, not the LAN IP.
 - The agent's map images load from **OpenStreetMap** (`TILE_URL` in `location-map.ts`), which tells OSM roughly which area is viewed. Fine for the mock; production needs a tile provider approved by the bank.
 

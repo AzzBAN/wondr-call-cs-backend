@@ -174,6 +174,13 @@ export function optionalBoundedText(value: string | null | undefined, max: numbe
 export type LocationInput = { latitude: number; longitude: number; accuracy: number | null; capturedAt: Date };
 export type CallerLocation = LocationInput & { sharedAt: Date };
 
+const LOCATION_COLUMNS: readonly CallColumn[] = [
+  "locationLatitude",
+  "locationLongitude",
+  "locationAccuracy",
+  "locationCapturedAt",
+  "locationSharedAt",
+];
 /** The largest accuracy that fits location_accuracy NUMBER(8,1). */
 const MAX_LOCATION_ACCURACY = 9_999_999;
 
@@ -731,6 +738,10 @@ export class CallSession extends AggregateRoot<CallEvent> {
     for (const key of Object.keys(after) as (keyof CallSessionState)[]) {
       if (key === "id" || key === "uuid" || key === "callerType" || key === "deviceId" || key === "callReason" || key === "queuedAt") continue;
       if (!sameValue(before[key], after[key])) columns.push(key);
+    }
+    // A position is one value: writing only what differs would mix it with a share saved since this one loaded.
+    if (columns.some((column) => LOCATION_COLUMNS.includes(column))) {
+      columns.push(...LOCATION_COLUMNS.filter((column) => !columns.includes(column)));
     }
     return columns;
   }

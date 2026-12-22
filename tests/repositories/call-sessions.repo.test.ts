@@ -25,6 +25,21 @@ const storedCall = () => {
 };
 
 describe("caller location SQL", () => {
+  test("a re-share writes all five location columns, even the ones that did not change", async () => {
+    const { calls, repo } = fakeQuery();
+    const call = storedCall();
+    call.shareLocation(POS, T0);
+    await repo.save(tx, call);
+    calls.length = 0;
+
+    call.shareLocation({ ...POS, longitude: 107 }, T0);
+    await repo.save(tx, call);
+
+    for (const column of ["latitude", "longitude", "accuracy", "captured_at", "shared_at"]) {
+      expect(calls[0]!.sql).toContain(`location_${column} = :set_`);
+    }
+  });
+
   test("the first share only updates a row that has no location yet, so it is recorded once", async () => {
     const { calls, repo } = fakeQuery();
     const call = storedCall();

@@ -681,6 +681,7 @@ describe("caller location", () => {
     await publish({
       type: "LOCATION_UPDATED",
       callUuid: "CALL-1",
+      agentId: 10,
       status: "ONGOING",
       location: { latitude: -6.2, longitude: 106.8, accuracy: null, capturedAt: new Date(START), sharedAt: new Date(START) },
     });

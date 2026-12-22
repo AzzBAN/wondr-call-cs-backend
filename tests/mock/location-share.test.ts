@@ -14,7 +14,9 @@ function makeHarness(opts: { call?: ShareTarget | null; fail?: "locate" | "send"
     if (opts.fail === "locate") throw new Error("User denied Geolocation");
     return POSITION;
   };
+  let now = 0;
   const sharer = makeLocationSharer({
+    now: () => now,
     locate: () => locate(),
     currentCall: () => call,
     send: async (target, position) => {
@@ -27,6 +29,7 @@ function makeHarness(opts: { call?: ShareTarget | null; fail?: "locate" | "send"
     sharer,
     sent,
     notices,
+    advance: (ms: number) => void (now += ms),
     setCall: (c: ShareTarget | null) => void (call = c),
     setLocate: (fn: () => Promise<SharedPosition>) => void (locate = fn),
   };
@@ -39,6 +42,24 @@ describe("makeLocationSharer", () => {
     expect(h.sent).toEqual([]);
     await h.sharer.flush(CALL);
     await h.sharer.flush({ uuid: "CALL-2", token: "t2" });
+    expect(h.sent).toEqual([[CALL, POSITION]]);
+  });
+
+  test("drops a kept position that is older than a minute when the call starts", async () => {
+    const h = makeHarness();
+    await h.sharer.share();
+    h.advance(60_001);
+    await h.sharer.flush(CALL);
+    await h.sharer.flush({ uuid: "CALL-2", token: "t2" });
+    expect(h.sent).toEqual([]);
+    expect(h.notices.at(-1)).toEqual(["warn", expect.stringContaining("kedaluwarsa")]);
+  });
+
+  test("still sends a kept position within a minute", async () => {
+    const h = makeHarness();
+    await h.sharer.share();
+    h.advance(60_000);
+    await h.sharer.flush(CALL);
     expect(h.sent).toEqual([[CALL, POSITION]]);
   });
 

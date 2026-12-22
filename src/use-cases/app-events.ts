@@ -21,7 +21,7 @@ export type AppEvent =
   /** Reminder for an agent whose call has been on hold for at least CALL_HOLD_REMIND_SEC. */
   | { type: "HOLD_REMINDER"; callUuid: string; agentId: number; heldSec: number }
   /** The caller shared their position (every share). For the call's agent only: never the caller, wallboard or logs. */
-  | { type: "LOCATION_UPDATED"; callUuid: string; status: CallStatus; location: CallerLocation };
+  | { type: "LOCATION_UPDATED"; callUuid: string; agentId: number | null; status: CallStatus; location: CallerLocation };
 
 
 export type AppEventBus = EventBus<AppEvent>;

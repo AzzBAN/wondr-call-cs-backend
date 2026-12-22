@@ -1482,6 +1482,8 @@ async function handleRejoinActiveCall(): Promise<void> {
     });
     logEvent("Rejoined active call", { uuid: rejoined.call.uuid, status: rejoined.call.status });
     toast(`Berhasil menyambung ulang panggilan (${rejoined.call.status})`);
+    // A position tapped before the 409 belongs to this call, not to the next new one.
+    void locationSharer.flush({ uuid: rejoined.call.uuid, token: rejoined.session.callToken });
     await attachCallSocketAndEnter(rejoined.call, rejoined.session);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

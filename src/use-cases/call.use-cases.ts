@@ -515,8 +515,8 @@ export function makeCallUseCases({
           await assertOwnedBy(tx, call, caller);
           const now = clock();
           call.shareLocation(location, now);
-          const { status } = await saveCall(tx, unit, callSessionRepository, call);
-          unit.publish({ type: "LOCATION_UPDATED", callUuid: call.uuid.value, status, location: call.location! });
+          const { status, agentId } = await saveCall(tx, unit, callSessionRepository, call);
+          unit.publish({ type: "LOCATION_UPDATED", callUuid: call.uuid.value, agentId, status, location: call.location! });
           return { sharedAt: now };
         }),
       );

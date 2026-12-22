@@ -92,6 +92,8 @@ type HarnessOptions = {
   sfuConnected?: boolean;
   recordingByCall?: Map<string, { active: boolean; startedAt: Date | null }>;
   locationByCall?: Map<string, CallerLocation>;
+  /** What an agent's handshake read, when the call has moved on by the time the socket is in its rooms. */
+  agentJoinSnapshot?: StaffCallSummary;
 };
 
 async function createHarness(opts: HarnessOptions = {}) {
@@ -184,7 +186,7 @@ async function createHarness(opts: HarnessOptions = {}) {
     },
     realtimeUseCases: {
       async joinCall({ claims }) {
-        const call = calls.get(claims.callUuid);
+        const call = (claims.role === "AGENT" ? opts.agentJoinSnapshot : undefined) ?? calls.get(claims.callUuid);
         if (!call) throw notFound("Call not found");
         const mine = claims.role === "AGENT" ? claims.staffId !== null && call.agentId === claims.staffId : call.deviceId === claims.deviceId;
         if (!mine) throw notFound("Call not found");
@@ -1200,7 +1202,7 @@ describe("caller_location", () => {
     const caller = await join(h, callerToken);
     const agent = await join(h, await agentCallToken(h));
 
-    h.appEvents.publish({ type: "LOCATION_UPDATED", callUuid: "CALL-01", status: "ONGOING", location });
+    h.appEvents.publish({ type: "LOCATION_UPDATED", callUuid: "CALL-01", agentId: 10, status: "ONGOING", location });
     await until(() => agent.received.length === 1, "caller_location on update");
     await flush(h, caller.socket);
 
@@ -1219,7 +1221,7 @@ describe("caller_location", () => {
     const staffReceived: unknown[] = [];
     staffSocket.on("caller_location", (p: unknown) => staffReceived.push(p));
 
-    h.appEvents.publish({ type: "LOCATION_UPDATED", callUuid: "CALL-01", status: "RINGING", location });
+    h.appEvents.publish({ type: "LOCATION_UPDATED", callUuid: "CALL-01", agentId: 10, status: "RINGING", location });
     await flush(h, agent.socket);
 
     expect(agent.received).toEqual([]);
@@ -1237,6 +1239,51 @@ describe("caller_location", () => {
     await flush(h, agent.socket);
 
     expect(agent.received).toEqual([]);
+  });
+
+  const ringing = () => sampleCall({ status: "RINGING", answeredAt: null });
+
+  test("a socket joined while ringing gets the queued location when that agent answers", async () => {
+    const calls = new Map([["CALL-01", ringing()]]);
+    const h = await createHarness({ calls, locationByCall: new Map([["CALL-01", location]]) });
+    activeCleanup = h.cleanup;
+    const agent = await join(h, await agentCallToken(h));
+
+    calls.set("CALL-01", sampleCall());
+    h.appEvents.publish({ type: "CALL_CHANGED", cause: "ANSWERED", call: sampleCall() });
+    await until(() => agent.received.length === 1, "caller_location on answer");
+
+    expect(agent.received).toEqual([payload]);
+  });
+
+  test("a call answered between the handshake and the room join still sends the location", async () => {
+    const h = await createHarness({ agentJoinSnapshot: ringing(), locationByCall: new Map([["CALL-01", location]]) });
+    activeCleanup = h.cleanup;
+
+    const agent = await join(h, await agentCallToken(h));
+    await flush(h, agent.socket);
+
+    expect(agent.received).toEqual([payload]);
+  });
+
+  test("an agent who rejected or missed the ring, still in the call rooms, gets no coordinates", async () => {
+    const calls = new Map([["CALL-01", ringing()]]);
+    const h = await createHarness({ calls, locationByCall: new Map([["CALL-01", location]]) });
+    activeCleanup = h.cleanup;
+    const previous = await join(h, await agentCallToken(h));
+
+    // The call moves on to agent 11, who answers; agent 10's socket is still connected.
+    const answered = sampleCall({ agentId: 11 });
+    calls.set("CALL-01", answered);
+    const assignedToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "AGENT", deviceId: "staff-11", staffId: 11 })).token;
+    const assigned = await join(h, assignedToken);
+    h.appEvents.publish({ type: "CALL_CHANGED", cause: "ANSWERED", call: answered });
+    h.appEvents.publish({ type: "LOCATION_UPDATED", callUuid: "CALL-01", agentId: 11, status: "ONGOING", location });
+    await until(() => assigned.received.length >= 2, "caller_location for the assigned agent");
+    await flush(h, previous.socket);
+
+    expect(previous.received).toEqual([]);
+    expect(assigned.received.at(-1)).toEqual(payload);
   });
 
   test("no location, no event", async () => {

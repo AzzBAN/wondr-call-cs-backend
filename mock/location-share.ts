@@ -10,10 +10,14 @@ export type LocationSharerDeps = {
   currentCall(): ShareTarget | null;
   send(target: ShareTarget, position: SharedPosition): Promise<unknown>;
   notify(message: string, kind: "info" | "warn"): void;
+  now?: () => number;
 };
 
-export function makeLocationSharer({ locate, currentCall, send, notify }: LocationSharerDeps) {
-  let pending: SharedPosition | null = null;
+/** How long a position tapped before calling stays good: any later and it may no longer be where the caller is. */
+const PENDING_TTL_MS = 60_000;
+
+export function makeLocationSharer({ locate, currentCall, send, notify, now = Date.now }: LocationSharerDeps) {
+  let pending: { position: SharedPosition; expiresAt: number } | null = null;
   const shared = new Set<string>();
   const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -27,11 +31,13 @@ export function makeLocationSharer({ locate, currentCall, send, notify }: Locati
     }
   }
 
-  /** Sends the position kept from before the call, then forgets it. */
+  /** Sends the position kept from before the call, unless it has expired, then forgets it. */
   async function flush(target: ShareTarget): Promise<void> {
-    const position = pending;
+    const kept = pending;
     pending = null;
-    if (position) await deliver(target, position);
+    if (!kept) return;
+    if (now() > kept.expiresAt) return notify("Lokasi sudah kedaluwarsa, ketuk Bagikan lokasi lagi", "warn");
+    await deliver(target, kept.position);
   }
 
   return {
@@ -50,7 +56,7 @@ export function makeLocationSharer({ locate, currentCall, send, notify }: Locati
       if (call) return deliver(call, position);
       // Tapped during a call that has ended since: keeping it would send it with the next call.
       if (callAtTap) return;
-      pending = position;
+      pending = { position, expiresAt: now() + PENDING_TTL_MS };
       notify("📍 Lokasi akan dikirim saat panggilan dimulai", "info");
     },
   };

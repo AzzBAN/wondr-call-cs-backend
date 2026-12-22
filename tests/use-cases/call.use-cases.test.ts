@@ -1267,7 +1267,7 @@ describe("caller location", () => {
     const location = { ...POSITION, sharedAt: T0 };
     expect(published).toMatchObject([
       { type: "CALL_CHANGED", cause: "LOCATION_SHARED" },
-      { type: "LOCATION_UPDATED", callUuid: call.uuid, status: "QUEUED", location },
+      { type: "LOCATION_UPDATED", callUuid: call.uuid, agentId: null, status: "QUEUED", location },
     ]);
     expect(published).toHaveLength(2);
     expect(await getCallerLocation({ uuid: call.uuid })).toEqual(location);
@@ -1283,7 +1283,7 @@ describe("caller location", () => {
     now = at(30);
     expect(await shareLocation({ caller: GUEST, uuid: call.uuid, location: MOVED })).toEqual({ sharedAt: at(30) });
 
-    expect(published).toEqual([{ type: "LOCATION_UPDATED", callUuid: call.uuid, status: "QUEUED", location: { ...MOVED, sharedAt: at(30) } }]);
+    expect(published).toEqual([{ type: "LOCATION_UPDATED", callUuid: call.uuid, agentId: null, status: "QUEUED", location: { ...MOVED, sharedAt: at(30) } }]);
     expect(await getCallerLocation({ uuid: call.uuid })).toEqual({ ...MOVED, sharedAt: at(30) });
   });
 
@@ -1324,8 +1324,32 @@ describe("caller location", () => {
 
     await shareLocation({ caller: GUEST, uuid: call.uuid, location: POSITION });
 
-    expect(published.filter((e) => e.type === "LOCATION_UPDATED")).toMatchObject([{ status: "ONGOING" }]);
+    expect(published.filter((e) => e.type === "LOCATION_UPDATED")).toMatchObject([{ agentId: AGENT, status: "ONGOING" }]);
     expect(await getCallerLocation({ uuid: call.uuid })).toEqual({ ...POSITION, sharedAt: T0 });
+  });
+
+  test("two overlapping re-shares leave one of the two positions, never a mix", async () => {
+    let now = T0;
+    const { startCall, shareLocation, getCallerLocation, repo, published } = make({ now: () => now });
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    await shareLocation({ caller: GUEST, uuid: call.uuid, location: POSITION });
+    published.length = 0;
+    const slow = { ...POSITION, longitude: 107.5 }; // same latitude as the stored one
+    const fast = { ...POSITION, latitude: -6.9 };
+    const original = repo.save.bind(repo);
+    // `fast` commits between the load and the save of `slow`.
+    repo.save = async (t, c) => {
+      repo.save = original;
+      now = at(1);
+      await shareLocation({ caller: GUEST, uuid: call.uuid, location: fast });
+      return original(t, c);
+    };
+
+    await shareLocation({ caller: GUEST, uuid: call.uuid, location: slow });
+
+    const stored = await getCallerLocation({ uuid: call.uuid });
+    expect(stored).toEqual({ ...slow, sharedAt: T0 });
+    expect(published.filter((e) => e.type === "LOCATION_UPDATED").at(-1)).toMatchObject({ location: stored! });
   });
 
   test("clearFinishedLocations clears only calls that ended more than 60 s ago", async () => {
