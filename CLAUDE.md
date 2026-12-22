@@ -31,7 +31,7 @@ Default to using Bun instead of Node.js.
 | `bun run dev:sfu` | Start mediasoup SFU in watch mode (`sfu/index.ts`, port 4100) |
 | `bun run dev:all` | Start `core-sim`, `sfu`, and CS backend together in watch mode |
 | `bun run start` / `start:core` / `start:sfu` | Start each service without watch |
-| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V7`) or show status |
+| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V9`) or show status |
 | `bun run db:run <file.sql>` | Run an Oracle SQL script against the configured DB |
 | `DEV_STAFF_PASSWORD=... bun run db:seed-dev-staff` | Create/update loginable dev staff (`agent1`, `agent2`, `supervisor`, `admin`@`dev.local`) |
 | `bun run turn:up` / `turn:down` | Start/stop local `coturn` Docker container using `TURN_SECRET` from `.env` |
@@ -111,7 +111,7 @@ src/
 ├── app.ts                       # [5] createApp: trust proxy → cors → json → /health → /health/db → routes → 404 → error handler. No listen()
 ├── config.ts                    # [5] reads + validates ALL env vars once; typed `config`. Nothing else reads process.env
 ├── database.ts                  # [5] initPool (forces TZ=UTC), closePool, query(sql, binds, opts, conn?), withTransaction, likeEscape
-├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V7) are missing
+├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V9) are missing
 ├── entities/                    # [1] business rules, no framework, no DB
 │   ├── aggregate-root.ts, domain-error.ts
 │   ├── call/                    # call-session.entity.ts, call-session.events.ts, call.errors.ts
@@ -161,7 +161,7 @@ core-sim/                        # simulated Wondr Core Service (/wondr/auth/**,
 coturn/                          # STUN/TURN server (production + docker-compose.local.yml + local-up.sh)
 rustfs/                          # S3 storage for encrypted recordings (docker-compose.local.yml + local-up.sh); guide docs/rustfs-setup.md
 mock/                            # interactive mock UI (agent.html/ts incl. REC badge + Recordings tab, client.html/ts, server.ts proxy)
-db/migrations/                   # versioned Oracle migrations (V1__init .. V6__recording_access_and_retention)
+db/migrations/                   # versioned Oracle migrations (V1__init .. V9__caller_location)
 scripts/                         # migrate.ts, run-sql.ts, seed-dev-staff.ts, e2e-recording.ts (+ e2e/call-peer.ts)
 tests/                           # mirrors src/, sfu/, scripts/, core-sim/ (no DB needed)
 ```
@@ -212,7 +212,7 @@ Update this table whenever a piece is written.
 | Area | Status |
 | --- | --- |
 | Frameworks & drivers: `index.ts`, `app.ts`, `config.ts`, `database.ts`, `schema-version.ts`; routes glue (`make-callback`, `make-stream-callback`, `error-handler`, `response`); `controllers/http.ts`; `shared/` | ✅ Done, tested (`tests/app.test.ts`, `tests/shared/`) |
-| Database migrations (`db/migrations/V1..V7`), CLI (`db:migrate`, `db:status`, `db:run`, `db:seed-dev-staff`), local `coturn` (`turn:up`), local RustFS (`storage:up`/`storage:down`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle; RustFS 1.0.7 health check, bucket init and gateway round trip verified on the local container |
+| Database migrations (`db/migrations/V1..V9`), CLI (`db:migrate`, `db:status`, `db:run`, `db:seed-dev-staff`), local `coturn` (`turn:up`), local RustFS (`storage:up`/`storage:down`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle; RustFS 1.0.7 health check, bucket init and gateway round trip verified on the local container |
 | Auth & RBAC: HS256 staff/guest/call tokens + opaque rotating staff refresh tokens with reuse theft detection (`shared/tokens.ts`, `staff-refresh-tokens.repo.ts`), Wondr RS256 JWKS (`gateways/wondr-auth/`), `policies/policies.ts`, `policies/rate-limit.ts`, `/api/auth/staff/{login,refresh,logout,me}`, `/api/guest/session` | ✅ Done, tested (`tests/routes/rbac.test.ts` — full route × actor matrix, `tests/routes/auth.routes.test.ts`, `tests/use-cases/auth.use-cases.test.ts`, `tests/gateways/wondr-auth/`) |
 | Entities & Repositories: `CallSession`, `Customer`, `Staff` (`SUPERVISOR`, `WRAP_UP`, `AGENT_STATUS_LOG`), `RecordingConsent`, `Ticket` (+ `TICKET_EVENT`), `DashboardRepository` | ✅ Done, tested (`tests/entities/`) + SQL/EXPLAIN PLAN verified on Oracle |
 | Gateways: Core Banking (`HttpCoreBankingClient`), Media Server (`HttpMediaServerClient`, incl. recording arm/stop), Wondr Auth (`JwksWondrTokenVerifier`), Recording storage (`s3-recording-storage.ts` + `recording-cipher.ts`, AES-256-GCM `WREC1`, multi-key rotation) | ✅ Done, tested (`tests/gateways/`, `tests/gateways/recording-storage/`, `tests/config.recording.test.ts`) |
@@ -226,6 +226,7 @@ Update this table whenever a piece is written.
 | Call recording, HTTP (`recording.controller.ts`, `/api/recordings`, `/api/calls/:uuid/recording*`, `/internal/sfu/recordings/**`, `requireSfu`, `requireRecordingToken`, `make-binary-callback.ts` Range) | ✅ Done, tested (`tests/routes/recording.routes.test.ts`, `tests/routes/internal.routes.test.ts`, `tests/routes/rbac.test.ts`). Docs: [`docs/api-contract.md`](docs/api-contract.md) §4.11, `docs/openapi.yaml` |
 | Call recording, end to end + ops (`bun run e2e:recording` on throwaway Oracle + RustFS + SFU + Chromium; mock REC badge + Recordings tab; Postman "Recordings (QA)" folder) | ✅ Done, verified (66/66 e2e checks). Setup & operations guide: [`docs/rustfs-setup.md`](docs/rustfs-setup.md) |
 |Hold call + client-side hold music (V8 `held_at`, `HOLD_STARTED`/`HOLD_ENDED`, SFU room hold, `hold_state` + `hold_reminder` signaling, dashboard `onHold`, mock UI)|✅ Done, tested (`tests/entities/call-session.entity.test.ts`, `tests/sfu/sfu.test.ts`, `tests/sfu/audio.test.ts`, `tests/use-cases/call.use-cases.test.ts`, `tests/signaling/`, `tests/routes/`)|
+|Caller location (V9 `location_*` columns on `CALL_SESSION`, `POST /api/calls/:uuid/location`, `LOCATION_SHARED` without coordinates, `caller_location` to the AGENT only, cleared by the sweep 60 s after the call ends; mock "Bagikan lokasi" + Leaflet map)|✅ Done, tested (`tests/entities/call-session.entity.test.ts`, `tests/use-cases/call.use-cases.test.ts`, `tests/routes/`, `tests/signaling/`, `tests/mock/`) + verified in a browser on Oracle|
 | Phase 2+: `CallFeedback`, `CallQuality`, reports, Redis, Kafka | ⬜ Out of scope for Phase 1.5 (tables created by V2/V3 migrations) |
 
 ## Business rules (entities)

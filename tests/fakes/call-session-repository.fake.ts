@@ -145,6 +145,8 @@ export class FakeCallSessionRepository implements CallSessionRepository {
       if (!now || now.status !== loaded.status || now.verificationStatus !== loaded.verificationStatus || now.agentId !== loaded.agentId || !heldSame) {
         throw conflict("changed");
       }
+      // A first share that lost the race (the real UPDATE requires location_shared_at IS NULL).
+      if (now.location && call.pendingEvents().some((e) => e.type === "LOCATION_SHARED")) throw conflict("changed");
     }
 
     // Only the changed columns reach the stored row; the rest keeps what other requests wrote meanwhile.
@@ -216,6 +218,23 @@ export class FakeCallSessionRepository implements CallSessionRepository {
   async findSummaryByUuid(uuid: string) {
     const row = this.rows.get(uuid);
     return row ? this.toStaffSummary(row.call) : null;
+  }
+
+  async findLocation(callUuid: string) {
+    return this.rows.get(callUuid)?.call.location ?? null;
+  }
+
+  async clearLocationsEndedBefore(_tx: Tx, cutoff: Date) {
+    let cleared = 0;
+    for (const [uuid, row] of this.rows) {
+      const state = row.call.snapshot();
+      if (state.locationSharedAt === null || state.endedAt === null || state.endedAt.getTime() >= cutoff.getTime()) continue;
+      const empty = { locationLatitude: null, locationLongitude: null, locationAccuracy: null, locationCapturedAt: null, locationSharedAt: null };
+      this.undo.push(() => this.rows.set(uuid, row));
+      this.rows.set(uuid, { call: CallSession.restore({ ...state, ...empty }, row.failed), failed: row.failed });
+      cleared++;
+    }
+    return cleared;
   }
 
   async listEvents(callId: number) {

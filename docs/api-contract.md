@@ -75,6 +75,7 @@ export interface Page<T> {
 | `409` | `CALL_NOT_ONGOING` | Action requires `status === "ONGOING"` (e.g., hold, resume, verify, list cards, block card, fraud report) |
 | `409` | `CALL_ALREADY_ON_HOLD` | Call is already on hold |
 | `409` | `CALL_NOT_ON_HOLD` | Call is not on hold |
+| `409` | `CALL_ALREADY_ENDED` | Caller shared a location for a call that is over (`ENDED`, `CANCELLED`, `MISSED`, `FAILED`) |
 | `409` | `VERIFICATION_NOT_REQUIRED` | Caller is already `LOGGED_IN` or `VERIFIED` |
 | `409` | `VERIFICATION_LIMIT_REACHED` | Guest already failed verification 3 times (`verificationStatus === "FAILED"`) |
 | `409` | `CALLER_NOT_VERIFIED` | Agent attempted card listing, card block, or fraud report on an `UNVERIFIED` / `FAILED` guest |
@@ -90,7 +91,7 @@ export interface Page<T> {
 | `409` | `CUSTOMER_HAS_CALLS` | Tried to delete a customer who has call history |
 | `410` | `GONE` | The recording was purged at the end of its retention period (`recording-url`, audio). Metadata, timeline and access log stay readable |
 | `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds `100kb` |
-| `429` | `TOO_MANY_REQUESTS` | Rate limit exceeded (`POST /api/auth/staff/{login,refresh,logout}`, `POST /api/guest/session`, `POST /api/guest/tickets/lookup`, or Socket.IO handshake) |
+| `429` | `TOO_MANY_REQUESTS` | Rate limit exceeded (`POST /api/auth/staff/{login,refresh,logout}`, `POST /api/guest/session`, `POST /api/guest/tickets/lookup`, `POST /api/calls/:uuid/location`, or Socket.IO handshake) |
 | `502` | `UPSTREAM_ERROR` | Core Banking call failed or timed out, recording object storage (RustFS/S3) failed or timed out (`S3_TIMEOUT_MS`), or the SFU was unreachable during hold/resume |
 | `503` | `SERVICE_UNAVAILABLE` | Oracle DB or SFU temporarily unavailable, or call recording is turned off (`RECORDING_ENABLED=false`) on `recording-url` / audio, and on the SFU webhooks `/internal/sfu/**` (`requireSfu`: recording disabled or no `SFU_WEBHOOK_KEY`) |
 
@@ -142,7 +143,7 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 
 ---
 
-## 4. Complete REST Endpoint Reference (57 Endpoints)
+## 4. Complete REST Endpoint Reference (58 Endpoints)
 
 ### 4.1 Health
 
@@ -170,6 +171,15 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 | `POST` | `/api/calls/:uuid/cancel` | Caller | `200` | — | `CallerCall` |
 | `POST` | `/api/calls/:uuid/hang-up` | Caller | `200` | — | `CallerCall` |
 | `POST` | `/api/calls/:uuid/callback` | Caller *(call must be `MISSED`/`FAILED`)* | `201` | `{ phone? }` | `CustomerTicketDetail` |
+| `POST` | `/api/calls/:uuid/location` | Caller *(rate-limited)* | `200` | `{ latitude, longitude, accuracy?, capturedAt }` | `{ sharedAt }` |
+
+**Caller location (`POST /api/calls/:uuid/location`)**
+
+- Optional. Works while the call is `QUEUED`, `RINGING` or `ONGOING`; each request is one position and replaces the previous one. A refused permission, a GPS failure or a failed request must never block or delay the call.
+- `latitude` -90..90, `longitude` -180..180, `accuracy` in metres (0..9999999, omit or `null` when the phone reports none), `capturedAt` ISO-8601 with `Z` or an offset. A `capturedAt` in the future is stored as the server's time.
+- Limit: 30 requests per call and device per 15 minutes, then `429` with `Retry-After`.
+- Errors: `400 VALIDATION_ERROR`, `404 NOT_FOUND` (unknown call or someone else's), `409 CALL_ALREADY_ENDED`, `429 TOO_MANY_REQUESTS`.
+- The coordinates are never returned by any REST endpoint and are erased about a minute after the call ends. `CALL_EVENT` records `LOCATION_SHARED` once, without coordinates.
 
 ### 4.4 Realtime Session & TURN Credentials
 

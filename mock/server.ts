@@ -33,7 +33,7 @@ async function bundleEntry(file: string): Promise<string> {
   return result.outputs[0]!.text();
 }
 
-const [agentJs, clientJs, rawIndexHtml, rawAgentHtml, rawClientHtml, stylesCss, astaCss, themeJs] = await Promise.all([
+const [agentJs, clientJs, rawIndexHtml, rawAgentHtml, rawClientHtml, stylesCss, astaCss, leafletCss, themeJs] = await Promise.all([
   bundleEntry("agent.ts"),
   bundleEntry("client.ts"),
   Bun.file(join(DIR, "index.html")).text(),
@@ -42,6 +42,7 @@ const [agentJs, clientJs, rawIndexHtml, rawAgentHtml, rawClientHtml, stylesCss, 
   Bun.file(join(DIR, "shared", "styles.css")).text(),
   // Astabyte UI 0.14.0 prebuilt CSS (MIT), vendored so the mockup works offline and in Docker.
   Bun.file(join(DIR, "vendor", "asta-ui", "asta.css")).text(),
+  Bun.file(Bun.resolveSync("leaflet/dist/leaflet.css", DIR)).text(),
   Bun.file(join(DIR, "shared", "theme.js")).text(),
 ]);
 
@@ -53,6 +54,7 @@ const ASSETS: Record<string, { body: string; type: string }> = {
   "/client.js": { body: clientJs, type: "text/javascript; charset=utf-8" },
   "/styles.css": { body: stylesCss, type: "text/css; charset=utf-8" },
   "/asta.css": { body: astaCss, type: "text/css; charset=utf-8" },
+  "/leaflet.css": { body: leafletCss, type: "text/css; charset=utf-8" },
   "/theme.js": { body: themeJs, type: "text/javascript; charset=utf-8" },
 };
 const assetVersion = (body: string) => Bun.hash(body).toString(16).slice(0, 10);
@@ -177,6 +179,7 @@ const server = Bun.serve<WsProxyData>({
       case "/client.js":
       case "/styles.css":
       case "/asta.css":
+      case "/leaflet.css":
       case "/theme.js": {
         const asset = ASSETS[pathname]!;
         // Only the current version may be cached long-term; a bare or stale URL must revalidate.

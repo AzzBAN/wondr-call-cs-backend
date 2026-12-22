@@ -17,6 +17,8 @@ export type RateLimitConfig = {
   ticketLookupPerIp: number;
   /** Defaults to min(10, ticketLookupPerIp) so rotating IPs cannot brute-force one ticket. */
   ticketLookupPerTicket?: number;
+  /** Location shares per call and device. Defaults to 30. */
+  locationSharePerCall?: number;
 };
 
 export type PoliciesDeps = {
@@ -65,11 +67,14 @@ export type Policies = {
   limitGuestSession: RequestHandler[];
   /** Limits for POST /api/guest/tickets/lookup: per client address, then per ticket number. */
   limitTicketLookup: RequestHandler[];
+  /** Limits for POST /api/calls/:uuid/location, per caller device and call. Goes after `requireCaller`. */
+  limitLocationShare: RequestHandler[];
 };
 
 const MAX_HEADER_LENGTH = 4200;
 const MAX_DEVICE_ID_LENGTH = 64;
 const MAX_TICKET_NUMBER_LENGTH = 30;
+const MAX_CALL_UUID_LENGTH = 26;
 
 /** The token in `Authorization: Bearer <token>`, or null. Tokens never travel in the URL or the body. */
 function bearerToken(req: Request): string | null {
@@ -106,6 +111,13 @@ export function makePolicies({ authUseCases, rateLimits, tokens, recording, cloc
     if (typeof ticketNumber !== "string") return null;
     const normalized = ticketNumber.trim().toUpperCase();
     return normalized.length > 0 && normalized.length <= MAX_TICKET_NUMBER_LENGTH ? normalized : null;
+  };
+  // The device is part of the key, so nobody can use up another caller's limit. Trimmed like CallUuidParams,
+  // so padding the uuid does not open a new window.
+  const byCallAndDevice = (req: Request) => {
+    const uuid = String(req.params.uuid ?? "").trim();
+    if (!req.caller || uuid.length === 0 || uuid.length > MAX_CALL_UUID_LENGTH) return null;
+    return `${req.caller.deviceId}:${uuid}`;
   };
   const perTicket = rateLimits.ticketLookupPerTicket ?? Math.min(10, rateLimits.ticketLookupPerIp);
   const perStaffRefresh = rateLimits.staffRefreshPerIp ?? rateLimits.staffLoginPerIp * 2;
@@ -176,5 +188,6 @@ export function makePolicies({ authUseCases, rateLimits, tokens, recording, cloc
       rateLimit(makeRateLimiter({ limit: rateLimits.ticketLookupPerIp, windowMs, clock }), byIp),
       rateLimit(makeRateLimiter({ limit: perTicket, windowMs, clock }), byTicketNumber),
     ],
+    limitLocationShare: [rateLimit(makeRateLimiter({ limit: rateLimits.locationSharePerCall ?? 30, windowMs, clock }), byCallAndDevice)],
   });
 }

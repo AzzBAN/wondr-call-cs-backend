@@ -12,7 +12,7 @@ type Deps = {
   realtimeController: Pick<RealtimeController, "createCallSession">;
   /** PRD §4.3: caller "Minta Dihubungi Kembali". */
   ticketController?: Pick<TicketController, "requestCallback">;
-  policies: Pick<Policies, "requireCaller" | "requireStaff" | "requireCallParticipant">;
+  policies: Pick<Policies, "requireCaller" | "requireStaff" | "requireCallParticipant" | "limitLocationShare">;
 };
 
 /**
@@ -20,7 +20,7 @@ type Deps = {
  * Caller routes (wondr app), agent routes and supervisor routes share the prefix; each route names its policy.
  */
 export function makeCallRoutes({ controller, realtimeController, ticketController, policies }: Deps): Router {
-  const { requireCaller, requireStaff, requireCallParticipant } = policies;
+  const { requireCaller, requireStaff, requireCallParticipant, limitLocationShare } = policies;
   const router = Router();
 
   // ---- caller (wondr, guest or call token). Ownership of the call is checked by the use case.
@@ -28,6 +28,8 @@ export function makeCallRoutes({ controller, realtimeController, ticketControlle
   router.get("/:uuid/queue-position", requireCaller, makeCallback(controller.getQueuePosition));
   router.post("/:uuid/cancel", requireCaller, makeCallback(controller.cancelCall));
   router.post("/:uuid/hang-up", requireCaller, makeCallback(controller.hangUpCall));
+  // { latitude, longitude, accuracy?, capturedAt } → { sharedAt }
+  router.post("/:uuid/location", requireCaller, ...limitLocationShare, makeCallback(controller.shareLocation));
   if (ticketController) {
     router.post("/:uuid/callback", requireCaller, makeCallback(ticketController.requestCallback)); // { phone? }
   }

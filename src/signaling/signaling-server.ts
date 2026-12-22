@@ -2,7 +2,7 @@ import type { Server as HttpServer } from "node:http";
 import { Server as SocketIOServer, type DefaultEventsMap, type Socket } from "socket.io";
 import { z } from "zod";
 import { toCallerCallResponse, toCallResponse, toIncomingCallResponse } from "../controllers/call.dto";
-import { CANDIDATE_TYPES, CONSENT_DECISIONS, isFinal, type CallSide } from "../entities/call/call-session.entity";
+import { CANDIDATE_TYPES, CONSENT_DECISIONS, isFinal, type CallerLocation, type CallSide } from "../entities/call/call-session.entity";
 import type { CallEventType } from "../entities/call/call-session.events";
 import { DomainError } from "../entities/domain-error";
 import type { StaffSummary } from "../entities/staff/staff.entity";
@@ -54,6 +54,7 @@ export type SignalingDeps = {
   callUseCases: Pick<
     CallUseCases,
     | "getCall"
+    | "getCallerLocation"
     | "listQueuePositions"
     | "listOngoingWithMedia"
     | "failCall"
@@ -141,6 +142,8 @@ const QUEUE_CAUSES = new Set<CallEventType>(["CREATED", "RINGING", "REJECTED", "
 const callRoom = (uuid: string) => `call:${uuid}`;
 const callSideRoom = (uuid: string, role: CallSide) => `call:${uuid}:${role}`;
 const agentRoom = (staffId: number) => `agent:${staffId}`;
+/** One agent's call sockets. The AGENT side room also holds agents who rejected or missed the ring. */
+const callAgentRoom = (uuid: string, staffId: number) => `call:${uuid}:AGENT:${staffId}`;
 const otherSide = (role: CallSide): CallSide => (role === "CALLER" ? "AGENT" : "CALLER");
 
 /** `recording_state` payload: drives the REC badge on both sides (R3). */
@@ -150,6 +153,15 @@ const recordingStatePayload = (state: { active: boolean; startedAt: Date | null 
 /** `hold_state` payload: drives the caller's hold music + mic pause and the agent's hold timer. */
 const holdStatePayload = (heldAt: Date | null) =>
   heldAt !== null ? { onHold: true, since: heldAt.toISOString() } : { onHold: false };
+
+/** `caller_location` payload, for the agent side only. */
+const callerLocationPayload = ({ latitude, longitude, accuracy, capturedAt, sharedAt }: CallerLocation) => ({
+  latitude,
+  longitude,
+  accuracy,
+  capturedAt: capturedAt.toISOString(),
+  sharedAt: sharedAt.toISOString(),
+});
 
 const defaultTimers: Timers = {
   setTimeout(fn, ms) {
@@ -420,6 +432,7 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
 
     void socket.join(callRoom(callUuid));
     void socket.join(callSideRoom(callUuid, role));
+    if (claims.staffId !== null) void socket.join(callAgentRoom(callUuid, claims.staffId));
     callConnections.socketJoined(callUuid, role, initialCall.status);
 
     if (isFinal(initialCall.status)) {
@@ -453,6 +466,21 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
         const state = await realtimeUseCases.getRecordingState({ uuid: callUuid });
         if (closed || !socket.connected) return;
         socket.emit("recording_state", recordingStatePayload(state));
+      });
+    }
+
+    // Locations shared in the queue, or missed while away. The call is read again: it may have been answered
+    // since the handshake, before this socket was in the room that hears about it.
+    const { staffId } = claims;
+    if (role === "AGENT" && staffId !== null) {
+      // Queued with the call's updates, so a position read here never arrives after a newer one.
+      busSerial.runDetached(`call:${callUuid}`, "emit initial caller location", async () => {
+        const call = await callUseCases.getCall({ uuid: callUuid });
+        // `answeredAt`, not the status: a call cancelled while ringing keeps its `agentId`.
+        if (call.agentId !== staffId || call.answeredAt === null) return;
+        const location = await callUseCases.getCallerLocation({ uuid: callUuid });
+        if (closed || !socket.connected || location === null) return;
+        socket.emit("caller_location", callerLocationPayload(location));
       });
     }
 
@@ -683,6 +711,16 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
           });
         }
 
+        const answeringAgentId = call.agentId;
+        if (cause === "ANSWERED" && answeringAgentId !== null) {
+          // A call socket opened while ringing got no location on join.
+          busSerial.runDetached(`call:${call.uuid}`, "emit caller_location on answer", async () => {
+            const location = await callUseCases.getCallerLocation({ uuid: call.uuid });
+            if (closed || location === null) return;
+            io.to(callAgentRoom(call.uuid, answeringAgentId)).emit("caller_location", callerLocationPayload(location));
+          });
+        }
+
         if (cause === "ANSWERED") {
           busSerial.runDetached(`call:${call.uuid}`, "emit consent_prompt", async () => {
             if (closed) return;
@@ -739,6 +777,16 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
         io.to(agentRoom(event.agentId)).emit("hold_reminder", {
           callUuid: event.callUuid,
           heldSec: event.heldSec,
+        });
+        return;
+      }
+
+      case "LOCATION_UPDATED": {
+        const { agentId } = event;
+        if (event.status !== "ONGOING" || agentId === null) return;
+        busSerial.runDetached(`call:${event.callUuid}`, "emit caller_location", () => {
+          if (closed) return;
+          io.to(callAgentRoom(event.callUuid, agentId)).emit("caller_location", callerLocationPayload(event.location));
         });
         return;
       }

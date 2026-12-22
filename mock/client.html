@@ -87,6 +87,9 @@
                 </div>
               </div>
 
+              <!-- Optional: one position per tap, sent with the call -->
+              <button class="btn btn-secondary btn-block" type="button" data-share-location>📍 Bagikan lokasi</button>
+
               <!-- Single-active-call 409 recovery -->
               <div id="conflictCard" class="alert-box alert-warn hidden">
                 <div style="font-weight:600;margin-bottom:4px;color:var(--ink);">Masih ada panggilan aktif</div>
@@ -257,6 +260,7 @@
               </div>
 
               <div class="stack" style="gap:8px;">
+                <button class="btn btn-secondary btn-block" type="button" data-share-location>📍 Bagikan lokasi</button>
                 <button id="btnWaitCallback" class="btn btn-blue btn-block" type="button">Minta dihubungi kembali</button>
                 <button id="btnCancelCall" class="btn btn-secondary btn-block" type="button">Batalkan panggilan</button>
               </div>
@@ -323,6 +327,8 @@
                 <button id="btnRestartIce" class="btn btn-secondary" type="button">Restart ICE</button>
                 <button id="btnHangUp" class="btn btn-danger btn-hangup-full" type="button">Tutup panggilan</button>
               </div>
+
+              <button class="btn btn-secondary btn-block" type="button" data-share-location>📍 Bagikan lokasi</button>
 
               <!-- Live action cards (`card_blocked`, `ticket_created`) -->
               <div id="inCallActionCards" class="stack hidden"></div>

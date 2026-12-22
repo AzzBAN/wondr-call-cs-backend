@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" />
   <link rel="stylesheet" href="/asta.css" />
+  <link rel="stylesheet" href="/leaflet.css" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -317,6 +318,19 @@
                     </div>
                   </div>
                 </div>
+              </div>
+
+              <!-- Caller location (`caller_location`): hidden until the caller shares -->
+              <div id="callerLocationCard" class="card stack hidden">
+                <div class="card-title">
+                  <span>
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+                    Caller location
+                  </span>
+                </div>
+                <!-- isolation keeps Leaflet's z-indexes below the incoming-call modal and toasts -->
+                <div id="callerLocationMap" style="height:260px;border-radius:12px;overflow:hidden;isolation:isolate;"></div>
+                <div id="callerLocationMeta" class="small muted"></div>
               </div>
 
               <!-- Customer 360 -->

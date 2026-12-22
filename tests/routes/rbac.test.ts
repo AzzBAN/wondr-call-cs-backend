@@ -92,6 +92,7 @@ const callUseCases = {
   reportFraud: hit("reportFraud", CALL),
   cancelCallAsSupervisor: hit("cancelCallAsSupervisor", CALL),
   forceAgentOffline: hit("forceAgentOffline", STAFF),
+  shareLocation: hit("shareLocation", { sharedAt: T0 }),
 } satisfies Partial<CallUseCases>;
 const customerUseCases = {
   createCustomer: hit("createCustomer", CUSTOMER),
@@ -160,6 +161,7 @@ const ROUTES: Route[] = [
   { method: "GET", path: "/api/calls/CALL-1/queue-position", allowed: CALLER_ACTORS },
   { method: "POST", path: "/api/calls/CALL-1/cancel", allowed: CALLER_ACTORS },
   { method: "POST", path: "/api/calls/CALL-1/hang-up", allowed: CALLER_ACTORS },
+  { method: "POST", path: "/api/calls/CALL-1/location", body: { latitude: -6.2, longitude: 106.8, capturedAt: "2026-12-02T08:00:00Z" }, allowed: CALLER_ACTORS },
   { method: "POST", path: "/api/calls/CALL-1/callback", body: {}, allowed: CALLER_ACTORS },
   // caller or the call's agent (session for the signaling socket, TURN credentials)
   { method: "POST", path: "/api/calls/CALL-1/session", allowed: ["agent", ...CALLER_ACTORS] },

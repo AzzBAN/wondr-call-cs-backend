@@ -104,6 +104,7 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
       limitStaffLogout: [pass],
       limitGuestSession: [pass],
       limitTicketLookup: [pass],
+      limitLocationShare: [pass],
     } as any;
 
     const mounted: Array<[string, Router]> = [
@@ -130,7 +131,7 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
     const extraInSpec = [...specRoutes].filter((r) => !appRoutes.has(r)).sort();
     expect(missingInSpec).toEqual([]);
     expect(extraInSpec).toEqual([]);
-    expect(specRoutes.size).toBe(61);
+    expect(specRoutes.size).toBe(62);
   });
 
   test("serves Swagger UI, OpenAPI YAML, and static assets outside production", async () => {

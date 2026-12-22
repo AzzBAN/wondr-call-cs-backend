@@ -61,3 +61,10 @@ export class CallNotOnHold extends DomainError {
   }
 }
 
+
+export class CallAlreadyEnded extends DomainError {
+  readonly code = "CALL_ALREADY_ENDED";
+  constructor() {
+    super("The call has already ended");
+  }
+}

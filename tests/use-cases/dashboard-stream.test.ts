@@ -671,3 +671,21 @@ describe("fake timers sanity", () => {
     expect(fired).toBe(1);
   });
 });
+
+describe("caller location", () => {
+  test("LOCATION_UPDATED sends nothing to the wallboard", async () => {
+    const { open, publish, timers, state } = make();
+    await open();
+    await timers.advance(2000);
+    await publish(changed("LOCATION_SHARED"));
+    await publish({
+      type: "LOCATION_UPDATED",
+      callUuid: "CALL-1",
+      agentId: 10,
+      status: "ONGOING",
+      location: { latitude: -6.2, longitude: 106.8, accuracy: null, capturedAt: new Date(START), sharedAt: new Date(START) },
+    });
+    await timers.advance(2000);
+    expect(state.computations).toBe(1);
+  });
+});

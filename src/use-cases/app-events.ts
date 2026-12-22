@@ -1,4 +1,4 @@
-import type { CallSessionSummary } from "../entities/call/call-session.entity";
+import type { CallerLocation, CallSessionSummary, CallStatus } from "../entities/call/call-session.entity";
 import type { CallEventType } from "../entities/call/call-session.events";
 import type { StaffSummary } from "../entities/staff/staff.entity";
 import type { EventBus } from "../shared/event-bus";
@@ -19,7 +19,9 @@ export type AppEvent =
   | { type: "TICKET_CREATED"; ticketNumber: string; subject: string; callUuid: string | null }
   | { type: "TICKET_CHANGED"; ticketNumber: string }
   /** Reminder for an agent whose call has been on hold for at least CALL_HOLD_REMIND_SEC. */
-  | { type: "HOLD_REMINDER"; callUuid: string; agentId: number; heldSec: number };
+  | { type: "HOLD_REMINDER"; callUuid: string; agentId: number; heldSec: number }
+  /** The caller shared their position (every share). For the call's agent only: never the caller, wallboard or logs. */
+  | { type: "LOCATION_UPDATED"; callUuid: string; agentId: number | null; status: CallStatus; location: CallerLocation };
 
 
 export type AppEventBus = EventBus<AppEvent>;

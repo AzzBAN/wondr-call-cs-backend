@@ -1,6 +1,7 @@
 import { AggregateRoot } from "../aggregate-root";
 import {
   AgentNotAssigned,
+  CallAlreadyEnded,
   CallAlreadyOnHold,
   CallerNotVerified,
   CallNotOngoing,
@@ -166,6 +167,32 @@ export function optionalBoundedText(value: string | null | undefined, max: numbe
 }
 
 // =============================================================================
+// Caller location
+// =============================================================================
+
+/** One position the caller's app sent. `accuracy` is in metres, null when the phone reports none. */
+export type LocationInput = { latitude: number; longitude: number; accuracy: number | null; capturedAt: Date };
+export type CallerLocation = LocationInput & { sharedAt: Date };
+
+const LOCATION_COLUMNS: readonly CallColumn[] = [
+  "locationLatitude",
+  "locationLongitude",
+  "locationAccuracy",
+  "locationCapturedAt",
+  "locationSharedAt",
+];
+/** The largest accuracy that fits location_accuracy NUMBER(8,1). */
+const MAX_LOCATION_ACCURACY = 9_999_999;
+
+const round = (value: number, decimals: number): number => Math.round(value * 10 ** decimals) / 10 ** decimals;
+
+/** `value` must be a number in min..max (NaN and Infinity are refused). */
+function inRange(value: number, min: number, max: number, field: string): number {
+  if (!(value >= min && value <= max)) throw new InvalidCallInput(`${field} must be between ${min} and ${max}`);
+  return value;
+}
+
+// =============================================================================
 // Status machine (spec §7)
 // =============================================================================
 
@@ -224,6 +251,12 @@ export type CallSessionState = {
   agentNotes: string | null;
   candidateType: CandidateType | null;
   heldAt: Date | null;
+  // The caller's last shared position: all null until the first share and again after cleanup.
+  locationLatitude: number | null;
+  locationLongitude: number | null;
+  locationAccuracy: number | null;
+  locationCapturedAt: Date | null;
+  locationSharedAt: Date | null;
 };
 
 /**
@@ -323,6 +356,11 @@ export class CallSession extends AggregateRoot<CallEvent> {
       agentNotes: null,
       candidateType: null,
       heldAt: null,
+      locationLatitude: null,
+      locationLongitude: null,
+      locationAccuracy: null,
+      locationCapturedAt: null,
+      locationSharedAt: null,
     };
   }
 
@@ -459,6 +497,29 @@ export class CallSession extends AggregateRoot<CallEvent> {
     this.assertAssigned(agentId);
     if (this.state.status !== "ONGOING" && this.state.status !== "ENDED") throw new CallNotOngoing();
     this.state.agentNotes = optionalBoundedText(notes, 1000, "agentNotes");
+  }
+
+  // ---------------------------------------------------------------- caller location
+
+  /**
+   * The caller says where they are, at any point before the call is over; a new share replaces the old one.
+   * Only the first share is recorded, without coordinates: CALL_EVENT is append-only and could not be cleaned up.
+   * A phone clock that runs ahead is replaced by the server's time.
+   */
+  shareLocation(input: LocationInput, now: Date): void {
+    if (!isActive(this.state.status)) throw new CallAlreadyEnded();
+    const latitude = inRange(input.latitude, -90, 90, "latitude");
+    const longitude = inRange(input.longitude, -180, 180, "longitude");
+    const accuracy = input.accuracy === null ? null : inRange(input.accuracy, 0, MAX_LOCATION_ACCURACY, "accuracy");
+    if (Number.isNaN(input.capturedAt.getTime())) throw new InvalidCallInput("capturedAt must be a date");
+
+    const first = this.state.locationSharedAt === null;
+    this.state.locationLatitude = round(latitude, 6);
+    this.state.locationLongitude = round(longitude, 6);
+    this.state.locationAccuracy = accuracy === null ? null : round(accuracy, 1);
+    this.state.locationCapturedAt = input.capturedAt > now ? now : input.capturedAt;
+    this.state.locationSharedAt = now;
+    if (first) this.emit("LOCATION_SHARED", CALLER, now);
   }
 
   // ---------------------------------------------------------------- connection and consent events (ONGOING only)
@@ -637,6 +698,18 @@ export class CallSession extends AggregateRoot<CallEvent> {
   get heldAt(): Date | null {
     return this.state.heldAt;
   }
+  /** The last shared position, or null. Deliberately not part of CallSessionSummary. */
+  get location(): CallerLocation | null {
+    const s = this.state;
+    if (s.locationSharedAt === null) return null;
+    return {
+      latitude: s.locationLatitude!,
+      longitude: s.locationLongitude!,
+      accuracy: s.locationAccuracy,
+      capturedAt: s.locationCapturedAt!,
+      sharedAt: s.locationSharedAt,
+    };
+  }
   /** The CALL_EVENT rows that save() will write, without taking them. */
   pendingEvents(): readonly CallEvent[] {
     return this.peek();
@@ -665,6 +738,10 @@ export class CallSession extends AggregateRoot<CallEvent> {
     for (const key of Object.keys(after) as (keyof CallSessionState)[]) {
       if (key === "id" || key === "uuid" || key === "callerType" || key === "deviceId" || key === "callReason" || key === "queuedAt") continue;
       if (!sameValue(before[key], after[key])) columns.push(key);
+    }
+    // A position is one value: writing only what differs would mix it with a share saved since this one loaded.
+    if (columns.some((column) => LOCATION_COLUMNS.includes(column))) {
+      columns.push(...LOCATION_COLUMNS.filter((column) => !columns.includes(column)));
     }
     return columns;
   }

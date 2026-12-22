@@ -80,6 +80,16 @@ export const ReportFraudBody = z.object({
 });
 export type ReportFraudBody = z.infer<typeof ReportFraudBody>;
 
+/** One position of the caller. The limits match the entity; the response is only `{ sharedAt }`. */
+export const ShareLocationBody = z.object({
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+  /** Metres. Some phones report none. */
+  accuracy: z.number().min(0).max(9_999_999).nullish(),
+  capturedAt: z.iso.datetime({ offset: true }),
+});
+export type ShareLocationBody = z.infer<typeof ShareLocationBody>;
+
 // ---- Responses
 
 /** For the staff dashboard. The internal row id stays inside; `uuid` is the public id. */
@@ -117,6 +127,12 @@ export function toCallerCallResponse(c: CallSessionSummary): CallerCallResponse 
   };
 }
 
+
+export type ShareLocationResponse = { sharedAt: Date };
+
+export function toShareLocationResponse(r: { sharedAt: Date }): ShareLocationResponse {
+  return { sharedAt: r.sharedAt };
+}
 
 export type QueuePositionResponse = { status: CallStatus; position: number | null };
 

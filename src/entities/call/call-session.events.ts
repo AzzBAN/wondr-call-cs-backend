@@ -29,6 +29,7 @@ export const CALL_EVENT_TYPES = [
   "TICKET_CREATED",
   "HOLD_STARTED",
   "HOLD_ENDED",
+  "LOCATION_SHARED",
 ] as const;
 
 export type CallEventType = (typeof CALL_EVENT_TYPES)[number];

@@ -16,6 +16,7 @@ import {
   type RealtimeSession,
   type VoiceStats,
 } from "./shared/api";
+import { browserLocate, makeLocationSharer, type ShareTarget } from "./location-share";
 
 // =============================================================================
 // DTO Types (matching src/controllers/{auth,call,ticket}.dto.ts & core-sim/app.ts)
@@ -442,6 +443,38 @@ function getKnownCallerPhone(): string | null {
 }
 
 // =============================================================================
+// Caller location ("Bagikan lokasi"): see location-share.ts. Coordinates are never passed to logEvent.
+// =============================================================================
+
+function currentShareTarget(): ShareTarget | null {
+  const call = state.activeCall;
+  const token = getActiveCallAuthToken();
+  return call && token && !isFinalStatus(call.status) ? { uuid: call.uuid, token } : null;
+}
+
+const locationSharer = makeLocationSharer({
+  locate: browserLocate,
+  currentCall: currentShareTarget,
+  send: async (target, position) => {
+    await backendFetch(`/api/calls/${encodeURIComponent(target.uuid)}/location`, {
+      method: "POST",
+      token: target.token,
+      body: position,
+    });
+    renderShareLocationButtons(target.uuid);
+  },
+  notify: (message, kind) => toast(message, kind),
+});
+
+function renderShareLocationButtons(sharedUuid?: string): void {
+  const uuid = state.activeCall?.uuid;
+  const shared = uuid !== undefined && (uuid === sharedUuid || locationSharer.sharedWith(uuid));
+  document.querySelectorAll<HTMLButtonElement>("[data-share-location]").forEach((b) => {
+    b.textContent = shared ? "📍 Perbarui lokasi" : "📍 Bagikan lokasi";
+  });
+}
+
+// =============================================================================
 // VoiceEngine Instance (mediasoup-client + Socket.IO)
 // =============================================================================
 
@@ -704,6 +737,7 @@ function renderCallView(): void {
     renderSummaryView(call);
   }
 
+  renderShareLocationButtons();
   renderActiveCallBanner();
 }
 
@@ -1344,6 +1378,7 @@ async function handleStartGuestCall(callReason: CallReason): Promise<void> {
     });
     const { session, ...call } = started;
     logEvent("Guest call started", { uuid: call.uuid, status: call.status, callReason: call.callReason });
+    void locationSharer.flush({ uuid: call.uuid, token: session.callToken });
     await attachCallSocketAndEnter(call, session);
   } catch (err) {
     handleStartCallError(err);
@@ -1401,6 +1436,7 @@ async function handleStartAuthCall(): Promise<void> {
     });
     const { session, ...call } = started;
     logEvent("Authenticated call started", { uuid: call.uuid, status: call.status, context });
+    void locationSharer.flush({ uuid: call.uuid, token: session.callToken });
     await attachCallSocketAndEnter(call, session);
   } catch (err) {
     handleStartCallError(err);
@@ -1446,6 +1482,8 @@ async function handleRejoinActiveCall(): Promise<void> {
     });
     logEvent("Rejoined active call", { uuid: rejoined.call.uuid, status: rejoined.call.status });
     toast(`Berhasil menyambung ulang panggilan (${rejoined.call.status})`);
+    // A position tapped before the 409 belongs to this call, not to the next new one.
+    void locationSharer.flush({ uuid: rejoined.call.uuid, token: rejoined.session.callToken });
     await attachCallSocketAndEnter(rejoined.call, rejoined.session);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -2108,6 +2146,9 @@ function init(): void {
     btn.addEventListener("click", () => void handleStartGuestCall(btn.dataset.guestReason as CallReason));
   });
   byId("btnStartAuthCall").addEventListener("click", () => void handleStartAuthCall());
+  document.querySelectorAll<HTMLButtonElement>("[data-share-location]").forEach((b) => {
+    b.addEventListener("click", () => void locationSharer.share());
+  });
   byId("btnRejoinActive").addEventListener("click", () => void handleRejoinActiveCall());
   byId("btnDismissConflict").addEventListener("click", () => {
     state.conflictCallUuid = null;

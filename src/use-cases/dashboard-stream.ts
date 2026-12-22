@@ -112,6 +112,7 @@ const QUIET_CAUSES: ReadonlySet<string> = new Set([
   "MEDIA_RECONNECTED",
   "SIGNALING_DISCONNECTED",
   "SIGNALING_RECONNECTED",
+  "LOCATION_SHARED",
   "RECORDING_CONSENT_GIVEN",
   "RECORDING_CONSENT_DECLINED",
   "RECORDING_STARTED",
@@ -271,7 +272,8 @@ export function makeDashboardStream(deps: DashboardStreamDeps): DashboardStream 
         return changed();
       case "CARD_BLOCKED":
       case "HOLD_REMINDER":
-        return; // the CALL_CHANGED that goes with it is enough
+      case "LOCATION_UPDATED":
+        return; // nothing here the wallboard shows beyond its CALL_CHANGED
     }
   }
 

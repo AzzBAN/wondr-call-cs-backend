@@ -12,11 +12,13 @@ import {
   parseCallContext,
   toCallSessionSummary,
   type CallContext,
+  type CallerLocation,
   type CallReason,
   type CallSessionSummary,
   type CallSide,
   type CallStatus,
   type CandidateType,
+  type LocationInput,
   type ProtectiveAction,
   type VerificationStatus,
 } from "../entities/call/call-session.entity";
@@ -140,6 +142,8 @@ export interface CallUseCases {
   cancelCall(input: CallerCallInput): Promise<CallSessionSummary>;
   /** Caller hangs up during the conversation. */
   hangUpCall(input: CallerCallInput): Promise<CallSessionSummary>;
+  /** The caller sends where they are; a later share overwrites it. Refused once the call is over. */
+  shareLocation(input: CallerCallInput & { location: LocationInput }): Promise<{ sharedAt: Date }>;
 
   // ---- agent (dashboard)
   /** The ringing agent picks up. */
@@ -191,6 +195,8 @@ export interface CallUseCases {
   // ---- internal: used by signaling, the sweep and the app wiring (not HTTP routes)
   /** Screen-pop data for a ringing call. 404 when unknown. */
   getIncomingCall(input: { uuid: string }): Promise<IncomingCall>;
+  /** The caller's last shared position, or null. Only signaling may show it, to the call's agent. */
+  getCallerLocation(input: { uuid: string }): Promise<CallerLocation | null>;
   /** Every QUEUED call with its position, in dispatch order (one query). */
   listQueuePositions(): Promise<QueuePositionEntry[]>;
   /** ONGOING calls that have a candidate type (audio connected before), for restart recovery. */
@@ -221,6 +227,8 @@ export interface CallUseCases {
   markMissedCalls(): Promise<number>;
   /** Emits HOLD_REMINDER for ONGOING calls held for at least `holdRemindMs` (repeated every `holdRemindMs`). No DB write. */
   remindHeldCalls(): Promise<number>;
+  /** Erases the location of calls that ended more than 60 s ago. */
+  clearFinishedLocations(): Promise<number>;
 }
 
 export type CallUseCaseDeps = {
@@ -253,6 +261,8 @@ const DEFAULT_MISSED_STANDARD_MS = 300_000;
 const DEFAULT_REJECT_COOLDOWN_MS = 30_000;
 const DEFAULT_HOLD_REMIND_MS = 60_000;
 const MAX_FAILURE_REASON = 500;
+/** How long after a call ended its location is still kept. */
+const LOCATION_KEEP_MS = 60_000;
 
 // =============================================================================
 // Use cases
@@ -497,6 +507,21 @@ export function makeCallUseCases({
       });
     },
 
+    async shareLocation({ caller, uuid, location }) {
+      // The agent may answer (or dispatch ring) between our load and save: the share must still get through.
+      return retryOnConflict(() =>
+        unitOfWork.run(async (tx, unit) => {
+          const call = await loadCall(tx, uuid);
+          await assertOwnedBy(tx, call, caller);
+          const now = clock();
+          call.shareLocation(location, now);
+          const { status, agentId } = await saveCall(tx, unit, callSessionRepository, call);
+          unit.publish({ type: "LOCATION_UPDATED", callUuid: call.uuid.value, agentId, status, location: call.location! });
+          return { sharedAt: now };
+        }),
+      );
+    },
+
     // ---- agent (dashboard)
 
     async answerCall({ agentId, uuid }) {
@@ -707,6 +732,10 @@ export function makeCallUseCases({
       };
     },
 
+    getCallerLocation({ uuid }) {
+      return callSessionRepository.findLocation(uuid);
+    },
+
     listQueuePositions() {
       return callSessionRepository.listQueuePositions();
     },
@@ -848,6 +877,11 @@ export function makeCallUseCases({
         if (!active.has(uuid)) lastHoldReminder.delete(uuid);
       }
       return count;
+    },
+
+    clearFinishedLocations() {
+      const cutoff = new Date(clock().getTime() - LOCATION_KEEP_MS);
+      return transaction((tx) => callSessionRepository.clearLocationsEndedBefore(tx, cutoff));
     },
   };
   return Object.freeze(useCases);

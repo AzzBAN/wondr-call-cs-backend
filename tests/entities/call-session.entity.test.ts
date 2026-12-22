@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { CALL_STATUSES, CallSession, CallUuid, canTransition, isFinal, isPriorityReason, parseCallContext } from "../../src/entities/call/call-session.entity";
+import { CALL_STATUSES, CallSession, CallUuid, canTransition, isFinal, isPriorityReason, parseCallContext, toCallSessionSummary } from "../../src/entities/call/call-session.entity";
 import {
   AgentNotAssigned,
+  CallAlreadyEnded,
   CallAlreadyOnHold,
   CallerNotVerified,
   CallNotOngoing,
@@ -562,5 +563,77 @@ describe("hold and resume", () => {
     expect(() => call.assertCanPerform(AGENT, "BLOCK_CARD")).not.toThrow();
     call.updateNotes(AGENT, "checking card");
     expect(call.isOnHold).toBe(true);
+  });
+});
+
+describe("shareLocation", () => {
+  const POS = { latitude: -6.2023456789, longitude: 106.8186, accuracy: 12.34, capturedAt: T0 };
+
+  test("works while QUEUED, RINGING and ONGOING", () => {
+    const queued = authCall();
+    const ringing = authCall();
+    ringing.ring(AGENT, at(1));
+    const ongoing = ongoingGuest();
+
+    for (const call of [queued, ringing, ongoing]) {
+      expect(call.location).toBeNull();
+      call.shareLocation(POS, at(10));
+      expect(call.location).toEqual({ latitude: -6.202346, longitude: 106.8186, accuracy: 12.3, capturedAt: T0, sharedAt: at(10) });
+    }
+  });
+
+  test("records LOCATION_SHARED once, without coordinates", () => {
+    const call = authCall();
+    call.pullEvents();
+    call.shareLocation(POS, at(10));
+    call.shareLocation({ latitude: 1, longitude: 2, accuracy: null, capturedAt: at(19) }, at(20));
+
+    expect(call.pullEvents()).toEqual([{ type: "LOCATION_SHARED", actor: { type: "CALLER" }, detail: null, occurredAt: at(10) }]);
+    expect(call.location).toEqual({ latitude: 1, longitude: 2, accuracy: null, capturedAt: at(19), sharedAt: at(20) });
+  });
+
+  test("a capturedAt in the future becomes the server time", () => {
+    const call = authCall();
+    call.shareLocation({ ...POS, capturedAt: at(3600) }, at(10));
+    expect(call.location?.capturedAt).toEqual(at(10));
+  });
+
+  test("refuses a call that is over", () => {
+    const ended = ongoingGuest();
+    ended.endByCaller(at(30));
+    const cancelled = authCall();
+    cancelled.cancelByCaller(at(30));
+    const missed = authCall();
+    missed.markMissed(at(30));
+    const failed = ongoingGuest();
+    failed.markFailed(at(30));
+
+    for (const call of [ended, cancelled, missed, failed]) {
+      expect(() => call.shareLocation(POS, at(40))).toThrow(CallAlreadyEnded);
+      expect(call.location).toBeNull();
+    }
+  });
+
+  test("refuses impossible values", () => {
+    const bad = [
+      { latitude: 90.1 },
+      { longitude: -180.1 },
+      { latitude: Number.NaN },
+      { accuracy: -1 },
+      { accuracy: 10_000_000 }, // does not fit location_accuracy NUMBER(8,1)
+      { capturedAt: new Date("nonsense") },
+    ];
+    for (const change of bad) {
+      const call = authCall();
+      expect(() => call.shareLocation({ ...POS, ...change }, at(10))).toThrow(InvalidCallInput);
+      expect(call.location).toBeNull();
+    }
+  });
+
+  test("never reaches the summary", () => {
+    const call = CallSession.restore({ ...ongoingGuest().snapshot(), id: 1 }, 0);
+    call.shareLocation(POS, at(10));
+    const leaked = Object.keys(toCallSessionSummary(call)).filter((key) => /location|latitude|longitude/i.test(key));
+    expect(leaked).toEqual([]);
   });
 });
