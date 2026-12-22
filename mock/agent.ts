@@ -15,6 +15,7 @@ import {
   type RealtimeSession,
   type VoiceStats,
 } from "./shared/api";
+import { makeLocationMap, type CallerLocationEvent } from "./location-map";
 
 // =============================================================================
 // Backend DTO types (mirrors src/controllers/*.dto.ts JSON shapes)
@@ -592,6 +593,30 @@ function updateConsentBadge(decision: ConsentDecision | null): void {
     callBadge.textContent = "Consent: Pending";
   }
   renderRecBadge();
+}
+
+// =============================================================================
+// Caller location (`caller_location`). Coordinates go to the map only, never to the log.
+// =============================================================================
+
+const locationMap = makeLocationMap(byId("callerLocationMap"));
+/** Call whose position is on the map. */
+let locationCallUuid: string | null = null;
+
+function showCallerLocation(callUuid: string, location: CallerLocationEvent): void {
+  const call = state.activeCall;
+  if (call?.uuid !== callUuid || isFinalCallStatus(call.status)) return;
+  locationCallUuid = callUuid;
+  const accuracy = location.accuracy === null ? "unknown" : `± ${Math.round(location.accuracy)} m`;
+  byId("callerLocationMeta").textContent = `Accuracy ${accuracy} · shared ${fmtTime(location.sharedAt)}`;
+  byId("callerLocationCard").classList.remove("hidden");
+  locationMap.show(location);
+}
+
+function clearCallerLocation(): void {
+  locationCallUuid = null;
+  byId("callerLocationCard").classList.add("hidden");
+  locationMap.clear();
 }
 
 /** The REC badge follows `recording_state` only: lit after RECORDING_STARTED, off after RECORDING_STOPPED. */
@@ -1327,11 +1352,18 @@ async function handleRejectIncoming(): Promise<void> {
 // =============================================================================
 
 async function attachVoiceToCall(session: RealtimeSession): Promise<void> {
+  const callUuid = state.activeCall?.uuid ?? "";
   try {
     await voice.connectCallSocket(backendUrl(), session, (s) => {
       s.on("call_state", (call: CallDto) => {
         addLog("Event (Call Socket): call_state", { uuid: call.uuid, status: call.status, verif: call.verificationStatus });
         applyCallStateUpdate(call);
+      });
+
+      // Sent on join once answered and on every update (docs/realtime-api.md).
+      s.on("caller_location", (payload: CallerLocationEvent) => {
+        addLog("Event: caller_location", { sharedAt: payload.sharedAt });
+        showCallerLocation(callUuid, payload);
       });
 
       s.on("consent_recorded", (payload: { decision: ConsentDecision }) => {
@@ -1470,6 +1502,9 @@ function renderActiveCallPanel(): void {
   const notesInput = byId<HTMLTextAreaElement>("agentNotesInput");
   const saveNotesBtn = byId<HTMLButtonElement>("saveNotesBtn");
   const refreshEventsBtn = byId<HTMLButtonElement>("refreshCallEventsBtn");
+
+  // Every way a call ends or is replaced renders this panel.
+  if (locationCallUuid && (call?.uuid !== locationCallUuid || isFinalCallStatus(call.status))) clearCallerLocation();
 
   if (!call) {
     stopElapsedTimer();
