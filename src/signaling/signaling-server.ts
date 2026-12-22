@@ -2,7 +2,7 @@ import type { Server as HttpServer } from "node:http";
 import { Server as SocketIOServer, type DefaultEventsMap, type Socket } from "socket.io";
 import { z } from "zod";
 import { toCallerCallResponse, toCallResponse, toIncomingCallResponse } from "../controllers/call.dto";
-import { CANDIDATE_TYPES, CONSENT_DECISIONS, isFinal, type CallSide } from "../entities/call/call-session.entity";
+import { CANDIDATE_TYPES, CONSENT_DECISIONS, isFinal, type CallerLocation, type CallSide } from "../entities/call/call-session.entity";
 import type { CallEventType } from "../entities/call/call-session.events";
 import { DomainError } from "../entities/domain-error";
 import type { StaffSummary } from "../entities/staff/staff.entity";
@@ -54,6 +54,7 @@ export type SignalingDeps = {
   callUseCases: Pick<
     CallUseCases,
     | "getCall"
+    | "getCallerLocation"
     | "listQueuePositions"
     | "listOngoingWithMedia"
     | "failCall"
@@ -150,6 +151,15 @@ const recordingStatePayload = (state: { active: boolean; startedAt: Date | null 
 /** `hold_state` payload: drives the caller's hold music + mic pause and the agent's hold timer. */
 const holdStatePayload = (heldAt: Date | null) =>
   heldAt !== null ? { onHold: true, since: heldAt.toISOString() } : { onHold: false };
+
+/** `caller_location` payload, for the agent side only. */
+const callerLocationPayload = ({ latitude, longitude, accuracy, capturedAt, sharedAt }: CallerLocation) => ({
+  latitude,
+  longitude,
+  accuracy,
+  capturedAt: capturedAt.toISOString(),
+  sharedAt: sharedAt.toISOString(),
+});
 
 const defaultTimers: Timers = {
   setTimeout(fn, ms) {
@@ -456,6 +466,17 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
       });
     }
 
+    // Locations shared in the queue, or missed while away. `answeredAt`, not the status: a call cancelled while
+    // ringing keeps its `agentId`, and that agent never answered.
+    if (role === "AGENT" && initialCall.answeredAt !== null) {
+      // Queued with the call's updates, so a position read here never arrives after a newer one.
+      busSerial.runDetached(`call:${callUuid}`, "emit initial caller location", async () => {
+        const location = await callUseCases.getCallerLocation({ uuid: callUuid });
+        if (closed || !socket.connected || location === null) return;
+        socket.emit("caller_location", callerLocationPayload(location));
+      });
+    }
+
     if (role === "CALLER" && initialCall.status === "ONGOING") {
       busSerial.runDetached(`join:${socket.id}`, "emit initial consent state", async () => {
         const state = await consentUseCases.getConsentState({ callUuid });
@@ -739,6 +760,15 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
         io.to(agentRoom(event.agentId)).emit("hold_reminder", {
           callUuid: event.callUuid,
           heldSec: event.heldSec,
+        });
+        return;
+      }
+
+      case "LOCATION_UPDATED": {
+        if (event.status !== "ONGOING") return;
+        busSerial.runDetached(`call:${event.callUuid}`, "emit caller_location", () => {
+          if (closed) return;
+          io.to(callSideRoom(event.callUuid, "AGENT")).emit("caller_location", callerLocationPayload(event.location));
         });
         return;
       }
