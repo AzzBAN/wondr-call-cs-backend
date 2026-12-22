@@ -119,6 +119,11 @@ const recordingSweepSteps = [
 ];
 let recordingSweepRunning = false;
 
+// Rotated, logged-out and expired staff refresh tokens pile up (one row per refresh): delete them once they are past
+// the grace window. Hourly by default, on its own timer so it never delays dispatch.
+const tokenPurgeSteps = [{ name: "staff refresh token purge", run: () => authUseCases.purgeStaleRefreshTokens() }];
+let tokenPurgeRunning = false;
+
 const sweepTimer = setInterval(() => {
   if (sweepRunning || shuttingDown) return;
   sweepRunning = true;
@@ -137,6 +142,17 @@ const recordingSweepTimer = setInterval(() => {
 }, config.calls.sweepIntervalMs);
 recordingSweepTimer.unref();
 
+function runTokenPurge() {
+  if (tokenPurgeRunning || shuttingDown) return;
+  tokenPurgeRunning = true;
+  void runSweep(tokenPurgeSteps).finally(() => {
+    tokenPurgeRunning = false;
+  });
+}
+const tokenPurgeTimer = setInterval(runTokenPurge, config.tokens.staffRefreshPurgeIntervalMs);
+tokenPurgeTimer.unref();
+runTokenPurge(); // once at startup: a long-stopped dev database may hold a backlog
+
 // After a restart no browser is connected yet: give agents one grace period to reconnect, then take the
 // AVAILABLE/WRAP_UP ones that did not come back OFFLINE, so calls are not routed to dead browsers.
 const absentAgentsTimer = setTimeout(() => {
@@ -149,6 +165,7 @@ async function shutdown(signal: string) {
   shuttingDown = true;
   clearInterval(sweepTimer);
   clearInterval(recordingSweepTimer);
+  clearInterval(tokenPurgeTimer);
   clearTimeout(absentAgentsTimer);
   logger.info(`${signal} received, shutting down`);
   dashboardUseCases.close();

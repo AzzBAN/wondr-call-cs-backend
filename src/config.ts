@@ -42,6 +42,10 @@ const EnvSchema = z.object({
   JWT_SECRET: z.string().min(32),
   STAFF_TOKEN_TTL_SEC: seconds(15 * 60),
   STAFF_REFRESH_TOKEN_TTL_SEC: seconds(7 * 86_400),
+  // Housekeeping of STAFF_REFRESH_TOKEN: rows revoked/expired longer ago than the grace are deleted (the grace is how
+  // long a replayed rotated token is still caught as theft); the purge runs once per interval.
+  STAFF_REFRESH_PURGE_GRACE_SEC: seconds(86_400),
+  STAFF_REFRESH_PURGE_INTERVAL_SEC: seconds(3600),
   GUEST_TOKEN_TTL_SEC: seconds(15 * 60),
   CALL_TOKEN_TTL_SEC: seconds(3600),
 
@@ -166,6 +170,8 @@ function loadConfig() {
       secret: env.JWT_SECRET,
       staffTtlSec: env.STAFF_TOKEN_TTL_SEC,
       staffRefreshTtlSec: env.STAFF_REFRESH_TOKEN_TTL_SEC,
+      staffRefreshPurgeGraceMs: env.STAFF_REFRESH_PURGE_GRACE_SEC * 1000,
+      staffRefreshPurgeIntervalMs: env.STAFF_REFRESH_PURGE_INTERVAL_SEC * 1000,
       guestTtlSec: env.GUEST_TOKEN_TTL_SEC,
       callTtlSec: env.CALL_TOKEN_TTL_SEC,
       recordingTtlSec: env.RECORDING_URL_TTL_SEC,

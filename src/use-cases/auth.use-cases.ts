@@ -55,6 +55,12 @@ export interface AuthUseCases {
    * AGENT is not a caller. Throws SERVICE_UNAVAILABLE when Wondr's keys cannot be fetched.
    */
   authenticateCaller(input: { token: string }): Promise<CallerIdentity | null>;
+  /**
+   * Housekeeping for `STAFF_REFRESH_TOKEN`: deletes rotated, logged-out, revoked and expired rows once they are
+   * older than the grace window (the time a replayed rotated token is still caught as theft). Active tokens are
+   * never touched. Works through `batchSize` rows per transaction and returns the total deleted.
+   */
+  purgeStaleRefreshTokens(options?: { batchSize?: number }): Promise<number>;
   /** POST /api/guest/session: a 15-minute token for exactly one call, carrying the uuid that call will get. */
   startGuestSession(input: GuestSessionInput): Promise<GuestSession>;
 }
@@ -67,9 +73,15 @@ export type AuthUseCaseDeps = {
   wondrTokenVerifier: WondrTokenVerifier;
   transaction: Transaction;
   clock: () => Date;
+  /** How long a revoked or expired refresh token row is kept before it can be purged. Default 1 day. */
+  refreshTokenPurgeGraceMs?: number;
 };
 
 const MAX_LOGIN_RECORD_ATTEMPTS = 3;
+const DEFAULT_REFRESH_PURGE_GRACE_MS = 86_400_000;
+const DEFAULT_REFRESH_PURGE_BATCH = 500;
+/** A sweep never deletes more than this many batches, so one run cannot hold the database for long. */
+const MAX_REFRESH_PURGE_BATCHES = 20;
 const INVALID_LOGIN = "Invalid email or password";
 const INVALID_REFRESH_TOKEN = "Invalid or expired refresh token";
 
@@ -81,6 +93,7 @@ export function makeAuthUseCases({
   wondrTokenVerifier,
   transaction,
   clock,
+  refreshTokenPurgeGraceMs = DEFAULT_REFRESH_PURGE_GRACE_MS,
 }: AuthUseCaseDeps): AuthUseCases {
   /** Sets `last_login_at` and persists the newly minted refresh token hash. Retried on an agent availability conflict. */
   async function recordLogin(staffId: number): Promise<{ staff: StaffSummary; refresh: IssuedRefreshToken }> {
@@ -185,6 +198,17 @@ export function makeAuthUseCases({
         await staffRefreshTokenRepository.revokeByHash(tx, { tokenHash, revokedAt: clock() });
       });
       return { revoked: true };
+    },
+
+    async purgeStaleRefreshTokens({ batchSize = DEFAULT_REFRESH_PURGE_BATCH } = {}) {
+      let total = 0;
+      for (let batch = 0; batch < MAX_REFRESH_PURGE_BATCHES; batch++) {
+        const before = new Date(clock().getTime() - refreshTokenPurgeGraceMs);
+        const deleted = await transaction((tx) => staffRefreshTokenRepository.purgeStale(tx, { before, limit: batchSize }));
+        total += deleted;
+        if (deleted < batchSize) break;
+      }
+      return total;
     },
 
     async authenticateStaff({ token }) {

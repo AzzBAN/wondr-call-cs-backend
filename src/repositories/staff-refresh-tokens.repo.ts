@@ -33,6 +33,12 @@ export interface StaffRefreshTokenRepository {
   revokeByHash(tx: Tx, input: { tokenHash: string; revokedAt: Date }): Promise<boolean>;
   /** Revokes every currently active refresh token belonging to `staffId` (theft reuse, deactivation, password reset). */
   revokeAllForStaff(tx: Tx, input: { staffId: number; revokedAt: Date }): Promise<number>;
+  /**
+   * Deletes at most `limit` rows that no longer matter: revoked (rotated or logged out) before `before`, or
+   * expired before `before`. A row younger than that is kept so a replayed rotated token is still caught as
+   * theft. Rows pointing at a deleted row keep working (`replaced_by` is set null). Returns the rows deleted.
+   */
+  purgeStale(tx: Tx, input: { before: Date; limit: number }): Promise<number>;
 }
 
 type RefreshTokenRow = {
@@ -123,6 +129,19 @@ export function makeStaffRefreshTokenRepository({ query }: { query: Query }): St
           WHERE staff_id = :staffId
             AND revoked_at IS NULL`,
         { staffId, revokedAt },
+        {},
+        tx,
+      );
+      return result.rowsAffected ?? 0;
+    },
+
+    async purgeStale(tx, { before, limit }) {
+      const result = await query(
+        `DELETE FROM STAFF_REFRESH_TOKEN
+          WHERE (   (revoked_at IS NOT NULL AND revoked_at < :before)
+                 OR expires_at < :before)
+            AND ROWNUM <= :limit`,
+        { before, limit },
         {},
         tx,
       );
