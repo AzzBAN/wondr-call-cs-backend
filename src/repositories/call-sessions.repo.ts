@@ -5,6 +5,7 @@ import {
   CallUuid,
   toCallSessionSummary,
   type CallColumn,
+  type CallerLocation,
   type CallerType,
   type CallReason,
   type CallSessionSummary,
@@ -80,11 +81,15 @@ export interface CallSessionRepository {
    * `tx` (spec rule #14). Zero rows updated means another request got there first: 409 conflict.
    */
   save(tx: Tx, call: CallSession): Promise<void>;
+  /** Sets the location columns of every call that ended before `cutoff` back to NULL. Returns how many. */
+  clearLocationsEndedBefore(tx: Tx, cutoff: Date): Promise<number>;
 
   // ---- Read side for screens: own pooled connection, plain summaries, no transaction
   list(params: ListCallSessionsParams): Promise<Page<StaffCallSummary>>;
   listByCustomer(params: ListCustomerCallsParams): Promise<Page<StaffCallSummary>>;
   findSummaryByUuid(uuid: string): Promise<StaffCallSummary | null>;
+  /** The caller's last shared position, or null. The only read of it: no summary carries it. */
+  findLocation(callUuid: string): Promise<CallerLocation | null>;
   /** Audit trail of one call, oldest first. */
   listEvents(callId: number): Promise<CallEventView[]>;
   /** 1-based position among QUEUED calls, in dispatch order. Only meaningful while the call is QUEUED. */
@@ -132,6 +137,11 @@ type CallSessionRow = {
   AGENT_NOTES: string | null;
   CANDIDATE_TYPE: string | null;
   HELD_AT: Date | null;
+  LOCATION_LATITUDE: number | null;
+  LOCATION_LONGITUDE: number | null;
+  LOCATION_ACCURACY: number | null;
+  LOCATION_CAPTURED_AT: Date | null;
+  LOCATION_SHARED_AT: Date | null;
   FAILED_VERIFICATIONS: number;
 };
 
@@ -149,7 +159,8 @@ type EventRow = { EVENT_TYPE: string; ACTOR_TYPE: string; ACTOR_ID: number | nul
 
 const COLUMNS = `cs.id, cs.call_uuid, cs.caller_type, cs.customer_id, cs.device_id, cs.guest_name, cs.guest_phone,
   cs.call_reason, cs.verification_status, cs.verified_by, cs.verified_at, cs.agent_id, cs.status, cs.queued_at,
-  cs.answered_at, cs.ended_at, cs.duration_sec, cs.ended_by, cs.agent_notes, cs.candidate_type, cs.held_at`;
+  cs.answered_at, cs.ended_at, cs.duration_sec, cs.ended_by, cs.agent_notes, cs.candidate_type, cs.held_at,
+  cs.location_latitude, cs.location_longitude, cs.location_accuracy, cs.location_captured_at, cs.location_shared_at`;
 
 const CUSTOMER_COLUMNS = `c.id AS cust_id, c.cif_number AS cust_cif_number, c.wondr_user_id AS cust_wondr_user_id,
   c.full_name AS cust_full_name, c.phone AS cust_phone`;
@@ -181,6 +192,11 @@ const UPDATABLE: Record<CallColumn, string> = {
   agentNotes: "agent_notes",
   candidateType: "candidate_type",
   heldAt: "held_at",
+  locationLatitude: "location_latitude",
+  locationLongitude: "location_longitude",
+  locationAccuracy: "location_accuracy",
+  locationCapturedAt: "location_captured_at",
+  locationSharedAt: "location_shared_at",
 };
 
 function toEntity(row: CallSessionRow): CallSession {
@@ -207,6 +223,11 @@ function toEntity(row: CallSessionRow): CallSession {
       agentNotes: row.AGENT_NOTES,
       candidateType: row.CANDIDATE_TYPE as CandidateType | null,
       heldAt: row.HELD_AT,
+      locationLatitude: row.LOCATION_LATITUDE,
+      locationLongitude: row.LOCATION_LONGITUDE,
+      locationAccuracy: row.LOCATION_ACCURACY,
+      locationCapturedAt: row.LOCATION_CAPTURED_AT,
+      locationSharedAt: row.LOCATION_SHARED_AT,
     },
     row.FAILED_VERIFICATIONS,
   );
@@ -380,12 +401,14 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
           loadedHeldAt: loaded.heldAt,
         };
         for (const column of changed) binds[`set_${column}`] = s[column];
+        // LOCATION_SHARED is for the first share only: of two that race, the second must lose and reload.
+        const firstShare = events.some((event) => event.type === "LOCATION_SHARED") ? " AND location_shared_at IS NULL" : "";
         const result = await query(
           `UPDATE CALL_SESSION
               SET ${sets.length > 0 ? sets.join(", ") : "status = status"}
             WHERE id = :id AND status = :loadedStatus AND verification_status = :loadedVerification
               AND (agent_id = :loadedAgent OR (agent_id IS NULL AND :loadedAgent IS NULL))
-              AND (held_at = :loadedHeldAt OR (held_at IS NULL AND :loadedHeldAt IS NULL))`,
+              AND (held_at = :loadedHeldAt OR (held_at IS NULL AND :loadedHeldAt IS NULL))${firstShare}`,
           binds as oracledb.BindParameters,
           {},
           tx,
@@ -464,6 +487,45 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
         { uuid },
       );
       return rows[0] ? toStaffSummary(rows[0]) : null;
+    },
+
+    async findLocation(callUuid) {
+      const { rows = [] } = await query<{
+        LOCATION_LATITUDE: number;
+        LOCATION_LONGITUDE: number;
+        LOCATION_ACCURACY: number | null;
+        LOCATION_CAPTURED_AT: Date;
+        LOCATION_SHARED_AT: Date;
+      }>(
+        `SELECT location_latitude, location_longitude, location_accuracy, location_captured_at, location_shared_at
+           FROM CALL_SESSION
+          WHERE call_uuid = :callUuid AND location_shared_at IS NOT NULL`,
+        { callUuid },
+      );
+      const row = rows[0];
+      return row
+        ? {
+            latitude: row.LOCATION_LATITUDE,
+            longitude: row.LOCATION_LONGITUDE,
+            accuracy: row.LOCATION_ACCURACY,
+            capturedAt: row.LOCATION_CAPTURED_AT,
+            sharedAt: row.LOCATION_SHARED_AT,
+          }
+        : null;
+    },
+
+    async clearLocationsEndedBefore(tx, cutoff) {
+      // location_shared_at IS NOT NULL keeps the scan on ix_call_location_shared, which holds only those calls.
+      const result = await query(
+        `UPDATE CALL_SESSION
+            SET location_latitude = NULL, location_longitude = NULL, location_accuracy = NULL,
+                location_captured_at = NULL, location_shared_at = NULL
+          WHERE location_shared_at IS NOT NULL AND ended_at < :cutoff`,
+        { cutoff },
+        {},
+        tx,
+      );
+      return result.rowsAffected ?? 0;
     },
 
     async listEvents(callId) {
