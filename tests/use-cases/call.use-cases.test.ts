@@ -3,6 +3,7 @@ import type { Tx } from "../../src/repositories/types";
 import { CallSession } from "../../src/entities/call/call-session.entity";
 import {
   AgentNotAssigned,
+  CallAlreadyEnded,
   CallAlreadyOnHold,
   CallerNotVerified,
   CallNotOngoing,
@@ -1251,3 +1252,100 @@ describe("holdCall, resumeCall, and remindHeldCalls", () => {
   });
 });
 
+
+describe("caller location", () => {
+  const POSITION = { latitude: -6.2023, longitude: 106.8186, accuracy: 12.5, capturedAt: T0 };
+  const MOVED = { ...POSITION, latitude: -6.21 };
+
+  test("saves, then announces after the commit", async () => {
+    const { startCall, shareLocation, getCallerLocation, published } = make();
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    published.length = 0;
+
+    expect(await shareLocation({ caller: GUEST, uuid: call.uuid, location: POSITION })).toEqual({ sharedAt: T0 });
+
+    const location = { ...POSITION, sharedAt: T0 };
+    expect(published).toMatchObject([
+      { type: "CALL_CHANGED", cause: "LOCATION_SHARED" },
+      { type: "LOCATION_UPDATED", callUuid: call.uuid, status: "QUEUED", location },
+    ]);
+    expect(published).toHaveLength(2);
+    expect(await getCallerLocation({ uuid: call.uuid })).toEqual(location);
+  });
+
+  test("a second share overwrites and publishes only LOCATION_UPDATED", async () => {
+    let now = T0;
+    const { startCall, shareLocation, getCallerLocation, published } = make({ now: () => now });
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    await shareLocation({ caller: GUEST, uuid: call.uuid, location: POSITION });
+    published.length = 0;
+
+    now = at(30);
+    expect(await shareLocation({ caller: GUEST, uuid: call.uuid, location: MOVED })).toEqual({ sharedAt: at(30) });
+
+    expect(published).toEqual([{ type: "LOCATION_UPDATED", callUuid: call.uuid, status: "QUEUED", location: { ...MOVED, sharedAt: at(30) } }]);
+    expect(await getCallerLocation({ uuid: call.uuid })).toEqual({ ...MOVED, sharedAt: at(30) });
+  });
+
+  test("someone else's call is a 404", async () => {
+    const { startCall, shareLocation, getCallerLocation, published } = make();
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    published.length = 0;
+
+    for (const caller of [{ ...GUEST, deviceId: "dev-x" }, { ...GUEST, callUuid: "G-OTHER" }]) {
+      await expect(shareLocation({ caller, uuid: call.uuid, location: POSITION })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+    expect(published).toEqual([]);
+    expect(await getCallerLocation({ uuid: call.uuid })).toBeNull();
+  });
+
+  test("an ended call is refused", async () => {
+    const { startCall, cancelCall, shareLocation, published } = make();
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    await cancelCall({ caller: GUEST, uuid: call.uuid });
+    published.length = 0;
+
+    await expect(shareLocation({ caller: GUEST, uuid: call.uuid, location: POSITION })).rejects.toBeInstanceOf(CallAlreadyEnded);
+    expect(published).toEqual([]);
+  });
+
+  test("retries when the agent answers at the same moment", async () => {
+    const { startCall, shareLocation, getCallerLocation, repo, published } = make();
+    const call = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    repo.ring(call.uuid, AGENT);
+    published.length = 0;
+    const original = repo.save.bind(repo);
+    // The agent answers between our load and our save.
+    repo.save = async (t, c) => {
+      repo.rows.get(c.uuid.value)!.call.answer(AGENT, T0);
+      repo.save = original;
+      return original(t, c);
+    };
+
+    await shareLocation({ caller: GUEST, uuid: call.uuid, location: POSITION });
+
+    expect(published.filter((e) => e.type === "LOCATION_UPDATED")).toMatchObject([{ status: "ONGOING" }]);
+    expect(await getCallerLocation({ uuid: call.uuid })).toEqual({ ...POSITION, sharedAt: T0 });
+  });
+
+  test("clearFinishedLocations clears only calls that ended more than 60 s ago", async () => {
+    let now = T0;
+    const { startCall, cancelCall, shareLocation, getCallerLocation, clearFinishedLocations } = make({ now: () => now });
+    const callers: CallerIdentity[] = [GUEST, { ...GUEST, deviceId: "dev-3", callUuid: "G-3" }, { ...GUEST, deviceId: "dev-4", callUuid: "G-4" }];
+    const uuids: string[] = [];
+    for (const caller of callers) {
+      const call = await startCall({ caller: caller as StartingCaller, callReason: "GENERAL" });
+      await shareLocation({ caller, uuid: call.uuid, location: POSITION });
+      uuids.push(call.uuid);
+    }
+    await cancelCall({ caller: callers[0]!, uuid: uuids[0]! }); // ended 61 s before the sweep
+    now = at(2);
+    await cancelCall({ caller: callers[1]!, uuid: uuids[1]! }); // ended 59 s before the sweep
+
+    now = at(61);
+    expect(await clearFinishedLocations()).toBe(1);
+
+    const left = await Promise.all(uuids.map((uuid) => getCallerLocation({ uuid })));
+    expect(left.map((location) => location !== null)).toEqual([false, true, true]);
+  });
+});
