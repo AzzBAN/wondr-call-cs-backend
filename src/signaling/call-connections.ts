@@ -54,6 +54,11 @@ export interface CallConnections {
   socketJoined(uuid: string, role: CallSide, status: CallStatus): void;
   /** A socket of `role` left (dropped, or closed by the client). */
   socketLeft(uuid: string, role: CallSide): void;
+  /**
+   * The server took `removed` sockets of `role` away because their holder left the call: not a drop. A side with no
+   * socket left is forgotten, including one that had already dropped, so nothing is recorded or timed for it.
+   */
+  release(uuid: string, role: CallSide, removed: number): void;
   /** The client reports that its audio is connected (`candidateType`: direct or via TURN). */
   mediaConnected(uuid: string, role: CallSide, candidateType: CandidateType): void;
   mediaDisconnected(uuid: string, role: CallSide): void;
@@ -317,6 +322,17 @@ export function makeCallConnections({
       side.signalingDown = true;
       if (call.phase === "ONGOING") startDrop(uuid, role, side);
       report(uuid, role, side);
+    },
+
+    release(uuid, role, removed) {
+      const found = lookup(uuid, role);
+      if (!found) return;
+      const { call, side } = found;
+      side.sockets = Math.max(0, side.sockets - removed);
+      if (side.sockets > 0) return;
+      clearTimers(side);
+      call.sides.delete(role);
+      if (call.sides.size === 0) calls.delete(uuid);
     },
 
     mediaConnected(uuid, role, candidateType) {

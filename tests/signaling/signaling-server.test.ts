@@ -14,7 +14,7 @@ import { attachSignaling, type SignalingAck, type SignalingDeps, type SignalingH
 import type { AppEvent } from "../../src/use-cases/app-events";
 import type { ConsentPrompt, ConsentState, RecordConsentInput } from "../../src/use-cases/consent.use-cases";
 import type { AgentIncomingCall } from "../../src/use-cases/realtime.use-cases";
-import { makeFakeTimers, until } from "./helpers";
+import { deferred, makeFakeTimers, until } from "./helpers";
 
 setupLogger("silent");
 
@@ -94,6 +94,8 @@ type HarnessOptions = {
   locationByCall?: Map<string, CallerLocation>;
   /** What an agent's handshake read, when the call has moved on by the time the socket is in its rooms. */
   agentJoinSnapshot?: StaffCallSummary;
+  /** Holds an agent's handshake open after its assignment check, until resolved. */
+  agentJoinGate?: Promise<void>;
 };
 
 async function createHarness(opts: HarnessOptions = {}) {
@@ -192,6 +194,10 @@ async function createHarness(opts: HarnessOptions = {}) {
         if (!mine) throw notFound("Call not found");
         if (call.endedAt && clock().getTime() - call.endedAt.getTime() > LINGER_MS) {
           throw conflict("The call has finished");
+        }
+        if (claims.role === "AGENT" && opts.agentJoinGate) {
+          log.push(`agentJoinChecked:${claims.staffId}`);
+          await opts.agentJoinGate;
         }
         return call;
       },
@@ -1272,7 +1278,7 @@ describe("caller_location", () => {
     activeCleanup = h.cleanup;
     const previous = await join(h, await agentCallToken(h));
 
-    // The call moves on to agent 11, who answers; agent 10's socket is still connected.
+    // The call moves on to agent 11, who answers; agent 10's socket was connected until then.
     const answered = sampleCall({ agentId: 11 });
     calls.set("CALL-01", answered);
     const assignedToken = (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "AGENT", deviceId: "staff-11", staffId: 11 })).token;
@@ -1280,7 +1286,7 @@ describe("caller_location", () => {
     h.appEvents.publish({ type: "CALL_CHANGED", cause: "ANSWERED", call: answered });
     h.appEvents.publish({ type: "LOCATION_UPDATED", callUuid: "CALL-01", agentId: 11, status: "ONGOING", location });
     await until(() => assigned.received.length >= 2, "caller_location for the assigned agent");
-    await flush(h, previous.socket);
+    await until(() => !previous.socket.connected, "previous agent's socket closed");
 
     expect(previous.received).toEqual([]);
     expect(assigned.received.at(-1)).toEqual(payload);
@@ -1294,5 +1300,149 @@ describe("caller_location", () => {
     await flush(h, agent.socket);
 
     expect(agent.received).toEqual([]);
+  });
+});
+
+describe("an agent who is no longer assigned to the call", () => {
+  type Harness = Awaited<ReturnType<typeof createHarness>>;
+  const queued = () => sampleCall({ status: "QUEUED", agentId: null, answeredAt: null });
+  const ringingFor = (agentId: number) => sampleCall({ status: "RINGING", agentId, answeredAt: null });
+
+  const callTokenFor = async (h: Harness, staffId: number) =>
+    (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "AGENT", deviceId: `staff-${staffId}`, staffId })).token;
+  const callerCallToken = async (h: Harness) =>
+    (await h.tokens.issueCallToken({ callUuid: "CALL-01", role: "CALLER", deviceId: "dev-caller-1", staffId: null })).token;
+
+  /** A joined socket plus the name of every event it gets, once its join work is done. */
+  async function join(h: Harness, token: string) {
+    const events: string[] = [];
+    const socket = h.connect({ token });
+    socket.onAny((event: string) => events.push(event));
+    await until(() => events.includes("call_state"), "call_state on join");
+    await h.signaling.idle();
+    return { socket, events };
+  }
+
+  function change(h: Harness, cause: "REJECTED" | "RING_TIMEOUT" | "RINGING" | "ANSWERED" | "HOLD_STARTED", call: StaffCallSummary) {
+    h.calls.set(call.uuid, call);
+    h.appEvents.publish({ type: "CALL_CHANGED", cause, call });
+  }
+
+  for (const cause of ["REJECTED", "RING_TIMEOUT"] as const) {
+    test(`after ${cause} their call socket gets nothing more, while the staff socket, the new agent and the caller still do`, async () => {
+      const h = await createHarness({ calls: new Map([["CALL-01", ringingFor(10)]]) });
+      activeCleanup = h.cleanup;
+      const staffSocket = await h.connectReady((await h.tokens.issueStaffToken(10)).token);
+      const staffStates: { status: string }[] = [];
+      staffSocket.on("call_state", (s: { status: string }) => staffStates.push(s));
+      const caller = await join(h, await callerCallToken(h));
+      const previous = await join(h, await callTokenFor(h, 10));
+      change(h, "RINGING", ringingFor(10));
+      await h.signaling.idle();
+      await until(() => staffStates.length === 1, "ringing call_state");
+      const before = previous.events.length;
+
+      change(h, cause, queued());
+      await until(() => staffStates.some((s) => s.status === "QUEUED"), "call_state that closes the popup");
+      await until(() => !previous.socket.connected, "previous agent's call socket closed");
+
+      change(h, "RINGING", ringingFor(11));
+      const assigned = await join(h, await callTokenFor(h, 11));
+      change(h, "ANSWERED", sampleCall({ agentId: 11 }));
+      change(h, "HOLD_STARTED", sampleCall({ agentId: 11, heldAt: T0 }));
+      h.appEvents.publish({ type: "CARD_BLOCKED", callUuid: "CALL-01", maskedNumber: "5264 **** **** 1234", blockRef: "BLK-001", blockedAt: T0 });
+      h.appEvents.publish({ type: "TICKET_CREATED", callUuid: "CALL-01", ticketNumber: "TKT-1", subject: "Kartu" });
+      await until(() => assigned.events.includes("ticket_created") && caller.events.includes("ticket_created"), "events for the current sides");
+
+      expect(previous.events.slice(before)).toEqual([]);
+      expect(assigned.events).toEqual(expect.arrayContaining(["call_state", "hold_state", "card_blocked"]));
+      expect(caller.socket.connected).toBe(true);
+      expect(assigned.socket.connected).toBe(true);
+      expect(h.log.some((l) => l.startsWith("sigDisconnected:"))).toBe(false);
+    });
+  }
+
+  for (const closedByClient of [false, true]) {
+    const how = closedByClient ? "that they closed themselves while ringing" : "that the server removed";
+    test(`a socket ${how} is no disconnect of the agent who answers next`, async () => {
+      const h = await createHarness({ calls: new Map([["CALL-01", ringingFor(10)]]) });
+      activeCleanup = h.cleanup;
+      await join(h, await callerCallToken(h));
+      const previous = await join(h, await callTokenFor(h, 10));
+      if (closedByClient) {
+        previous.socket.disconnect();
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      change(h, "REJECTED", queued());
+      change(h, "RINGING", ringingFor(11));
+      change(h, "ANSWERED", sampleCall({ agentId: 11 }));
+      await h.signaling.idle();
+      h.timers.advance(GRACE_MS * 2);
+      await h.signaling.idle();
+
+      expect(h.log.filter((l) => l.startsWith("sigDisconnected:") || l.startsWith("failCall:"))).toEqual([]);
+    });
+  }
+
+  test("the new agent's dropped socket is noticed although the previous agent had one", async () => {
+    const h = await createHarness({ calls: new Map([["CALL-01", ringingFor(10)]]), sfuConnected: false });
+    activeCleanup = h.cleanup;
+    await join(h, await callerCallToken(h));
+    await join(h, await callTokenFor(h, 10));
+    change(h, "REJECTED", queued());
+    change(h, "RINGING", ringingFor(11));
+    change(h, "ANSWERED", sampleCall({ agentId: 11 }));
+    const assigned = await join(h, await callTokenFor(h, 11));
+
+    assigned.socket.disconnect();
+    await until(() => h.log.includes("sigDisconnected:CALL-01:AGENT"), "disconnect of the assigned agent", 500);
+    h.timers.advance(GRACE_MS);
+    await h.signaling.idle();
+    expect(h.log.some((l) => l.startsWith("failCall:CALL-01:"))).toBe(true);
+  });
+
+  test("the same agent can connect again when the call rings them again", async () => {
+    const h = await createHarness({ calls: new Map([["CALL-01", ringingFor(10)]]) });
+    activeCleanup = h.cleanup;
+    const first = await join(h, await callTokenFor(h, 10));
+    change(h, "REJECTED", queued());
+    await until(() => !first.socket.connected, "first socket closed");
+
+    change(h, "RINGING", ringingFor(10));
+    const again = await join(h, await callTokenFor(h, 10));
+    change(h, "ANSWERED", sampleCall());
+    change(h, "HOLD_STARTED", sampleCall({ heldAt: T0 }));
+    await until(() => again.events.includes("hold_state"), "hold_state on the new socket");
+    expect(again.socket.connected).toBe(true);
+  });
+
+  test("a handshake still in flight when the call is rejected gets nothing and is not tracked", async () => {
+    const gate = deferred();
+    const h = await createHarness({ calls: new Map([["CALL-01", ringingFor(10)]]), agentJoinGate: gate.promise });
+    activeCleanup = h.cleanup;
+    const caller = await join(h, await callerCallToken(h));
+    const peers: string[] = [];
+    caller.socket.on("peer_connection", (p: { role: string }) => peers.push(p.role));
+    const events: string[] = [];
+    let closedByServer = false;
+    const late = h.connect({ token: await callTokenFor(h, 10) });
+    late.onAny((event: string) => events.push(event));
+    late.on("disconnect", () => (closedByServer = true));
+    await until(() => h.log.includes("agentJoinChecked:10"), "handshake past the assignment check");
+
+    change(h, "REJECTED", queued());
+    await h.signaling.idle();
+    gate.resolve();
+    await until(() => closedByServer, "late socket closed", 500);
+
+    change(h, "RINGING", ringingFor(11));
+    change(h, "ANSWERED", sampleCall({ agentId: 11 }));
+    await h.signaling.idle();
+    h.timers.advance(GRACE_MS * 2);
+    await h.signaling.idle();
+    expect(events).toEqual([]);
+    expect(peers).not.toContain("AGENT");
+    expect(h.log.filter((l) => l.startsWith("sigDisconnected:"))).toEqual([]);
   });
 });
