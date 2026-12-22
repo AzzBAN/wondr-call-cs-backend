@@ -268,6 +268,59 @@ describe("refreshStaff & logoutStaff", () => {
   });
 });
 
+describe("purgeStaleRefreshTokens", () => {
+  const DAY = 86_400_000;
+
+  test("deletes rotated rows only after the grace window, so reuse of a fresh rotated token is still detected", async () => {
+    const { auth, staffRefreshTokenRepository, advance } = setup([RINA]);
+    const login = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+    await auth.refreshStaff({ refreshToken: login.refreshToken });
+
+    advance(DAY - 1000); // rotated token is just inside the grace window
+    expect(await auth.purgeStaleRefreshTokens()).toBe(0);
+    expect(staffRefreshTokenRepository.rows.size).toBe(2);
+    await expect(auth.refreshStaff({ refreshToken: login.refreshToken })).rejects.toMatchObject({ status: 401 });
+    expect(staffRefreshTokenRepository.rows.get(2)!.revokedAt).not.toBeNull(); // theft detection still ran
+
+  });
+
+  test("keeps the active token and removes the rotated one once past the grace window", async () => {
+    const { auth, staffRefreshTokenRepository, advance } = setup([RINA]);
+    const login = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+    const rotated = await auth.refreshStaff({ refreshToken: login.refreshToken });
+
+    advance(DAY + 1000);
+    expect(await auth.purgeStaleRefreshTokens()).toBe(1);
+    expect([...staffRefreshTokenRepository.rows.keys()]).toEqual([2]);
+    expect(staffRefreshTokenRepository.rows.get(2)!.replacedBy).toBeNull();
+
+    // The live session still refreshes.
+    await expect(auth.refreshStaff({ refreshToken: rotated.refreshToken })).resolves.toBeTruthy();
+  });
+
+  test("removes expired rows after the grace window and keeps unexpired ones", async () => {
+    const { auth, staffRefreshTokenRepository, advance } = setup([RINA]);
+    await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" }); // expires T0 + 7d
+
+    advance(7 * DAY + 1000); // expired, still inside the grace window
+    expect(await auth.purgeStaleRefreshTokens()).toBe(0);
+    advance(DAY);
+    expect(await auth.purgeStaleRefreshTokens()).toBe(1);
+    expect(staffRefreshTokenRepository.rows.size).toBe(0);
+  });
+
+  test("purges in batches until nothing stale is left", async () => {
+    const { auth, staffRefreshTokenRepository, advance } = setup([RINA]);
+    for (let i = 0; i < 5; i++) {
+      const s = await auth.loginStaff({ email: "rina@bni.co.id", password: "s3cret-pass" });
+      await auth.logoutStaff({ refreshToken: s.refreshToken });
+    }
+    advance(2 * DAY);
+    expect(await auth.purgeStaleRefreshTokens({ batchSize: 2 })).toBe(5);
+    expect(staffRefreshTokenRepository.rows.size).toBe(0);
+  });
+});
+
 describe("authenticateStaff", () => {
   test("returns the active account behind a valid token", async () => {
     const { auth, tokens } = setup([RINA]);
