@@ -9,6 +9,7 @@ import {
   EndCallBody,
   ListCallSessionsQuery,
   ReportFraudBody,
+  ShareLocationBody,
   StartCallBody,
   toCallerCallResponse,
   toCallEventResponse,
@@ -17,6 +18,7 @@ import {
   toCardResponse,
   toQueuePositionResponse,
   toSessionResponse,
+  toShareLocationResponse,
   toVerificationResponse,
   UpdateNotesBody,
   VerifyCallerBody,
@@ -29,6 +31,7 @@ type HttpCallUseCase =
   | "getQueuePosition"
   | "cancelCall"
   | "hangUpCall"
+  | "shareLocation"
   | "listCalls"
   | "getCall"
   | "listCallEvents"
@@ -80,6 +83,13 @@ export function makeCallController(useCases: Pick<CallUseCases, HttpCallUseCase>
       const caller = callerOf(req);
       const { params } = validateRequest(req, { params: CallUuidParams });
       return ok(toCallerCallResponse(await useCases.hangUpCall({ caller, uuid: params.uuid })));
+    },
+
+    async shareLocation(req) {
+      const caller = callerOf(req);
+      const { params, body } = validateRequest(req, { params: CallUuidParams, body: ShareLocationBody });
+      const location = { ...body, accuracy: body.accuracy ?? null, capturedAt: new Date(body.capturedAt) };
+      return ok(toShareLocationResponse(await useCases.shareLocation({ caller, uuid: params.uuid, location })));
     },
 
     // ---- staff (dashboard)

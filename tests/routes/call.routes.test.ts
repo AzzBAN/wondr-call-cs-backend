@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Router } from "express";
 import type { Server } from "node:http";
 import { makeCallController, type CallController } from "../../src/controllers/call.controller";
+import { CallAlreadyEnded } from "../../src/entities/call/call.errors";
 import { makeCallRoutes } from "../../src/routes/call.routes";
 import { notFound } from "../../src/shared/app-error";
 import type { CallUseCases, StaffCallSummary } from "../../src/use-cases/call.use-cases";
@@ -90,6 +91,11 @@ const fakeUseCases: Pick<CallUseCases, keyof CallController> = {
   blockCard: record("blockCard", { cardId: 501, blockRef: "BLK-1", blockedAt: T0 }),
   reportFraud: record("reportFraud", CALL),
   cancelCallAsSupervisor: record("cancelCallAsSupervisor", { ...CALL, status: "CANCELLED" as const }),
+  async shareLocation(input) {
+    seen.push(["shareLocation", input]);
+    if (input.uuid === "SIM-CALL-ENDED") throw new CallAlreadyEnded();
+    return { sharedAt: T0 };
+  },
   forceAgentOffline: record("forceAgentOffline", {
     id: 7,
     fullName: "Rina",
@@ -212,6 +218,68 @@ describe("caller routes", () => {
     const { status, body } = await call("GET", "/api/calls/SIM-CALL-03/queue-position", { as: "guest" });
     expect(status).toBe(200);
     expect(body.data).toEqual({ status: "QUEUED", position: 2 });
+  });
+});
+
+describe("POST /:uuid/location", () => {
+  const BODY = { latitude: -6.2023, longitude: 106.8186, accuracy: 12.5, capturedAt: "2026-12-02T15:00:00+07:00" };
+  const share = (uuid: string, body: unknown, as: Actor = "guest") => call("POST", `/api/calls/${uuid}/location`, { as, body });
+
+  test("answers only the server time, and the use case gets a Date", async () => {
+    const { status, body } = await share("SIM-CALL-03", BODY);
+    expect(status).toBe(200);
+    expect(body.data).toEqual({ sharedAt: T0.toISOString() });
+    expect(seen.at(-1)).toEqual([
+      "shareLocation",
+      {
+        caller: { type: "GUEST", callUuid: guestCallUuid, deviceId: "dev-2", guestName: "Budi", guestPhone: null },
+        uuid: "SIM-CALL-03",
+        location: { latitude: -6.2023, longitude: 106.8186, accuracy: 12.5, capturedAt: T0 },
+      },
+    ]);
+  });
+
+  test("a null or missing accuracy reaches the use case as null", async () => {
+    const { accuracy: _accuracy, ...withoutAccuracy } = BODY;
+    for (const sent of [{ ...BODY, accuracy: null }, withoutAccuracy]) {
+      expect((await share("SIM-CALL-03", sent)).status).toBe(200);
+      expect(seen.at(-1)).toMatchObject(["shareLocation", { location: { accuracy: null } }]);
+    }
+  });
+
+  test("an invalid body is a 400 naming the field, and the use case is not called", async () => {
+    const before = seen.length;
+    const { capturedAt: _capturedAt, ...withoutCapturedAt } = BODY;
+    const cases: [string, unknown][] = [
+      ["latitude", { ...BODY, latitude: 91 }],
+      ["longitude", { ...BODY, longitude: "106" }],
+      ["accuracy", { ...BODY, accuracy: -1 }],
+      ["capturedAt", withoutCapturedAt],
+      ["capturedAt", { ...BODY, capturedAt: "yesterday" }],
+    ];
+    for (const [field, sent] of cases) {
+      const { status, body } = await share("SIM-CALL-03", sent);
+      expect(status).toBe(400);
+      expect(body.error).toMatchObject({ code: "VALIDATION_ERROR", details: [{ in: "body", path: field }] });
+    }
+    expect(seen.length).toBe(before);
+  });
+
+  test("a finished call is a 409 CALL_ALREADY_ENDED", async () => {
+    const { status, body } = await share("SIM-CALL-ENDED", BODY);
+    expect(status).toBe(409);
+    expect(body.error.code).toBe("CALL_ALREADY_ENDED");
+  });
+
+  test("the 31st share of a call is a 429; other calls and other devices keep their own limit", async () => {
+    for (let i = 0; i < 30; i++) expect((await share("SIM-CALL-RATE", BODY)).status).toBe(200);
+    const refused = await share("SIM-CALL-RATE", BODY);
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBe("900");
+    // The controller trims the uuid, so padding it must not open a fresh window.
+    expect((await share("SIM-CALL-RATE%20", BODY)).status).toBe(429);
+    expect((await share("SIM-CALL-03", BODY)).status).toBe(200);
+    expect((await share("SIM-CALL-RATE", BODY, "customer")).status).toBe(200);
   });
 });
 

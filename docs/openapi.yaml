@@ -468,6 +468,53 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /api/calls/{uuid}/location:
+    post:
+      tags: [Calls (Caller)]
+      operationId: shareLocation
+      summary: Share the caller's location
+      description: |
+        Optional. Sends one position of the caller while the call is `QUEUED`, `RINGING` or `ONGOING`; it replaces the
+        previous one, and only the agent who answered sees it. A `capturedAt` in the future is stored as the server's time.
+        Limit: 30 requests per call and device per 15 minutes.
+        The coordinates are never returned by any REST endpoint and are erased about a minute after the call ends;
+        `LOCATION_SHARED` is recorded once, without coordinates.
+      security:
+        - callerBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CallUuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ShareLocationRequest"
+      responses:
+        "200":
+          description: Location stored
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [sharedAt]
+                        properties:
+                          sharedAt: { type: string, format: date-time, description: Server time }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
   /api/calls/{uuid}/callback:
     post:
       tags: [Calls (Caller)]
@@ -2624,7 +2671,7 @@ components:
                 `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `TOO_MANY_REQUESTS`, `INTERNAL_ERROR`,
                 `UPSTREAM_ERROR`, `SERVICE_UNAVAILABLE`) or DomainError code (`INVALID_CALL_INPUT`,
                 `INVALID_CALL_TRANSITION`, `AGENT_NOT_ASSIGNED`, `CALL_NOT_ONGOING`,
-                `CALL_ALREADY_ON_HOLD`, `CALL_NOT_ON_HOLD`,
+                `CALL_ALREADY_ON_HOLD`, `CALL_NOT_ON_HOLD`, `CALL_ALREADY_ENDED`,
                 `VERIFICATION_NOT_REQUIRED`, `VERIFICATION_LIMIT_REACHED`, `CALLER_NOT_VERIFIED`,
                 `INVALID_TICKET_INPUT`, `INVALID_TICKET_TRANSITION`, `TICKET_CLOSED`,
                 `TICKET_NOT_WAITING_CUSTOMER`, `TICKET_NUMBER_TAKEN`, `INVALID_STAFF_INPUT`,
@@ -2719,6 +2766,7 @@ components:
         - TICKET_CREATED
         - HOLD_STARTED
         - HOLD_ENDED
+        - LOCATION_SHARED
 
     CardBlockReason:
       type: string
@@ -3063,6 +3111,15 @@ components:
       required: [notes]
       properties:
         notes: { type: string, maxLength: 1000 }
+
+    ShareLocationRequest:
+      type: object
+      required: [latitude, longitude, capturedAt]
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90, example: -6.2023 }
+        longitude: { type: number, minimum: -180, maximum: 180, example: 106.8186 }
+        accuracy: { type: number, nullable: true, minimum: 0, maximum: 9999999, description: Metres, example: 12.5 }
+        capturedAt: { type: string, format: date-time, example: "2026-12-22T04:00:00Z" }
 
     VerifyCallerRequest:
       type: object
