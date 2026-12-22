@@ -116,6 +116,7 @@ export const authUseCases = makeAuthUseCases({
   wondrTokenVerifier,
   transaction,
   clock,
+  refreshTokenPurgeGraceMs: config.tokens.staffRefreshPurgeGraceMs,
 });
 
 export const realtimeUseCases = makeRealtimeUseCases({

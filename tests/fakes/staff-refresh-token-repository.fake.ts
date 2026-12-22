@@ -81,4 +81,23 @@ export class FakeStaffRefreshTokenRepository implements StaffRefreshTokenReposit
     }
     return snapshots.length;
   }
+
+  async purgeStale(_tx: Tx, { before, limit }: { before: Date; limit: number }): Promise<number> {
+    const stale = [...this.rows.values()]
+      .filter((r) => (r.revokedAt !== null && r.revokedAt < before) || r.expiresAt < before)
+      .slice(0, limit);
+    for (const row of stale) {
+      this.rows.delete(row.id);
+      // ON DELETE SET NULL on replaced_by
+      for (const other of this.rows.values()) {
+        if (other.replacedBy === row.id) this.rows.set(other.id, { ...other, replacedBy: null });
+      }
+    }
+    if (stale.length > 0) {
+      this.undo.push(() => {
+        for (const r of stale) this.rows.set(r.id, r);
+      });
+    }
+    return stale.length;
+  }
 }
