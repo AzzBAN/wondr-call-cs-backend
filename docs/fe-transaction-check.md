@@ -131,6 +131,8 @@ The three questions, the lookup and the decision share **3 failed attempts per c
 | `409 CALLER_NOT_VERIFIED` | The three questions have not been answered yet | Show the three questions |
 | `409 VERIFICATION_NOT_REQUIRED` | Logged-in caller, or the check already passed | Load the call again |
 | `409 CALL_NOT_ONGOING`, `409 AGENT_NOT_ASSIGNED` | The call ended, or it belongs to another agent | As on the other call actions |
+| `409 CONFLICT` | Another check for this call is still running (a double click), or the call changed at the same moment | Disable the buttons while a request is running, then load the call again |
+| `404 NOT_FOUND` | No such call, or core banking does not know the customer. Also when core-sim is still an older version: restart it with this release | Show the message. It does not cost an attempt |
 | `502 UPSTREAM_ERROR` | Core banking did not answer | Let the agent try again. It does not cost an attempt |
 
 ---
@@ -143,9 +145,9 @@ The three questions, the lookup and the decision share **3 failed attempts per c
 | `src/pages/ActiveCallPage.tsx:78` | A verified guest sees `Customer360Card` and `DebitCardsCard` | While `needsTransactionCheck` is true, show a new transaction check card **in place of `DebitCardsCard`** (it also holds the fraud button). Keep `Customer360Card` |
 | `src/hooks/useAgentConsole.ts:205` (`loadCallDetails`), `:363` (`reloadCards`), `:392` (`verify`) | Cards load as soon as the caller is verified; `verify` sets `cardsLoadStatus: 'loading'` on a match | Load cards, and set `'loading'`, only when `canUseCards` is true. Load them after a confirmed decision |
 | `src/hooks/useAgentConsole.ts:77`, `:241`, `:392` | `attempts` is counted in the browser. It adds an entry for a successful try too, and `onCallState` never updates it, so a failed transaction check would not be counted | Take the number of failures from `failedVerifications` in every staff call, and the remaining ones from `attemptsLeft`. `GuestVerificationCard` and `GuestScopeCard` read `call.attempts.length` |
-| `src/hooks/useAgentConsole.ts:58` (`callFor`), `:226` (`onCallState`) | – | Keep `transactionCheckPassed` on the call in the store and update it from every `call_state` |
+| `src/hooks/useAgentConsole.ts:59` (`callFor`), `:226` (`onCallState`) | – | Keep `transactionCheckPassed` on the call in the store and update it from every `call_state` |
 | `src/components/organisms/call/GuestScopeCard.tsx:6` | Says "Blokir kartu instan" and "Laporkan fraud" open right after verification | "Buat Mini-Ticket" opens after verification; the other two after the transaction check |
-| `src/utilities/labels.ts:54` and `:100`, `src/utilities/tones.ts:56` | No label for the new events | `TRANSACTIONS_VIEWED` ("Transaksi terakhir dilihat") and `TRANSACTIONS_CONFIRMED` ("Transaksi dikonfirmasi"). `VERIFICATION_FAILED` now ends with the step: `attempt 2 of 3;step=IDENTITY`, `LOOKUP` or `TRANSACTIONS` |
+| `src/utilities/labels.ts:100` (`CALL_EVENT_LABEL`), `src/utilities/tones.ts:56` | No label for the new events | `TRANSACTIONS_VIEWED` ("Transaksi terakhir dilihat") and `TRANSACTIONS_CONFIRMED` ("Transaksi dikonfirmasi"). `VERIFICATION_FAILED` now ends with the step: `attempt 2 of 3;step=IDENTITY`, `LOOKUP` or `TRANSACTIONS` |
 
 Keep the transactions in memory only, for the call they belong to. Do not write them, the account number or the card digits to storage, logs or analytics. Drop them after a decision, after a new lookup, when the call ends, and when another call starts.
 

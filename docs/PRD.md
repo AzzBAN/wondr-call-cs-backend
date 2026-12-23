@@ -301,11 +301,13 @@ The Web App is a unified single-page application (HTTPS required for Browser Web
   - Displays unverified `guest_name` and `guest_phone` (*"Tamu"* when no name was given) with an amber warning banner: *"Identitas Tamu Belum Terverifikasi — Dilarang memberikan informasi rekening atau melakukan blokir sebelum verifikasi cocok."*
   - **Verification Form (`POST /api/calls/{uuid}/verify`):** Agent inputs caller's spoken `phone`, `birthDate`, and `motherMaidenName`.
   - Backend calls Core Banking `POST /mb/customers/verify` outside the DB transaction:
-    - **Match (`true`):** Upserts `CUSTOMER` by `cif_number`, sets `verification_status = 'VERIFIED'`, `verified_by = agentId`, `verified_at = now`, logs `VERIFIED`, and immediately unlocks Protective Actions + loads customer's prior calls & tickets!
+    - **Match (`true`):** Upserts `CUSTOMER` by `cif_number`, sets `verification_status = 'VERIFIED'`, `verified_by = agentId`, `verified_at = now`, logs `VERIFIED`, and loads the customer's prior calls & tickets. Follow-up tickets open now; card and fraud actions still need the transaction check below.
     - **Mismatch (`false`):** Logs `VERIFICATION_FAILED` and updates attempt counter (`1/3`, `2/3`). On the **3rd failure** (Rule #6), locks `verification_status = 'FAILED'`, disables further verification/account actions, and flags the session for Supervisor review.
 
+  - **Transaction Check (`POST /api/calls/{uuid}/transaction-check`, then `/transaction-check/decision`):** needed before a `VERIFIED` guest's cards or a fraud report, whatever the call reason. The agent enters the account number or a card's last 4 digits, sees the customer's recent transactions, asks an open question without reading the list out, and confirms or rejects the caller. A wrong number or a rejection counts toward the same 3 attempts. CS stores only when the list was viewed and confirmed.
+
 #### D. Core Banking Protective Actions Panel
-Unlocked **only** when `verification_status IN ('LOGGED_IN', 'VERIFIED')` (Rule #7):
+Unlocked **only** when `verification_status = 'LOGGED_IN'`, or `'VERIFIED'` **and** the transaction check passed (Rule #7; otherwise `409 TRANSACTION_CHECK_REQUIRED`):
 1. **Debit Card Lookup & Instant Block (`GET /api/calls/{uuid}/cards`, `POST /api/calls/{uuid}/cards/{cardId}/block`):**
    - Displays cards across all customer accounts from Core Banking: `card_type`, `masked_number` (`5264 **** **** 1234`), `masked_account_number` (`******5678`), and current `status` (`ACTIVE` / `BLOCKED`).
    - Agent clicks **"Blokir Kartu"**, selects reason (`LOST`, `STOLEN`, `FRAUD`, `OTHER`), and confirms verbal customer consent.
@@ -750,12 +752,12 @@ Aligning existing backend routes (`src/routes/*.ts`), `db-spec.md` §9, and new 
 | Domain | Endpoint | Actor | Status in Repo | Purpose |
 | --- | --- | --- | --- | --- |
 | **Wondr Core** | `POST /wondr/auth/login`, `/refresh`, `/logout`, `GET /wondr/.well-known/jwks.json` | Mobile App / Backend CS | ✅ Built (`core-sim`) | Customer Wondr login, token rotation, JWKS verification |
-| **Core Banking** | `POST /mb/customers/verify`, `GET /mb/customers/:cif/cards`, `POST /mb/cards/:id/block` | Backend CS only | ✅ Built (Gateway + `core-sim`) | Zero-knowledge verification, card listing, CIF-checked card block |
+| **Core Banking** | `POST /mb/customers/verify`, `GET /mb/customers/:cif/cards`, `POST /mb/customers/:cif/transactions/lookup`, `POST /mb/cards/:id/block` | Backend CS only | ✅ Built (Gateway + `core-sim`) | Zero-knowledge verification, card listing, CIF-checked card block |
 | **Guest & Staff Auth** | `POST /api/guest/session` | Mobile Guest | ✅ Built | Rate-limited 15m single-call `GUEST` JWT |
 | **Guest & Staff Auth** | `POST /api/auth/staff/login`, `GET /api/auth/staff/me` | Web Staff | ✅ Built | Staff JWT login (`AGENT`, `SUPERVISOR`, `ADMIN`) + `last_login_at` |
 | **Caller Call Flow** | `POST /api/calls`, `GET /api/calls/:uuid/queue-position`, `POST /api/calls/:uuid/session`, `/cancel`, `/hang-up`, `/callback` | Mobile (Auth & Guest) | ✅ Built | Start call (+ optional `context`), live queue position, rejoin/renew session, cancel, hang up, callback ticket |
 | **Agent Call Flow** | `GET /api/calls`, `GET /api/calls/:uuid`, `/events`, `POST .../answer`, `/reject`, `/end`, `PUT .../notes`, `POST .../cancel-queued` | Web Staff | ✅ Built | Call console, state transitions, audit events, wrap-up notes, supervisor queue cancel |
-| **Agent CB Actions** | `POST /api/calls/:uuid/verify`, `GET .../cards`, `POST .../cards/:cardId/block`, `POST .../fraud-report` | Web Agent | ✅ Built | Guest verification, debit card block, fraud report |
+| **Agent CB Actions** | `POST /api/calls/:uuid/verify`, `POST .../transaction-check`, `POST .../transaction-check/decision`, `GET .../cards`, `POST .../cards/:cardId/block`, `POST .../fraud-report` | Web Agent | ✅ Built | Guest verification, debit card block, fraud report |
 | **Staff & Agent Mgmt** | `PUT /api/staff/me/availability`, `POST /api/staff/:id/force-offline`, CRUD `/api/staff`, `/api/customers` | Agent / Supervisor / Admin | ✅ Built | Agent availability (`WRAP_UP` + `AGENT_STATUS_LOG`), force-offline, staff & customer directory |
 | **VoIP, SFU & Realtime** | `GET /api/turn-credentials`, `WS /ws/signaling` (`consent`, mediasoup, status), `GET /api/dashboard/stream` (SSE), `/snapshot`, `/callbacks`, `sfu/` (`/rooms/**`) | Mobile, Web, SFU | ✅ Built (`coturn` + `sfu` + WS + SSE) | HMAC-SHA1 TURN credentials, Socket.IO room per `call_uuid`, Button-1 consent, 4-case reconnect, read-only supervisor SSE |
 | **Mini-Tickets (Staff)** | `POST /api/tickets`, `GET /api/tickets`, `GET /api/tickets/:ticketNo`, `PATCH /api/tickets/:ticketNo`, `POST .../notes` | Agent / Supervisor / Admin (RO) | ✅ Built (`V3`) | Create ticket from call, triage queue, 5-phase transitions + SLA pause, public/internal notes |

@@ -23,7 +23,7 @@
 - **Customer 360 & Zero-Knowledge Verification:**
   - Instant customer profile + history + open tickets for `AUTHENTICATED` callers.
   - 3-strike Core Banking verification (`phone`, `birth_date`, `mother_maiden_name`) for `GUEST` callers—nothing sensitive stored in CS DB.
-- **Protective Core Banking Actions (Verified / Logged-In Only):**
+- **Protective Core Banking Actions (Logged-In, or Verified Guest after the Transaction Check):**
   - View customer's masked debit cards and execute **Instant Card Block** (`LOST`, `STOLEN`, `FRAUD`, `OTHER`) returning `block_ref`.
   - Log **Fraud Reports** (`FRAUD_REPORTED`).
   - Guest scope guardrail: verified guests get protective actions only (no unblock/transfers/phone change).
