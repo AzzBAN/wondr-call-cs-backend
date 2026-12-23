@@ -127,6 +127,7 @@ src/
 │   ├── call-sessions.repo.ts    # CALL_SESSION + CALL_EVENT
 │   ├── customers.repo.ts        # CUSTOMER
 │   ├── dashboard.repo.ts        # Read-only wallboard + callbacks queries (index-backed on IX_CALL_STATUS)
+│   ├── performance.repo.ts      # Read-only: handled (ENDED) calls per time slice, agent and reason, one statement per report
 │   ├── recording-consents.repo.ts # CONSENT_TEXT + RECORDING_CONSENT
 │   ├── staff-refresh-tokens.repo.ts # STAFF_REFRESH_TOKEN (rotating SHA-256 refresh tokens + reuse revocation)
 │   ├── staff.repo.ts            # STAFF_USER + AGENT + AGENT_STATUS_LOG
@@ -146,12 +147,13 @@ src/
 │   ├── customer.use-cases.ts    # upsertCustomer + CRUD + listCustomerCalls
 │   ├── dashboard.use-cases.ts   # Snapshot + callbacks + stream hub wiring
 │   ├── dashboard-stream.ts      # Shared SSE hub (coalescing, alerts, heartbeat, token/account recheck, backpressure)
+│   ├── performance.use-cases.ts # Team + own performance report (today/week/month, Jakarta periods)
 │   ├── realtime.use-cases.ts    # Call sessions, TURN credentials, media room proxy (+ recording re-arm on a recreated room)
 │   ├── recording.use-cases.ts   # Arm SFU recording after consent, SFU ingest/failure webhooks, QA list/detail/access, playback URL + stream, re-arm + retention sweeps
 │   ├── staff.use-cases.ts       # CRUD, availability, WRAP_UP sweep, absent-agent offline
 │   ├── ticket.use-cases.ts      # 5-phase mini-tickets, SLA pause/resume, customer/guest views, callback, expiry sweep
 │   └── index.ts                 # All use-case singletons, appEvents, agentPresence, tokenService
-├── controllers/                 # [3] no Express: auth, call, customer, dashboard, me, realtime, recording, staff, ticket (+ *.dto.ts, http.ts)
+├── controllers/                 # [3] no Express: auth, call, customer, dashboard, me, performance, realtime, recording, staff, ticket (+ *.dto.ts, http.ts)
 ├── policies/                    # [4] requireStaff(...roles), requireCaller, requireCallParticipant, requireCustomer, requireSfu (X-Api-Key), requireRecordingToken (?token=), rate-limit.ts
 ├── routes/                      # [4] auth, call, customer, dashboard, internal (/internal/sfu/**, never public), me, realtime, recording, staff, ticket + make-callback, make-stream-callback, make-binary-callback (Range), error-handler, response
 ├── signaling/                   # [4/5] Socket.IO server (/ws/signaling), 4-case reconnect tracker (call-connections.ts), keyed-serial.ts
@@ -228,6 +230,7 @@ Update this table whenever a piece is written.
 | Call recording, end to end + ops (`bun run e2e:recording` on throwaway Oracle + RustFS + SFU + Chromium; mock REC badge + Recordings tab; Postman "Recordings (QA)" folder) | ✅ Done, verified (66/66 e2e checks). Setup & operations guide: [`docs/rustfs-setup.md`](docs/rustfs-setup.md) |
 |Hold call + client-side hold music (V8 `held_at`, `HOLD_STARTED`/`HOLD_ENDED`, SFU room hold, `hold_state` + `hold_reminder` signaling, dashboard `onHold`, mock UI)|✅ Done, tested (`tests/entities/call-session.entity.test.ts`, `tests/sfu/sfu.test.ts`, `tests/sfu/audio.test.ts`, `tests/use-cases/call.use-cases.test.ts`, `tests/signaling/`, `tests/routes/`)|
 |Caller location (V9 `location_*` columns on `CALL_SESSION`, `POST /api/calls/:uuid/location`, `LOCATION_SHARED` without coordinates, `caller_location` to the AGENT only, the last position is kept on the call after it ends; mock "Bagikan lokasi" + Leaflet map)|✅ Done, tested (`tests/entities/call-session.entity.test.ts`, `tests/use-cases/call.use-cases.test.ts`, `tests/routes/`, `tests/signaling/`, `tests/mock/`) + verified in a browser on Oracle|
+|Performance reports (`performance.use-cases.ts`, `GET /api/dashboard/performance` for SUPERVISOR/ADMIN, `GET /api/staff/me/performance` for AGENT; only `ENDED` calls by `answered_at`, a cancelled ticket does not count as a ticket)|✅ Done, tested (`tests/use-cases/performance.use-cases.test.ts`, `tests/repositories/performance.repo.test.ts`, `tests/routes/performance.routes.test.ts`) + SQL verified on Oracle|
 | Phase 2+: `CallFeedback`, `CallQuality`, reports, Redis, Kafka | ⬜ Out of scope for Phase 1.5 (tables created by V2/V3 migrations) |
 
 ## Business rules (entities)

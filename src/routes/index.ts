@@ -6,6 +6,7 @@ import {
   customerController,
   dashboardController,
   meController,
+  performanceController,
   realtimeController,
   recordingController,
   staffController,
@@ -32,10 +33,10 @@ routes.use("/api/calls", makeCallRoutes({ controller: callController, realtimeCo
 routes.use("/api/calls", makeCallRecordingRoutes({ controller: recordingController, policies }));
 routes.use("/api/recordings", makeRecordingRoutes({ controller: recordingController, policies }));
 routes.use("/api/me", makeMeRoutes({ controller: meController, ticketController, policies }));
-routes.use("/api/staff", makeStaffRoutes({ controller: staffController, callController, policies }));
+routes.use("/api/staff", makeStaffRoutes({ controller: staffController, callController, performanceController, policies }));
 routes.use("/api/turn-credentials", makeTurnRoutes({ controller: realtimeController, policies }));
 routes.use("/api/tickets", makeTicketRoutes({ controller: ticketController, policies }));
 routes.use("/api/guest/tickets", makeGuestTicketRoutes({ controller: ticketController, policies }));
-routes.use("/api/dashboard", makeDashboardRoutes({ controller: dashboardController, policies }));
+routes.use("/api/dashboard", makeDashboardRoutes({ controller: dashboardController, performanceController, policies }));
 // The media server only (X-Api-Key). Not under /api: keep /internal off the public reverse proxy.
 routes.use("/internal/sfu/recordings", makeInternalRoutes({ controller: recordingController, policies, maxBytes: config.recording.maxBytes }));

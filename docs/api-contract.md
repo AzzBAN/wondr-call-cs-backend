@@ -234,12 +234,14 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 | `GET` | `/api/dashboard/snapshot` | `SUPERVISOR`, `ADMIN` | `200` | `application/json` | `DashboardSnapshot` |
 | `GET` | `/api/dashboard/stream` | `SUPERVISOR`, `ADMIN` | `200` | `text/event-stream` | SSE stream (`snapshot`, `alert`, `: heartbeat`) |
 | `GET` | `/api/dashboard/callbacks` | `SUPERVISOR`, `ADMIN` | `200` | `?date=YYYY-MM-DD&handled=true\|false&page=1&pageSize=20` | `Page<CallbackItem>` |
+| `GET` | `/api/dashboard/performance` | `SUPERVISOR`, `ADMIN` | `200` | `?period=today\|week\|month` (default `week`) | `TeamPerformanceReport` |
 
 ### 4.9 Staff Management
 
 | Method | Path | Auth | Status | Query / Body | Response `data` |
 | --- | --- | --- | --- | --- | --- |
 | `PUT` | `/api/staff/me/availability` | `AGENT` | `200` | `{ availability: "OFFLINE" \| "AVAILABLE" \| "AWAY" }` | `Staff` |
+| `GET` | `/api/staff/me/performance` | `AGENT` | `200` | `?period=today\|week\|month` (default `week`) | `PerformanceReport` *(own calls only)* |
 | `POST` | `/api/staff/:id/force-offline` | `SUPERVISOR`, `ADMIN` | `200` | `{ endActiveCall?: boolean }` | `Staff` |
 | `GET` | `/api/staff` | `SUPERVISOR`, `ADMIN` | `200` | `?q=&role=&page=1&pageSize=20` | `Page<Staff>` |
 | `GET` | `/api/staff/:id` | `SUPERVISOR`, `ADMIN` | `200` | — | `Staff` |
@@ -693,6 +695,30 @@ export interface CallbackItem {
   endedAt: string;
   ticketNumber: string | null;
 }
+
+// ---- Performance reports. Only ENDED calls, dated by answeredAt; periods are Asia/Jakarta (weeks start on Monday).
+/** resolved = no ticket. A cancelled ticket does not count as a ticket. resolved + withTicket = calls. */
+export interface CallCounts {
+  calls: number;
+  resolved: number;
+  withTicket: number;
+}
+export type CallTotals = CallCounts & { averageHandleSec: number | null }; // null without calls
+
+export interface PerformanceReport {
+  period: "today" | "week" | "month";
+  from: string;
+  to: string; // when the report was made
+  totals: CallTotals;
+  previous: CallTotals & { from: string; to: string }; // same elapsed span of the period before
+  volume: (CallCounts & { from: string })[]; // per hour (today), day (week) or 7 days from the 1st (month), up to now, empty ones included
+  trend: (CallCounts & { from: string })[]; // last 4 periods, oldest first, this one last
+  categories: (CallCounts & { callReason: CallReason })[]; // highest ticket share first
+}
+
+export type TeamPerformanceReport = PerformanceReport & {
+  agents: (CallTotals & { id: number; fullName: string; employeeCode: string; trend: (CallCounts & { from: string })[] })[];
+};
 
 // ---- Call recordings (§4.11) and the REC indicator (§5.2)
 export type RecordingState = { active: true; startedAt: string } | { active: false };

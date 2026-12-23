@@ -76,6 +76,9 @@ const eventually = async (check: () => boolean, ms = 1000) => {
   }
 };
 
+/** Has its own suite (performance.routes.test.ts). */
+const notUsed = async () => ({ statusCode: 500, body: null });
+
 let server: Server | undefined;
 let useCases: DashboardUseCases | undefined;
 afterEach(() => {
@@ -112,7 +115,7 @@ async function setup(o: Options = {}) {
     clock: () => new Date(Date.now() + (o.clockSkewMs ?? 0)),
     streamLimits: o.limits,
   });
-  const routes = Router().use("/api/dashboard", makeDashboardRoutes({ controller: makeDashboardController(useCases), policies: kit.policies }));
+  const routes = Router().use("/api/dashboard", makeDashboardRoutes({ controller: makeDashboardController(useCases), performanceController: { getTeamPerformance: notUsed }, policies: kit.policies }));
   const listening = await listen(routes);
   server = listening.server;
   const supervisor = await kit.addStaff("SUPERVISOR");

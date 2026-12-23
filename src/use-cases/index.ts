@@ -9,6 +9,7 @@ import {
   callSessionRepository,
   customerRepository,
   dashboardRepository,
+  performanceRepository,
   recordingConsentRepository,
   staffRefreshTokenRepository,
   staffRepository,
@@ -26,6 +27,7 @@ import { makeCallUseCases } from "./call.use-cases";
 import { deriveConsentNonceKey, makeConsentUseCases } from "./consent.use-cases";
 import { makeCustomerUseCases } from "./customer.use-cases";
 import { makeDashboardUseCases } from "./dashboard.use-cases";
+import { makePerformanceUseCases } from "./performance.use-cases";
 import { makeRealtimeUseCases } from "./realtime.use-cases";
 import { makeRecordingUseCases } from "./recording.use-cases";
 import { makeStaffUseCases } from "./staff.use-cases";
@@ -144,6 +146,8 @@ export const ticketUseCases = makeTicketUseCases({
   getCallerCall: callUseCases.getCallerCall,
   waitingExpiryMs: config.tickets.waitingExpiryMs,
 });
+
+export const performanceUseCases = makePerformanceUseCases({ performanceRepository, clock });
 
 export const dashboardUseCases = makeDashboardUseCases({
   dashboardRepository,

@@ -4,6 +4,7 @@ import { makeCallRecordingRepository } from "./call-recordings.repo";
 import { makeCallSessionRepository } from "./call-sessions.repo";
 import { makeCustomerRepository } from "./customers.repo";
 import { makeDashboardRepository } from "./dashboard.repo";
+import { makePerformanceRepository } from "./performance.repo";
 import { makeRecordingConsentRepository } from "./recording-consents.repo";
 import { makeStaffRefreshTokenRepository } from "./staff-refresh-tokens.repo";
 import { makeStaffRepository } from "./staff.repo";
@@ -18,5 +19,6 @@ export const staffRefreshTokenRepository = makeStaffRefreshTokenRepository({ que
 export const recordingConsentRepository = makeRecordingConsentRepository({ query });
 export const ticketRepository = makeTicketRepository({ query });
 export const dashboardRepository = makeDashboardRepository({ query });
+export const performanceRepository = makePerformanceRepository({ query });
 
 export const transaction: Transaction = withTransaction;

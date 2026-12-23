@@ -115,11 +115,11 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
       ["/api/recordings", makeRecordingRoutes({ controller: stubController, policies: stubPolicies })],
       ["/internal/sfu/recordings", makeInternalRoutes({ controller: stubController, policies: stubPolicies, maxBytes: 1024 })],
       ["/api/me", makeMeRoutes({ controller: stubController, ticketController: stubController, policies: stubPolicies })],
-      ["/api/staff", makeStaffRoutes({ controller: stubController, callController: stubController, policies: stubPolicies })],
+      ["/api/staff", makeStaffRoutes({ controller: stubController, callController: stubController, performanceController: stubController, policies: stubPolicies })],
       ["/api/turn-credentials", makeTurnRoutes({ controller: stubController, policies: stubPolicies })],
       ["/api/tickets", makeTicketRoutes({ controller: stubController, policies: stubPolicies })],
       ["/api/guest/tickets", makeGuestTicketRoutes({ controller: stubController, policies: stubPolicies })],
-      ["/api/dashboard", makeDashboardRoutes({ controller: stubController, policies: stubPolicies })],
+      ["/api/dashboard", makeDashboardRoutes({ controller: stubController, performanceController: stubController, policies: stubPolicies })],
     ];
 
     const appRoutes = new Set<string>(["GET /health", "GET /health/db"]);
@@ -131,7 +131,7 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
     const extraInSpec = [...specRoutes].filter((r) => !appRoutes.has(r)).sort();
     expect(missingInSpec).toEqual([]);
     expect(extraInSpec).toEqual([]);
-    expect(specRoutes.size).toBe(62);
+    expect(specRoutes.size).toBe(64);
   });
 
   test("serves Swagger UI, OpenAPI YAML, and static assets outside production", async () => {

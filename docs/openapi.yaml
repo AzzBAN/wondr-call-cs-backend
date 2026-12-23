@@ -1650,6 +1650,37 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /api/dashboard/performance:
+    get:
+      tags: [Supervisor Dashboard]
+      operationId: getTeamPerformance
+      summary: Team performance report (SUPERVISOR, ADMIN)
+      description: |
+        Handled (`ENDED`) calls of all agents, dated by when they were answered, plus one row per agent.
+        A call with a ticket counts as `withTicket`, unless all its tickets were cancelled; the others are `resolved`.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/ReportPeriod"
+      responses:
+        "200":
+          description: Performance report
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/TeamPerformanceReport"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   # ===========================================================================
   # Staff Management
   # ===========================================================================
@@ -1687,6 +1718,36 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+
+  /api/staff/me/performance:
+    get:
+      tags: [Staff Management]
+      operationId: getMyPerformance
+      summary: The signed-in agent's own performance report (AGENT)
+      description: |
+        The same report as `/api/dashboard/performance` over the agent's own calls, without `agents`.
+      security:
+        - staffBearer: []
+      parameters:
+        - $ref: "#/components/parameters/ReportPeriod"
+      responses:
+        "200":
+          description: Performance report
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SuccessEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PerformanceReport"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /api/staff/{id}/force-offline:
     post:
@@ -2495,6 +2556,11 @@ components:
       description: Shared secret between the media server and the backend (`SFU_WEBHOOK_KEY`). Only for `/internal/sfu/**`.
 
   parameters:
+    ReportPeriod:
+      name: period
+      in: query
+      description: Asia/Jakarta calendar day, week (from Monday) or month, up to now
+      schema: { type: string, enum: [today, week, month], default: week }
     CallUuid:
       name: uuid
       in: path
@@ -3475,6 +3541,90 @@ components:
         cif: { type: string, nullable: true }
         endedAt: { type: string, format: date-time }
         ticketNumber: { type: string, nullable: true }
+
+    # ---- Performance reports
+    CallCounts:
+      type: object
+      description: "`resolved` + `withTicket` = `calls`"
+      required: [calls, resolved, withTicket]
+      properties:
+        calls: { type: integer }
+        resolved: { type: integer, description: Calls without a ticket (cancelled tickets do not count) }
+        withTicket: { type: integer }
+
+    CallTotals:
+      allOf:
+        - $ref: "#/components/schemas/CallCounts"
+        - type: object
+          required: [averageHandleSec]
+          properties:
+            averageHandleSec: { type: number, nullable: true, description: One decimal; null without calls }
+
+    CallCountsFrom:
+      allOf:
+        - $ref: "#/components/schemas/CallCounts"
+        - type: object
+          required: [from]
+          properties:
+            from: { type: string, format: date-time }
+
+    PerformanceReport:
+      type: object
+      required: [period, from, to, totals, previous, volume, trend, categories]
+      properties:
+        period: { type: string, enum: [today, week, month] }
+        from: { type: string, format: date-time, description: "Start of the Asia/Jakarta day, week (Monday) or month" }
+        to: { type: string, format: date-time, description: When the report was made }
+        totals: { $ref: "#/components/schemas/CallTotals" }
+        previous:
+          description: The same elapsed span of the period before
+          allOf:
+            - $ref: "#/components/schemas/CallTotals"
+            - type: object
+              required: [from, to]
+              properties:
+                from: { type: string, format: date-time }
+                to: { type: string, format: date-time }
+        volume:
+          type: array
+          description: This period up to now, empty buckets included. One per hour (`today`), day (`week`) or 7 days from the 1st (`month`).
+          items: { $ref: "#/components/schemas/CallCountsFrom" }
+        trend:
+          type: array
+          description: The last four periods, oldest first; the last one is this period so far.
+          items: { $ref: "#/components/schemas/CallCountsFrom" }
+        categories:
+          type: array
+          description: Highest ticket share first; reasons without calls are left out.
+          items:
+            allOf:
+              - $ref: "#/components/schemas/CallCounts"
+              - type: object
+                required: [callReason]
+                properties:
+                  callReason: { $ref: "#/components/schemas/CallReason" }
+
+    TeamPerformanceReport:
+      allOf:
+        - $ref: "#/components/schemas/PerformanceReport"
+        - type: object
+          required: [agents]
+          properties:
+            agents:
+              type: array
+              description: Agents who handled a call this period, highest resolved share first.
+              items:
+                allOf:
+                  - $ref: "#/components/schemas/CallTotals"
+                  - type: object
+                    required: [id, fullName, employeeCode, trend]
+                    properties:
+                      id: { type: integer }
+                      fullName: { type: string }
+                      employeeCode: { type: string, example: AGT-000001 }
+                      trend:
+                        type: array
+                        items: { $ref: "#/components/schemas/CallCountsFrom" }
 
     # ---- Call Recordings
     Recording:

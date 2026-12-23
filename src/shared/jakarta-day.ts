@@ -20,3 +20,17 @@ export function isCalendarDay(value: string): boolean {
   const at = new Date(`${value}T00:00:00.000Z`);
   return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(value);
 }
+
+export type CalendarUnit = "day" | "week" | "month";
+
+/** The instant the Jakarta day, week (from Monday) or month containing `at` starts, or the one `back` units before it. */
+export function jakartaPeriodStart(unit: CalendarUnit, at: Date, back = 0): Date {
+  const local = new Date(at.getTime() + OFFSET_MS);
+  const [year, month, date] = [local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()];
+  const daysSinceMonday = (local.getUTCDay() + 6) % 7;
+  const start =
+    unit === "day" ? Date.UTC(year, month, date - back)
+    : unit === "week" ? Date.UTC(year, month, date - daysSinceMonday - back * 7)
+    : Date.UTC(year, month - back, 1);
+  return new Date(start - OFFSET_MS);
+}

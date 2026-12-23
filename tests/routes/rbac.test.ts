@@ -7,6 +7,7 @@ import { makeCallController } from "../../src/controllers/call.controller";
 import { makeCustomerController } from "../../src/controllers/customer.controller";
 import { makeDashboardController } from "../../src/controllers/dashboard.controller";
 import { makeMeController } from "../../src/controllers/me.controller";
+import { makePerformanceController } from "../../src/controllers/performance.controller";
 import { makeRealtimeController } from "../../src/controllers/realtime.controller";
 import { makeRecordingController } from "../../src/controllers/recording.controller";
 import { makeStaffController } from "../../src/controllers/staff.controller";
@@ -28,6 +29,7 @@ import { setupLogger } from "../../src/shared/logger";
 import type { CallUseCases } from "../../src/use-cases/call.use-cases";
 import type { CustomerUseCases } from "../../src/use-cases/customer.use-cases";
 import type { DashboardSnapshot, DashboardUseCases } from "../../src/use-cases/dashboard.use-cases";
+import type { PerformanceReport, TeamPerformanceReport } from "../../src/use-cases/performance.use-cases";
 import type { RecordingUseCases } from "../../src/use-cases/recording.use-cases";
 import type { StaffUseCases } from "../../src/use-cases/staff.use-cases";
 import type { CustomerTicketDetail, StaffTicketDetail, TicketUseCases } from "../../src/use-cases/ticket.use-cases";
@@ -64,6 +66,9 @@ const SNAPSHOT: DashboardSnapshot = {
   tickets: { open: 0, overdue: 0, unassigned: 0 },
   generatedAt: T0,
 };
+const NO_CALLS = { calls: 0, resolved: 0, withTicket: 0, averageHandleSec: null };
+const PERFORMANCE: PerformanceReport = { period: "week", from: T0, to: T0, totals: NO_CALLS, previous: { from: T0, to: T0, ...NO_CALLS }, volume: [], trend: [], categories: [] };
+const TEAM_PERFORMANCE: TeamPerformanceReport = { ...PERFORMANCE, agents: [] };
 const page = <T>(items: T[]) => ({ items, page: 1, pageSize: 20, total: items.length });
 
 const reached: string[] = [];
@@ -192,6 +197,7 @@ const ROUTES: Route[] = [
   { method: "POST", path: "/api/calls/CALL-1/cards/5/block", body: { reason: "LOST" }, allowed: ["agent"] },
   { method: "POST", path: "/api/calls/CALL-1/fraud-report", body: { summary: "s" }, allowed: ["agent"] },
   { method: "PUT", path: "/api/staff/me/availability", body: { availability: "AVAILABLE" }, allowed: ["agent"] },
+  { method: "GET", path: "/api/staff/me/performance", allowed: ["agent"] },
   // supervisor
   { method: "POST", path: "/api/calls/CALL-1/cancel-queued", allowed: ["supervisor"] },
   // supervisor + admin
@@ -200,6 +206,7 @@ const ROUTES: Route[] = [
   { method: "GET", path: "/api/staff/7", allowed: ["supervisor", "admin"] },
   { method: "GET", path: "/api/dashboard/snapshot", allowed: ["supervisor", "admin"] },
   { method: "GET", path: "/api/dashboard/callbacks", allowed: ["supervisor", "admin"] },
+  { method: "GET", path: "/api/dashboard/performance", allowed: ["supervisor", "admin"] },
   // recordings: SUPERVISOR + ADMIN read, only SUPERVISOR gets a playback link (R4)
   { method: "GET", path: "/api/recordings", allowed: ["supervisor", "admin"] },
   { method: "GET", path: "/api/calls/CALL-1/recording", allowed: ["supervisor", "admin"] },
@@ -268,15 +275,19 @@ beforeAll(async () => {
   routers.turn = makeTurnRoutes({ controller: realtimeController, policies: kit.policies });
   const ticketController = makeTicketController(ticketUseCases as unknown as TicketUseCases);
   const dashboardController = makeDashboardController(dashboardUseCases as unknown as DashboardUseCases);
+  const performanceController = makePerformanceController({
+    getTeamPerformance: hit("getTeamPerformance", TEAM_PERFORMANCE),
+    getMyPerformance: hit("getMyPerformance", PERFORMANCE),
+  });
   const callController = makeCallController(callUseCases as unknown as CallUseCases, { issueSession: async () => FAKE_SESSION });
   routers.auth = makeAuthRoutes({ controller: makeAuthController({ authUseCases: kit.authUseCases, staffUseCases: staffUseCases as unknown as StaffUseCases }), policies: kit.policies });
   routers.calls = makeCallRoutes({ controller: callController, realtimeController, ticketController, policies: kit.policies });
   routers.customers = makeCustomerRoutes({ controller: makeCustomerController(customerUseCases as unknown as CustomerUseCases), policies: kit.policies });
   routers.me = makeMeRoutes({ controller: makeMeController(customerUseCases), ticketController, policies: kit.policies });
-  routers.staff = makeStaffRoutes({ controller: makeStaffController(staffUseCases as unknown as StaffUseCases), callController, policies: kit.policies });
+  routers.staff = makeStaffRoutes({ controller: makeStaffController(staffUseCases as unknown as StaffUseCases), callController, performanceController, policies: kit.policies });
   routers.tickets = makeTicketRoutes({ controller: ticketController, policies: kit.policies });
   routers.guestTickets = makeGuestTicketRoutes({ controller: ticketController, policies: kit.policies });
-  routers.dashboard = makeDashboardRoutes({ controller: dashboardController, policies: kit.policies });
+  routers.dashboard = makeDashboardRoutes({ controller: dashboardController, performanceController, policies: kit.policies });
   const recordingController = makeRecordingController(recordingUseCases as unknown as RecordingUseCases);
   routers.callRecordings = makeCallRecordingRoutes({ controller: recordingController, policies: kit.policies });
   routers.recordings = makeRecordingRoutes({ controller: recordingController, policies: kit.policies });

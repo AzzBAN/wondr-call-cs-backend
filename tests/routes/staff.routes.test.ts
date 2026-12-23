@@ -94,6 +94,7 @@ beforeAll(async () => {
     makeStaffRoutes({
       controller: makeStaffController(fakeUseCases),
       callController: makeCallController({ ...({} as CallUseCases), ...fakeCallUseCases }, { issueSession: async () => FAKE_SESSION }),
+      performanceController: { getMyPerformance: async () => ({ statusCode: 500, body: null }) }, // own suite: performance.routes.test.ts
       policies: kit.policies,
     }),
   );

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isCalendarDay, jakartaDayOf, jakartaDayRange } from "../../src/shared/jakarta-day";
+import { isCalendarDay, jakartaDayOf, jakartaDayRange, jakartaPeriodStart } from "../../src/shared/jakarta-day";
 
 // Decision 8: "today" is the Asia/Jakarta calendar day (UTC+7, no DST).
 
@@ -47,5 +47,25 @@ describe("isCalendarDay", () => {
     expect(isCalendarDay("2026-12-7")).toBe(false);
     expect(isCalendarDay("2026-12-07T00:00:00Z")).toBe(false);
     expect(isCalendarDay("")).toBe(false);
+  });
+});
+
+describe("jakartaPeriodStart", () => {
+  const start = (unit: "day" | "week" | "month", at: string, back = 0) => jakartaPeriodStart(unit, new Date(at), back).toISOString();
+
+  test("a day starts at 00:00 Jakarta, also when it is still yesterday in UTC", () => {
+    expect(start("day", "2026-12-06T18:00:00Z")).toBe("2026-12-06T17:00:00.000Z");
+    expect(start("day", "2026-12-06T18:00:00Z", 3)).toBe("2026-12-03T17:00:00.000Z");
+  });
+
+  test("a week starts on Monday; Sunday belongs to the week before", () => {
+    expect(start("week", "2026-12-06T16:59:59Z")).toBe("2026-11-29T17:00:00.000Z"); // Sunday 6 Dec → Monday 30 Nov
+    expect(start("week", "2026-12-06T17:00:00Z")).toBe("2026-12-06T17:00:00.000Z"); // Monday 7 Dec
+    expect(start("week", "2026-12-09T08:00:00Z", 1)).toBe("2026-11-29T17:00:00.000Z");
+  });
+
+  test("a month starts on the 1st, also across a year boundary and from the 31st", () => {
+    expect(start("month", "2026-12-31T16:00:00Z", 1)).toBe("2026-10-31T17:00:00.000Z");
+    expect(start("month", "2027-01-31T08:00:00Z", 2)).toBe("2026-10-31T17:00:00.000Z");
   });
 });
