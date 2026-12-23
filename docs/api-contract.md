@@ -179,7 +179,7 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 - `latitude` -90..90, `longitude` -180..180, `accuracy` in metres (0..9999999, omit or `null` when the phone reports none), `capturedAt` ISO-8601 with `Z` or an offset. A `capturedAt` in the future is stored as the server's time.
 - Limit: 30 requests per call and device per 15 minutes, then `429` with `Retry-After`.
 - Errors: `400 VALIDATION_ERROR`, `404 NOT_FOUND` (unknown call or someone else's), `409 CALL_ALREADY_ENDED`, `429 TOO_MANY_REQUESTS`.
-- The coordinates are never returned by any REST endpoint and are erased about a minute after the call ends. `CALL_EVENT` records `LOCATION_SHARED` once, without coordinates.
+- The coordinates are never returned by any REST endpoint. The last position stays on the call (`CALL_SESSION`) after it ends. `CALL_EVENT` records `LOCATION_SHARED` once, without coordinates.
 
 ### 4.4 Realtime Session & TURN Credentials
 

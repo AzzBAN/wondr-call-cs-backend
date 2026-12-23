@@ -51,8 +51,8 @@ Migration `V9__caller_location.sql`; `REQUIRED_SCHEMA_VERSION` becomes 9.
 
 - Five new nullable columns on `CALL_SESSION`: `location_latitude`, `location_longitude`, `location_accuracy`, `location_captured_at`, `location_shared_at`. A new share overwrites the old values.
 - **The location never enters `CallSessionSummary`.** That type feeds the call list, call details, recordings and dashboard, so adding it there would show it to every staff role. It is read through its own repository function.
-- New call event `LOCATION_SHARED`, written on the first share only. It records that the caller shared, **never the coordinates**, because `CALL_EVENT` is append-only and could not be cleaned up.
-- The existing sweep sets the five columns back to NULL about one minute after the call ends, the same window in which the agent can still join the finished call.
+- New call event `LOCATION_SHARED`, written on the first share only. It records that the caller shared, **never the coordinates**, because the coordinates live only on `CALL_SESSION`.
+- The last position stays on the call after it ends. (Changed 2026-12-22 by the user: the first version had the sweep erase it about one minute after the call ended.)
 
 ### Showing it to the agent
 
@@ -64,7 +64,7 @@ Migration `V9__caller_location.sql`; `REQUIRED_SCHEMA_VERSION` becomes 9.
 ### Code
 
 - `CallSession` gets a method that checks the call is still active and records the event.
-- `call-sessions.repo.ts` saves the columns with the call, and gets one function to read the location and one to clear it.
+- `call-sessions.repo.ts` saves the columns with the call, and gets one function to read the location.
 - `callUseCases.shareLocation` reuses the existing ownership check and conflict retry, then publishes an app event after the commit. Signaling turns that into `caller_location`.
 - Coordinates are never logged.
 
@@ -78,7 +78,7 @@ Migration `V9__caller_location.sql`; `REQUIRED_SCHEMA_VERSION` becomes 9.
 
 ### Tests and docs
 
-- Entity, use case (ownership, ended call, overwrite, one event only, conflict retry), route and role matrix, signaling (agent only, sent on join and on update), sweep.
+- Entity, use case (ownership, ended call, overwrite, one event only, conflict retry), route and role matrix, signaling (agent only, sent on join and on update), kept after the call ends.
 - Repository SQL and the migration checked on the local Oracle, rolled back.
 - Manual check of both mock pages in a browser.
 - Update `docs/api-contract.md`, `docs/openapi.yaml`, `docs/realtime-api.md` and `CLAUDE.md`.

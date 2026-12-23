@@ -503,7 +503,7 @@ export class CallSession extends AggregateRoot<CallEvent> {
 
   /**
    * The caller says where they are, at any point before the call is over; a new share replaces the old one.
-   * Only the first share is recorded, without coordinates: CALL_EVENT is append-only and could not be cleaned up.
+   * Only the first share is recorded, without coordinates: those live only on CALL_SESSION.
    * A phone clock that runs ahead is replaced by the server's time.
    */
   shareLocation(input: LocationInput, now: Date): void {

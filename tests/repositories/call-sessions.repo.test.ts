@@ -70,15 +70,4 @@ describe("caller location SQL", () => {
     expect(await fakeQuery({ rows: [row] }).repo.findLocation("CALL-1")).toEqual({ ...POS, sharedAt: T0 });
     expect(await fakeQuery({ rows: [] }).repo.findLocation("CALL-1")).toBeNull();
   });
-
-  test("clearLocationsEndedBefore nulls all five columns and returns the row count", async () => {
-    const { calls, repo } = fakeQuery({ rowsAffected: 3 });
-
-    expect(await repo.clearLocationsEndedBefore(tx, T0)).toBe(3);
-    for (const column of ["latitude", "longitude", "accuracy", "captured_at", "shared_at"]) {
-      expect(calls[0]!.sql).toContain(`location_${column} = NULL`);
-    }
-    expect(calls[0]!.sql).toContain("location_shared_at IS NOT NULL AND ended_at < :cutoff");
-    expect(calls[0]!.binds).toEqual({ cutoff: T0 });
-  });
 });

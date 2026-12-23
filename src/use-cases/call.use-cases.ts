@@ -227,8 +227,6 @@ export interface CallUseCases {
   markMissedCalls(): Promise<number>;
   /** Emits HOLD_REMINDER for ONGOING calls held for at least `holdRemindMs` (repeated every `holdRemindMs`). No DB write. */
   remindHeldCalls(): Promise<number>;
-  /** Erases the location of calls that ended more than 60 s ago. */
-  clearFinishedLocations(): Promise<number>;
 }
 
 export type CallUseCaseDeps = {
@@ -261,8 +259,6 @@ const DEFAULT_MISSED_STANDARD_MS = 300_000;
 const DEFAULT_REJECT_COOLDOWN_MS = 30_000;
 const DEFAULT_HOLD_REMIND_MS = 60_000;
 const MAX_FAILURE_REASON = 500;
-/** How long after a call ended its location is still kept. */
-const LOCATION_KEEP_MS = 60_000;
 
 // =============================================================================
 // Use cases
@@ -877,11 +873,6 @@ export function makeCallUseCases({
         if (!active.has(uuid)) lastHoldReminder.delete(uuid);
       }
       return count;
-    },
-
-    clearFinishedLocations() {
-      const cutoff = new Date(clock().getTime() - LOCATION_KEEP_MS);
-      return transaction((tx) => callSessionRepository.clearLocationsEndedBefore(tx, cutoff));
     },
   };
   return Object.freeze(useCases);

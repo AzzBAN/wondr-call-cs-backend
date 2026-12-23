@@ -106,7 +106,14 @@ type CallSocketData = {
   claims: CallClaims;
   initialCall: StaffCallSummary;
   clientIp: string | null;
+  /** Agent side only. */
+  handshake: AgentHandshake | null;
+  /** Set when the server closes this socket because its agent left the call: not a dropped connection. */
+  released?: true;
 };
+
+/** An agent's call handshake that is not in the call rooms yet, so `releaseFormerAgents` cannot find its socket. */
+type AgentHandshake = { uuid: string; staffId: number; assigned: boolean };
 
 type AgentSocketData = {
   kind: "agent";
@@ -290,6 +297,7 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
   const busSerial = makeKeyedSerial();
   const lingerTimers = new Map<string, unknown>();
   const offlineTimers = new Map<number, unknown>();
+  const agentHandshakes = new Set<AgentHandshake>();
   /** Tracks which agent a call was ringing for, so cancelling/rejecting still closes their ring modal. */
   const ringingAgentByCall = new Map<string, number>();
   /** Last broadcast queue position per queued call, so we only emit when a caller's position changes. */
@@ -379,6 +387,29 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
     });
   }
 
+  // ---------------------------------------------------------------- agent assignment
+
+  /**
+   * Assignment is checked at the handshake; this keeps it true afterwards. Closes the call sockets of every agent
+   * who is not the call's agent any more (rejected, ring timeout, back in the queue, reassigned). Must run before
+   * anything about the change is emitted, and before the tracker hears the new status.
+   */
+  function releaseFormerAgents(uuid: string, agentId: number | null): void {
+    for (const handshake of agentHandshakes) {
+      if (handshake.uuid === uuid) handshake.assigned = handshake.staffId === agentId;
+    }
+    let removed = 0;
+    for (const socketId of [...(io.sockets.adapter.rooms.get(callSideRoom(uuid, "AGENT")) ?? [])]) {
+      const socket = io.sockets.sockets.get(socketId);
+      if (socket?.data.kind !== "call" || socket.data.claims.staffId === agentId) continue;
+      socket.data.released = true;
+      socket.disconnect(true);
+      removed++;
+    }
+    // No agent at all: also forget a former agent's socket that had already dropped by itself.
+    if (removed > 0 || agentId === null) callConnections.release(uuid, "AGENT", removed);
+  }
+
   // ---------------------------------------------------------------- handshake middleware
 
   io.use(async (socket, next) => {
@@ -398,8 +429,19 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
       // 1. Call-scoped token (caller or assigned agent joining one call room).
       const callClaims = await tokens.verifyCallToken(token);
       if (callClaims !== null) {
-        const call = await realtimeUseCases.joinCall({ claims: callClaims });
-        socket.data = { kind: "call", claims: callClaims, initialCall: call, clientIp };
+        let handshake: AgentHandshake | null = null;
+        if (callClaims.role === "AGENT" && callClaims.staffId !== null) {
+          // Registered before the assignment check, so a change committed after that read is not missed.
+          const pending: AgentHandshake = { uuid: callClaims.callUuid, staffId: callClaims.staffId, assigned: true };
+          agentHandshakes.add(pending);
+          socket.conn.once("close", () => agentHandshakes.delete(pending));
+          handshake = pending;
+        }
+        const call = await realtimeUseCases.joinCall({ claims: callClaims }).catch((err: unknown) => {
+          if (handshake) agentHandshakes.delete(handshake);
+          throw err;
+        });
+        socket.data = { kind: "call", claims: callClaims, initialCall: call, clientIp, handshake };
         return next();
       }
 
@@ -425,8 +467,16 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
   // ---------------------------------------------------------------- call socket
 
   function setupCallSocket(socket: SignalingSocket, data: CallSocketData): void {
-    const { claims, initialCall, clientIp } = data;
+    const { claims, initialCall, clientIp, handshake } = data;
     const { callUuid, role } = claims;
+    if (handshake) {
+      agentHandshakes.delete(handshake);
+      // The call left this agent while the handshake was in flight: join nothing, track nothing.
+      if (!handshake.assigned) {
+        socket.disconnect(true);
+        return;
+      }
+    }
     const peerRole = otherSide(role);
     const allowEvent = makeSocketEventLimiter(eventRateLimit, clock);
 
@@ -585,7 +635,7 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
     });
 
     socket.on("disconnect", () => {
-      callConnections.socketLeft(callUuid, role);
+      if (!data.released) callConnections.socketLeft(callUuid, role);
     });
   }
 
@@ -642,6 +692,7 @@ export function attachSignaling(httpServer: HttpServer, deps: SignalingDeps): Si
     switch (event.type) {
       case "CALL_CHANGED": {
         const { cause, call } = event;
+        releaseFormerAgents(call.uuid, call.agentId);
         callConnections.callStatus(call.uuid, call.status);
 
         const callerDto = toCallerCallResponse(call);

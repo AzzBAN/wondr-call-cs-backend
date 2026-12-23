@@ -100,7 +100,6 @@ const sweepSteps = [
   { name: "hold reminders", run: () => callUseCases.remindHeldCalls() },
   { name: "waiting tickets", run: () => ticketUseCases.expireWaitingTickets() },
 
-  { name: "caller locations", run: () => callUseCases.clearFinishedLocations() },
   {
     name: "dispatch",
     run: async () => {
