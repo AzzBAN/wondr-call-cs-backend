@@ -2677,28 +2677,25 @@ async function handleCreateStaff(ev: Event): Promise<void> {
   const email = byId<HTMLInputElement>("newStaffEmail").value.trim();
   const password = byId<HTMLInputElement>("newStaffPassword").value;
   const role = byId<HTMLSelectElement>("newStaffRole").value as StaffRole;
-  const employeeCode = byId<HTMLInputElement>("newStaffEmpCode").value.trim();
   const fb = byId("createStaffFeedback");
 
   fb.classList.add("hidden");
 
-  const body: { fullName: string; email: string; password: string; role: StaffRole; employeeCode?: string } = {
+  const body: { fullName: string; email: string; password: string; role: StaffRole } = {
     fullName,
     email,
     password,
     role,
   };
-  if (role === "AGENT") body.employeeCode = employeeCode;
 
   try {
     const created = await staffApi<StaffDto>("/api/staff", { method: "POST", body });
     fb.className = "alert-box alert-success";
-    fb.textContent = `Created staff #${created.id}: ${created.fullName} (${created.role})`;
+    fb.textContent = `Created staff #${created.id}: ${created.fullName} (${created.agent?.employeeCode ?? created.role})`;
     fb.classList.remove("hidden");
 
     byId<HTMLInputElement>("newStaffName").value = "";
     byId<HTMLInputElement>("newStaffEmail").value = "";
-    byId<HTMLInputElement>("newStaffEmpCode").value = "";
     addLog("Staff account created", { id: created.id, email: created.email, role: created.role });
     showToast(`Created ${created.role} account: ${created.email}`);
     void loadStaffDirectory();
@@ -3161,12 +3158,10 @@ function wireEvents(): void {
     recAudio.removeAttribute("src");
   });
 
-  // Admin Create Staff: toggle employeeCode field for AGENT only
+  // Admin Create Staff: only agents get a (generated) employee code
   const roleSel = byId<HTMLSelectElement>("newStaffRole");
   const syncEmpCodeVisibility = () => {
-    const isAgent = roleSel.value === "AGENT";
-    byId("newStaffEmpCodeWrap").classList.toggle("hidden", !isAgent);
-    byId<HTMLInputElement>("newStaffEmpCode").required = isAgent;
+    byId("newStaffEmpCodeHint").classList.toggle("hidden", roleSel.value !== "AGENT");
   };
   roleSel.addEventListener("change", syncEmpCodeVisibility);
   syncEmpCodeVisibility();

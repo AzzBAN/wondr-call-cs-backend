@@ -28,15 +28,14 @@ export type StaffIdParams = z.infer<typeof StaffIdParams>;
 
 /**
  * POST /api/staff. Email is trimmed and lowercased (ck_staff_user_email). The password is hashed with BCrypt,
- * which reads at most 72 bytes. `employeeCode` is required for AGENT and must be absent for ADMIN (the entity
- * enforces this: 409 INVALID_STAFF_INPUT). Unknown keys (e.g. `id`, `isActive`) are stripped.
+ * which reads at most 72 bytes. Unknown keys (e.g. `id`, `isActive`) are stripped, and so is `employeeCode`: the
+ * database generates it for an AGENT (`AGT-000001`), and it never changes.
  */
 export const CreateStaffBody = z.object({
   fullName: z.string().trim().min(1).max(100),
   email: z.string().trim().toLowerCase().pipe(z.email().max(150)),
   password: z.string().min(8).max(72),
   role: z.enum(STAFF_ROLES),
-  employeeCode: z.string().trim().min(1).max(20).optional(),
 });
 export type CreateStaffBody = z.infer<typeof CreateStaffBody>;
 
@@ -45,7 +44,6 @@ export const UpdateStaffBody = z
     fullName: z.string().trim().min(1).max(100).optional(),
     email: z.string().trim().toLowerCase().pipe(z.email().max(150)).optional(),
     password: z.string().min(8).max(72).optional(),
-    employeeCode: z.string().trim().min(1).max(20).optional(),
     isActive: z.boolean().optional(),
   })
   .refine((b) => Object.values(b).some((v) => v !== undefined), {

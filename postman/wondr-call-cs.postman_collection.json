@@ -3019,7 +3019,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"fullName\": \"Agent Postman\",\n  \"email\": \"agent{{$timestamp}}@example.com\",\n  \"password\": \"password123\",\n  \"role\": \"AGENT\",\n  \"employeeCode\": \"EMP{{$timestamp}}\"\n}",
+              "raw": "{\n  \"fullName\": \"Agent Postman\",\n  \"email\": \"agent{{$timestamp}}@example.com\",\n  \"password\": \"password123\",\n  \"role\": \"AGENT\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -3036,7 +3036,7 @@
                 "staff"
               ]
             },
-            "description": "201 (`ADMIN` only). `password`: 8–72 chars. `employeeCode` (max 20) is required for `AGENT`. Email must be unique (409). Saves `newStaffId` and `agentId`."
+            "description": "201 (`ADMIN` only). `password`: 8–72 chars. An `AGENT` gets a generated `employeeCode` (`AGT-000001`). Email must be unique (409). Saves `newStaffId` and `agentId`."
           },
           "event": [
             {
@@ -3084,7 +3084,7 @@
                 "staff"
               ]
             },
-            "description": "201 (`ADMIN` only). `role`: `SUPERVISOR` or `ADMIN`. Must NOT include `employeeCode` (409 `INVALID_STAFF_INPUT`). Saves `newStaffId`."
+            "description": "201 (`ADMIN` only). `role`: `SUPERVISOR` or `ADMIN`. These roles have no `employeeCode`. Saves `newStaffId`."
           },
           "event": [
             {
@@ -3215,7 +3215,7 @@
                 "{{newStaffId}}"
               ]
             },
-            "description": "200 (`ADMIN` only). Updates `fullName`, `email`, `password`, `employeeCode`, and/or `isActive` (at least one field required)."
+            "description": "200 (`ADMIN` only). Updates `fullName`, `email`, `password`, and/or `isActive` (at least one field required)."
           },
           "event": [
             {

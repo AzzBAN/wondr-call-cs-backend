@@ -33,7 +33,7 @@ Fungsi tabel: Menyimpan informasi agent CS, termasuk kode pegawai dan status ket
 | Kolom               | Tipe Oracle    | Wajib diisi? | Constraint                           | Default                         | Contoh nilai          |
 | ------------------- | -------------- | ------------ | ------------------------------------ | ------------------------------- | --------------------- |
 | `user_id`           | `NUMBER(19)`   | YA           | `PK`; `FK -> STAFF_USER.id`          |                                 | `1`                   |
-| `employee_code`     | `VARCHAR2(20)` | YA           | `UQ`                                 |                                 | `EMP-SIM-001`         |
+| `employee_code`     | `VARCHAR2(20)` | YA           | `UQ`                                 | `'AGT-'` + nomor urut (V10)     | `AGT-000001`          |
 | `availability`      | `VARCHAR2(20)` | YA           | `CK: OFFLINE, AVAILABLE, BUSY, AWAY` | `'OFFLINE'`                     | `AVAILABLE`           |
 | `status_changed_at` | `TIMESTAMP`    | YA           |                                      | `SYS_EXTRACT_UTC(SYSTIMESTAMP)` | `2026-11-30 08:00:00` |
 | `created_at`        | `TIMESTAMP`    | YA           |                                      | `SYS_EXTRACT_UTC(SYSTIMESTAMP)` | `2026-11-30 07:00:00` |

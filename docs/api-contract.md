@@ -83,7 +83,7 @@ export interface Page<T> {
 | `409` | `INVALID_TICKET_TRANSITION` | Illegal ticket status transition |
 | `409` | `TICKET_CLOSED` | Attempted to mutate a `COMPLETED` or `CANCELLED` ticket |
 | `409` | `TICKET_NOT_WAITING_CUSTOMER` | Customer tried to reply when ticket is not in `WAITING_CUSTOMER` |
-| `409` | `INVALID_STAFF_INPUT` | e.g., `AGENT` created without `employeeCode`, or `ADMIN`/`SUPERVISOR` with `employeeCode` |
+| `409` | `INVALID_STAFF_INPUT` | A staff value the account rules reject, e.g. an invalid email |
 | `409` | `DUPLICATE_STAFF` | Email or employee code already exists |
 | `409` | `INVALID_STAFF_STATE` | Illegal agent availability change (e.g., manual switch while `BUSY` on a call) |
 | `409` | `NOT_AN_AGENT` | Non-agent staff targeted for agent-only action |
@@ -243,8 +243,8 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 | `POST` | `/api/staff/:id/force-offline` | `SUPERVISOR`, `ADMIN` | `200` | `{ endActiveCall?: boolean }` | `Staff` |
 | `GET` | `/api/staff` | `SUPERVISOR`, `ADMIN` | `200` | `?q=&role=&page=1&pageSize=20` | `Page<Staff>` |
 | `GET` | `/api/staff/:id` | `SUPERVISOR`, `ADMIN` | `200` | — | `Staff` |
-| `POST` | `/api/staff` | `ADMIN` | `201` | `{ fullName, email, password, role, employeeCode? }` | `Staff` |
-| `PATCH` | `/api/staff/:id` | `ADMIN` | `200` | `{ fullName?, email?, password?, employeeCode?, isActive? }` | `Staff` |
+| `POST` | `/api/staff` | `ADMIN` | `201` | `{ fullName, email, password, role }` (an `AGENT` gets a generated `agent.employeeCode`, e.g. `AGT-000001`) | `Staff` |
+| `PATCH` | `/api/staff/:id` | `ADMIN` | `200` | `{ fullName?, email?, password?, isActive? }` | `Staff` |
 | `DELETE` | `/api/staff/:id` | `ADMIN` | `200` | — *(soft-deactivates staff)* | `Staff` |
 
 ### 4.10 Customers (Staff)

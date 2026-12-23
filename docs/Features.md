@@ -39,7 +39,7 @@
 
 #### **C. Admin Portal**
 
-- **Staff & Agent Management:** Create, update, and soft-deactivate (`is_active = 0`) `AGENT`, `SUPERVISOR`, and `ADMIN` accounts (`employee_code` enforced for agents).
+- **Staff & Agent Management:** Create, update, and soft-deactivate (`is_active = 0`) `AGENT`, `SUPERVISOR`, and `ADMIN` accounts (`employee_code` generated for agents).
 - **Reports & Data Integrity:** Call summary reports (`CS_LAP_RINGKASAN`), business-rule compliance check (`CS_CEK_VALIDASI`), unpaired Core Banking customer check (`CS_LAP_TANPA_PASANGAN`), and global audit log explorer.
 - **Operational Config:** Manage timeouts (ring `30s`, queue wait, reconnect grace `45s`), guest rate limits, and service health checks.
 

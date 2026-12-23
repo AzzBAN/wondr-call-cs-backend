@@ -26,7 +26,8 @@ export interface StaffRepository {
    */
   listAgentIds(tx: Tx, filter: { availabilities: readonly AgentAvailability[]; since?: Date }): Promise<number[]>;
   /**
-   * INSERT STAFF_USER (+ AGENT) when id is null (throws DuplicateStaff on an email clash), otherwise UPDATE both.
+   * INSERT STAFF_USER (+ AGENT, whose employee code the database generates) when id is null (throws DuplicateStaff
+   * on an email clash), otherwise UPDATE both.
    * Whenever the agent's availability differs from the loaded one (and for a new agent) it also appends an
    * AGENT_STATUS_LOG row, in the same transaction. Updating AGENT is conditional on the loaded availability (409).
    */
@@ -192,14 +193,19 @@ export function makeStaffRepository({ query }: { query: Query }): StaffRepositor
           throw err;
         }
         if (s.agent) {
-          await query(
-            `INSERT INTO AGENT (user_id, employee_code, availability, status_changed_at, created_at)
-             VALUES (:id, :employeeCode, :availability, :statusChangedAt, :createdAt)`,
-            { id, ...s.agent },
+          // employee_code comes from the column DEFAULT (V10), never from the application.
+          const { availability, statusChangedAt, createdAt } = s.agent;
+          const inserted = await query<{ employeeCode: string[] }>(
+            `INSERT INTO AGENT (user_id, availability, status_changed_at, created_at)
+             VALUES (:id, :availability, :statusChangedAt, :createdAt)
+             RETURNING employee_code INTO :employeeCode`,
+            { id, availability, statusChangedAt, createdAt, employeeCode: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 20 } },
             {},
             tx,
           );
-          await logStatus(tx, id, s.agent.availability, s.agent.statusChangedAt);
+          await logStatus(tx, id, availability, statusChangedAt);
+          staff.markSaved(id, inserted.outBinds!.employeeCode[0]!);
+          return;
         }
         staff.markSaved(id);
         return;
@@ -231,12 +237,11 @@ export function makeStaffRepository({ query }: { query: Query }): StaffRepositor
       if (s.agent) {
         const result = await query(
           `UPDATE AGENT
-            SET employee_code = :employeeCode,
-                availability = :availability,
+            SET availability = :availability,
                 status_changed_at = :statusChangedAt
           WHERE user_id = :id
             AND availability = :availabilityWhenLoaded`,
-          { employeeCode: s.agent.employeeCode, availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt, id: s.id, availabilityWhenLoaded: staff.availabilityWhenLoaded },
+          { availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt, id: s.id, availabilityWhenLoaded: staff.availabilityWhenLoaded },
           {},
           tx,
         );

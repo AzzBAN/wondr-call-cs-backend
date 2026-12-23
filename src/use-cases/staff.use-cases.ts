@@ -20,8 +20,6 @@ export type CreateStaffInput = {
   /** Plain password; only its hash is stored. Never logged. */
   password: string;
   role: StaffRole;
-  /** Required for AGENT, must be absent for ADMIN (spec rule #10). */
-  employeeCode?: string | null;
 };
 
 export type UpdateStaffInput = {
@@ -30,7 +28,6 @@ export type UpdateStaffInput = {
   email?: string;
   /** Plain password; only its hash is stored. Never logged. */
   password?: string;
-  employeeCode?: string;
   isActive?: boolean;
 };
 
@@ -40,7 +37,7 @@ export type SetAvailabilityInput = {
 };
 
 export interface StaffUseCases {
-  /** POST /api/staff: creates a staff account (and its AGENT profile for agents). Duplicate email → 409. */
+  /** POST /api/staff: creates a staff account (and its AGENT profile with a generated employee code for agents). Duplicate email → 409. */
   createStaff(input: CreateStaffInput): Promise<StaffSummary>;
   /** GET /api/staff: paged search by exact email or employee code, or part of the name. */
   listStaff(params: ListStaffParams): Promise<Page<StaffSummary>>;

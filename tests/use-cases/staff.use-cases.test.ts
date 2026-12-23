@@ -50,7 +50,7 @@ function make(opts: { onAgentAvailable?: () => Promise<void>; now?: () => Date; 
     }),
   };
 }
-const AGENT = { fullName: "Rina", email: "rina@bni.co.id", password: "s3cret-pass", role: "AGENT" as const, employeeCode: "EMP-01" };
+const AGENT = { fullName: "Rina", email: "rina@bni.co.id", password: "s3cret-pass", role: "AGENT" as const };
 
 describe("createStaff", () => {
   test("stores only the password hash and returns a summary without it", async () => {
@@ -63,7 +63,7 @@ describe("createStaff", () => {
       role: "AGENT",
       isActive: true,
       lastLoginAt: null,
-      agent: { employeeCode: "EMP-01", availability: "OFFLINE", statusChangedAt: T0 },
+      agent: { employeeCode: "AGT-000001", availability: "OFFLINE", statusChangedAt: T0 },
     });
     expect(hashed).toEqual(["s3cret-pass"]);
     const stored = staffRepository.rows.get(1)!.snapshot();
@@ -74,13 +74,13 @@ describe("createStaff", () => {
   test("duplicate email is a DuplicateStaff (409)", async () => {
     const { createStaff } = make();
     await createStaff(AGENT);
-    await expect(createStaff({ ...AGENT, employeeCode: "EMP-02" })).rejects.toBeInstanceOf(DuplicateStaff);
+    await expect(createStaff(AGENT)).rejects.toBeInstanceOf(DuplicateStaff);
   });
 
-  test("ADMIN with an employee code is rejected and nothing is stored", async () => {
-    const { createStaff, staffRepository } = make();
-    await expect(createStaff({ ...AGENT, role: "ADMIN" })).rejects.toBeInstanceOf(InvalidStaffInput);
-    expect(staffRepository.rows.size).toBe(0);
+  test("only agents take an employee code number", async () => {
+    const { createStaff } = make();
+    expect((await createStaff({ ...AGENT, role: "ADMIN" })).agent).toBeNull();
+    expect((await createStaff({ ...AGENT, email: "andi@bni.co.id" })).agent?.employeeCode).toBe("AGT-000001");
   });
 });
 
@@ -109,8 +109,8 @@ describe("updateStaff / deactivateStaff", () => {
     hashed.length = 0;
 
     now = T1;
-    const updated = await updateStaff({ id: 1, fullName: "Rina Putri", employeeCode: "EMP-99" });
-    expect(updated).toMatchObject({ fullName: "Rina Putri", agent: { employeeCode: "EMP-99" } });
+    const updated = await updateStaff({ id: 1, fullName: "Rina Putri" });
+    expect(updated).toMatchObject({ fullName: "Rina Putri", agent: { employeeCode: "AGT-000001" } });
     expect(hashed).toEqual([]);
 
     await updateStaff({ id: 1, password: "new-password-123" });
@@ -206,7 +206,7 @@ describe("setMyAvailability", () => {
     await setMyAvailability({ staffId: 1, availability: "AVAILABLE" }); // T1
 
     now = T0;
-    await createStaff({ ...AGENT, email: "andi@bni.co.id", employeeCode: "EMP-02" });
+    await createStaff({ ...AGENT, email: "andi@bni.co.id" });
     await setMyAvailability({ staffId: 2, availability: "AVAILABLE" }); // T0 (older)
 
     const idlest = await staffRepository.findIdlestAvailableAgent(tx);
@@ -220,7 +220,6 @@ describe("SUPERVISOR accounts", () => {
     const supervisor = await createStaff({ fullName: "Sari", email: "sari@bni.co.id", password: "s3cret-pass", role: "SUPERVISOR" });
     expect(supervisor).toMatchObject({ role: "SUPERVISOR", agent: null });
     expect(staffRepository.statusLog).toEqual([]);
-    await expect(createStaff({ fullName: "Tono", email: "tono@bni.co.id", password: "s3cret-pass", role: "SUPERVISOR", employeeCode: "EMP-9" })).rejects.toBeInstanceOf(InvalidStaffInput);
   });
 });
 
@@ -286,7 +285,7 @@ describe("WRAP_UP", () => {
     let now = T0;
     const h = make({ now: () => now, wrapUpMs: 30_000 });
     await h.createStaff(AGENT);
-    await h.createStaff({ ...AGENT, email: "andi@bni.co.id", employeeCode: "EMP-02" });
+    await h.createStaff({ ...AGENT, email: "andi@bni.co.id" });
     await wrapUpAgent(h, 1); // wrap-up since T0
     now = new Date(T0.getTime() + 20_000);
     const late = await h.staffRepository.findById(tx, 2);
@@ -311,7 +310,7 @@ describe("WRAP_UP", () => {
     let now = T0;
     const h = make({ now: () => now, wrapUpMs: 30_000, graceMs: 15_000 });
     await h.createStaff(AGENT);
-    await h.createStaff({ ...AGENT, email: "andi@bni.co.id", employeeCode: "EMP-02" });
+    await h.createStaff({ ...AGENT, email: "andi@bni.co.id" });
     await wrapUpAgent(h, 1);
     await wrapUpAgent(h, 2);
     h.presence.connected(1);
@@ -343,7 +342,7 @@ describe("WRAP_UP", () => {
     let now = T0;
     const h = make({ now: () => now, wrapUpMs: 30_000 });
     await h.createStaff(AGENT);
-    await h.createStaff({ ...AGENT, email: "andi@bni.co.id", employeeCode: "EMP-02" });
+    await h.createStaff({ ...AGENT, email: "andi@bni.co.id" });
     await wrapUpAgent(h, 1);
     await wrapUpAgent(h, 2);
     now = new Date(T0.getTime() + 40_000);
@@ -402,7 +401,7 @@ describe("markAgentDisconnected", () => {
 describe("takeAbsentAgentsOffline", () => {
   test("AVAILABLE and WRAP_UP agents without a browser go OFFLINE; connected ones, BUSY and AWAY stay", async () => {
     const h = make();
-    for (let i = 1; i <= 5; i++) await h.createStaff({ ...AGENT, email: `a${i}@bni.co.id`, employeeCode: `EMP-0${i}` });
+    for (let i = 1; i <= 5; i++) await h.createStaff({ ...AGENT, email: `a${i}@bni.co.id` });
     const set = async (id: number, change: (s: Awaited<ReturnType<typeof h.staffRepository.findById>> & object) => void) => {
       const staff = (await h.staffRepository.findById(tx, id))!;
       change(staff);

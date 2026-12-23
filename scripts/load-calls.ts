@@ -187,7 +187,7 @@ async function ensureAgents(): Promise<void> {
         if (!row) {
           await api("create_agent", "POST", "/api/staff", {
             token,
-            body: { fullName: `Load Agent ${i}`, email, password: AGENT_PASSWORD, role: "AGENT", employeeCode: `LOAD-${i}` },
+            body: { fullName: `Load Agent ${i}`, email, password: AGENT_PASSWORD, role: "AGENT" },
           });
         } else if (!row.isActive) {
           await api("reactivate_agent", "PATCH", `/api/staff/${row.id}`, { token, body: { isActive: true, password: AGENT_PASSWORD } });

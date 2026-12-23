@@ -68,7 +68,7 @@ export class FakeStaffRepo {
           role: s.role,
           isActive: s.isActive,
           lastLoginAt: s.lastLoginAt,
-          agent: s.agent && { employeeCode: s.agent.employeeCode, availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt },
+          agent: s.agent && { employeeCode: s.agent.employeeCode!, availability: s.agent.availability, statusChangedAt: s.agent.statusChangedAt },
         }
       : null;
   }

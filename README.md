@@ -22,7 +22,7 @@ Langkah cepat (setelah Oracle `CS_APP @ FREEPDB1` jalan):
 # 1. Salin env dan isi DB_*, JWT_SECRET, TURN_SECRET, SFU_API_KEY
 cp .env.example .env
 
-# 2. Terapkan migrasi schema V1–V6 (otomatis baseline bila 00-run-all.sql sudah dijalankan)
+# 2. Terapkan semua migrasi schema (otomatis baseline bila 00-run-all.sql sudah dijalankan)
 bun run db:migrate
 bun run db:status
 

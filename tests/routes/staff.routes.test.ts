@@ -107,7 +107,7 @@ describe("POST /api/staff", () => {
       body: { id: 99, fullName: " Rina ", email: " Rina@BNI.co.id ", password: "s3cret-pass", role: "AGENT", employeeCode: " EMP-01 ", isActive: false },
     });
     expect(status).toBe(201);
-    expect(seen.at(-1)).toEqual(["createStaff", { fullName: "Rina", email: "rina@bni.co.id", password: "s3cret-pass", role: "AGENT", employeeCode: "EMP-01" }]);
+    expect(seen.at(-1)).toEqual(["createStaff", { fullName: "Rina", email: "rina@bni.co.id", password: "s3cret-pass", role: "AGENT" }]);
     expect(body.data).toEqual(JSON.parse(JSON.stringify(RINA)));
     expect(JSON.stringify(body)).not.toContain("s3cret-pass");
   });

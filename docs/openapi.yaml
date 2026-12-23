@@ -1774,7 +1774,7 @@ paths:
       tags: [Staff Management]
       operationId: createStaff
       summary: Create a staff account (ADMIN)
-      description: "`employeeCode` is required when `role` is `AGENT` and must be omitted for `SUPERVISOR` and `ADMIN`."
+      description: "An `AGENT` gets a generated `employeeCode` (`AGT-000001`), returned in `agent.employeeCode`. It cannot be chosen or changed; an `employeeCode` in the body is ignored."
       security:
         - staffBearer: []
       requestBody:
@@ -2804,7 +2804,7 @@ components:
       type: object
       required: [employeeCode, availability, statusChangedAt]
       properties:
-        employeeCode: { type: string, maxLength: 20, example: "AGT-001" }
+        employeeCode: { type: string, maxLength: 20, readOnly: true, example: "AGT-000001" }
         availability: { $ref: "#/components/schemas/AgentAvailability" }
         statusChangedAt: { type: string, format: date-time }
 
@@ -2877,11 +2877,6 @@ components:
         email: { type: string, format: email, maxLength: 150 }
         password: { type: string, minLength: 8, maxLength: 72, format: password }
         role: { $ref: "#/components/schemas/StaffRole" }
-        employeeCode:
-          type: string
-          minLength: 1
-          maxLength: 20
-          description: Required for `AGENT`, must be omitted for `SUPERVISOR`/`ADMIN`
 
     UpdateStaffRequest:
       type: object
@@ -2890,7 +2885,6 @@ components:
         fullName: { type: string, minLength: 1, maxLength: 100 }
         email: { type: string, format: email, maxLength: 150 }
         password: { type: string, minLength: 8, maxLength: 72, format: password }
-        employeeCode: { type: string, minLength: 1, maxLength: 20 }
         isActive: { type: boolean }
 
     SetAvailabilityRequest:

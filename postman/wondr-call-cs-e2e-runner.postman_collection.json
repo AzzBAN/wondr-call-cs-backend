@@ -779,7 +779,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"fullName\": \"Postman Temp Agent\",\n  \"email\": \"{{tempAgentEmail}}\",\n  \"password\": \"TempPassword123!\",\n  \"role\": \"AGENT\",\n  \"employeeCode\": \"PM-{{runId}}\"\n}",
+              "raw": "{\n  \"fullName\": \"Postman Temp Agent\",\n  \"email\": \"{{tempAgentEmail}}\",\n  \"password\": \"TempPassword123!\",\n  \"role\": \"AGENT\"\n}",
               "options": {
                 "raw": {
                   "language": "json"

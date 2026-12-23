@@ -1,17 +1,17 @@
 // DEV_STAFF_PASSWORD='...' bun run db:seed-dev-staff
 // Creates/updates four loginable dev accounts (the seed's placeholder hashes cannot log in).
-// Re-running resets their password and keeps their ids.
+// Re-running resets their password and keeps their ids and employee codes. Needs migration V10 (generated codes).
 import oracledb from "oracledb";
 import { connect, dbTargetFromEnv, describeTarget } from "./lib/db";
 import { bcryptPasswordHasher } from "../src/shared/password";
 
-type DevAccount = { email: string; fullName: string; role: "AGENT" | "SUPERVISOR" | "ADMIN"; employeeCode: string | null };
+type DevAccount = { email: string; fullName: string; role: "AGENT" | "SUPERVISOR" | "ADMIN" };
 
 const ACCOUNTS: DevAccount[] = [
-  { email: "agent1@dev.local", fullName: "Dev Agent 1", role: "AGENT", employeeCode: "DEV-AGENT-01" },
-  { email: "agent2@dev.local", fullName: "Dev Agent 2", role: "AGENT", employeeCode: "DEV-AGENT-02" },
-  { email: "supervisor@dev.local", fullName: "Dev Supervisor", role: "SUPERVISOR", employeeCode: null },
-  { email: "admin@dev.local", fullName: "Dev Admin", role: "ADMIN", employeeCode: null },
+  { email: "agent1@dev.local", fullName: "Dev Agent 1", role: "AGENT" },
+  { email: "agent2@dev.local", fullName: "Dev Agent 2", role: "AGENT" },
+  { email: "supervisor@dev.local", fullName: "Dev Supervisor", role: "SUPERVISOR" },
+  { email: "admin@dev.local", fullName: "Dev Admin", role: "ADMIN" },
 ];
 
 if (process.env.NODE_ENV === "production") {
@@ -51,15 +51,13 @@ try {
       );
       id = (inserted.outBinds as { id: number[] }).id[0]!;
     }
-    if (account.employeeCode) {
+    if (account.role === "AGENT") {
       const agent = await conn.execute("SELECT 1 FROM agent WHERE user_id = :id", { id });
-      if (agent.rows?.length) {
-        await conn.execute("UPDATE agent SET employee_code = :code WHERE user_id = :id", { code: account.employeeCode, id });
-      } else {
+      if (!agent.rows?.length) {
         await conn.execute(
-          `INSERT INTO agent (user_id, employee_code, availability, status_changed_at, created_at)
-           VALUES (:id, :code, 'OFFLINE', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP))`,
-          { id, code: account.employeeCode },
+          `INSERT INTO agent (user_id, availability, status_changed_at, created_at)
+           VALUES (:id, 'OFFLINE', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP))`,
+          { id },
         );
       }
     }

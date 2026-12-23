@@ -346,7 +346,7 @@ Per `Arsitektur Sistem In-App VoIP Call Center.pdf` (Pages 3, 5, 9), the Supervi
 ### 5.4 Admin Portal
 
 1. **Staff & Agent Lifecycle Management (`STAFF_USER` + `AGENT`):**
-   - Create staff accounts (`AGENT`, `SUPERVISOR`, `ADMIN`); automatically require & validate unique `employee_code` exclusively for `AGENT`s (Rule #10).
+   - Create staff accounts (`AGENT`, `SUPERVISOR`, `ADMIN`); automatically generate a unique `employee_code` (`AGT-000001`) exclusively for `AGENT`s (Rule #10).
    - Update names/emails, reset passwords, and **Soft-Deactivate** accounts (`is_active = 0`, preserving historical `CALL_SESSION` and `CALL_EVENT` foreign keys per `db-spec.md` §4).
 2. **Analytical Reports & Database Health (`db/05-laporan.sql` Views):**
    - **Customer & Status Summary (`CS_LAP_RINGKASAN`):** Call volume and average handle duration grouped by customer/status, exportable to CSV.

@@ -119,8 +119,8 @@ const NADIA: StartingCaller = {
 const GUEST: StartingCaller = { type: "GUEST", callUuid: "GUEST-CALL-1", deviceId: "dev-2", guestName: "Budi", guestPhone: null };
 const ANSWERS = { phone: "0812", birthDate: "1990-01-01", motherMaidenName: "Siti" };
 
-async function seedAgent(staffRepository: FakeStaffRepository, email: string, code: string, availableAt: Date | null, role: "AGENT" | "SUPERVISOR" = "AGENT") {
-  const s = Staff.register({ fullName: code, email, passwordHash: "$2b$10$hash", role, employeeCode: role === "AGENT" ? code : undefined, now: T0 });
+async function seedAgent(staffRepository: FakeStaffRepository, email: string, fullName: string, availableAt: Date | null, role: "AGENT" | "SUPERVISOR" = "AGENT") {
+  const s = Staff.register({ fullName, email, passwordHash: "$2b$10$hash", role, now: T0 });
   if (availableAt) s.setAvailability("AVAILABLE", availableAt);
   await staffRepository.save(tx, s);
   return s.id!;
@@ -394,7 +394,7 @@ describe("verifyCaller (spec §8)", () => {
 });
 
 describe("card actions", () => {
-  /** A logged-in caller on an answered call; the agent is the first seeded one (id 1, EMP-01). */
+  /** A logged-in caller on an answered call; the agent is the first seeded one (id 1, AGT-000001). */
   async function loggedInCall(h: ReturnType<typeof make>) {
     const agentId = await seedAgent(h.staffRepository, "a1@bni.co.id", "EMP-01", null);
     const call = await h.startCall({ caller: NADIA, callReason: "BLOCK_CARD" });
@@ -419,7 +419,7 @@ describe("card actions", () => {
     h.core.calls.length = 0;
     expect(await h.blockCard({ agentId: call.agentId, uuid: call.uuid, cardId: 501, reason: "LOST" })).toEqual({ cardId: 501, blockRef: "BLK-1", blockedAt: T0 });
     expect(h.core.calls).toEqual(["cards:SIM-CIF-01", "block"]);
-    expect(h.core.blockInputs[0]).toEqual({ cardId: 501, cif: "SIM-CIF-01", reason: "LOST", blockedByRef: "EMP-01", sourceRef: call.uuid });
+    expect(h.core.blockInputs[0]).toEqual({ cardId: 501, cif: "SIM-CIF-01", reason: "LOST", blockedByRef: "AGT-000001", sourceRef: call.uuid });
     expect(h.repo.events.at(-1)?.event).toMatchObject({ type: "CARD_BLOCKED", actor: { type: "AGENT", id: call.agentId }, detail: "last4=1234;reason=LOST;core_ref=BLK-1" });
   });
 

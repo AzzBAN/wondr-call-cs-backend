@@ -8,6 +8,7 @@ import { conflict } from "../../src/shared/app-error";
 export class FakeStaffRepository implements StaffRepository {
   rows = new Map<number, Staff>();
   nextId = 1;
+  nextCode = 1;
   /** Simulates another request changing agent availability before save() runs. */
   conflictOnNextSave = false;
   /** AGENT_STATUS_LOG rows, written when save() changes the availability (and for a new agent). */
@@ -66,7 +67,8 @@ export class FakeStaffRepository implements StaffRepository {
     if (emailClash) throw new DuplicateStaff(snap.email);
 
     if (snap.id === null) {
-      staff.markSaved(this.nextId++);
+      // Like the AGENT.employee_code DEFAULT: only agents take a number.
+      staff.markSaved(this.nextId++, snap.agent ? `AGT-${String(this.nextCode++).padStart(6, "0")}` : undefined);
       this.journal.push(`staff:${staff.id}`);
       const logged = snap.agent ? { agentId: staff.id!, status: snap.agent.availability, at: snap.agent.statusChangedAt } : null;
       if (logged) this.statusLog.push(logged);

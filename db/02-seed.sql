@@ -3,6 +3,7 @@
 -- CS: 500 nasabah, 20 profil agent, dan 22 akun staf (20 agent + 2 admin).
 -- Core Banking: 550 nasabah, 650 rekening, 500 kartu, dan 600 refresh token.
 -- Data UJI untuk pengukuran indeks dibuat terpisah di 04-test-data.sql.
+-- Kode agent AGT-000001..AGT-000020 sama dengan yang dibuat ulang oleh migrasi V10 (urut user_id).
 -- Kode SIM, email example.com, dan hash kata sandi placeholder digunakan untuk data simulasi.
 
 -- SIM-CIF-04 sengaja tidak punya rekening untuk laporan data tanpa pasangan.
@@ -65,7 +66,7 @@ FROM dual
 UNION ALL
 SELECT (SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-02'), 'DEBIT', '9999 **** **** 0002', '0002',
        'BLOCKED', SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '26' MINUTE, 'LOST', 'SIM-BLOCK-02', 'CS_CALL',
-       SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' DAY, 'SIM-AGENT-01', 'SIM-CALL-02'
+       SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' DAY, 'AGT-000001', 'SIM-CALL-02'
 FROM dual
 UNION ALL
 SELECT (SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-03'), 'CREDIT', '9999 **** **** 0003', '0003',
@@ -147,19 +148,19 @@ FROM (SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 18);
 INSERT INTO AGENT (
     user_id, employee_code, availability, status_changed_at, created_at
 )
-SELECT (SELECT id FROM STAFF_USER WHERE email = 'sim-staff-01@example.com'), 'SIM-AGENT-01', 'AVAILABLE',
+SELECT (SELECT id FROM STAFF_USER WHERE email = 'sim-staff-01@example.com'), 'AGT-000001', 'AVAILABLE',
        SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP)
 FROM dual
 UNION ALL
-SELECT (SELECT id FROM STAFF_USER WHERE email = 'sim-staff-02@example.com'), 'SIM-AGENT-02', 'AVAILABLE',
+SELECT (SELECT id FROM STAFF_USER WHERE email = 'sim-staff-02@example.com'), 'AGT-000002', 'AVAILABLE',
        SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP)
 FROM dual
 UNION ALL
-SELECT (SELECT id FROM STAFF_USER WHERE email = 'sim-staff-03@example.com'), 'SIM-AGENT-03', 'OFFLINE',
+SELECT (SELECT id FROM STAFF_USER WHERE email = 'sim-staff-03@example.com'), 'AGT-000003', 'OFFLINE',
        SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP)
 FROM dual
 UNION ALL
-SELECT u.id, 'SIM-AGENT-' || LPAD(n + 3, 2, '0'),
+SELECT u.id, 'AGT-' || LPAD(n + 3, 6, '0'),
        CASE WHEN n <= 5 THEN 'BUSY' WHEN n = 6 THEN 'AWAY'
             WHEN n = 7 THEN 'OFFLINE' ELSE 'AVAILABLE' END,
        SYS_EXTRACT_UTC(SYSTIMESTAMP), u.created_at
@@ -211,10 +212,10 @@ SELECT 'SIM-CALL-01', 'AUTHENTICATED', (SELECT id FROM CUSTOMER WHERE cif_number
 FROM dual
 UNION ALL
 SELECT 'SIM-CALL-02', 'GUEST', (SELECT id FROM CUSTOMER WHERE cif_number = 'SIM-CIF-02'), 'SIM-DEVICE-02',
-       'Andi Pratama', 'BLOCK_CARD', 'VERIFIED', (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'),
+       'Andi Pratama', 'BLOCK_CARD', 'VERIFIED', (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'),
        'ENDED', SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '31' MINUTE,
        SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' MINUTE, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '25' MINUTE,
-       300, 'AGENT', '080000000002', (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'),
+       300, 'AGENT', '080000000002', (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'),
        SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '27' MINUTE, 'SIM - Kartu debit hilang, sudah diblokir'
 FROM dual
 UNION ALL
@@ -250,9 +251,9 @@ FROM simulasi s
 LEFT JOIN CUSTOMER c ON s.tamu = 0 AND c.cif_number = 'SIM-CIF-B' || LPAD(
     CASE WHEN MOD(s.nomor, 100) = 99 THEN 451 + MOD(TRUNC(s.nomor / 100), 20)
          ELSE 1 + MOD(s.nomor + TRUNC(s.nomor / 450), 450) END, 4, '0')
-JOIN AGENT a ON a.employee_code = 'SIM-AGENT-' || LPAD(
+JOIN AGENT a ON a.employee_code = 'AGT-' || LPAD(
     CASE WHEN s.status = 'ONGOING' THEN s.nomor - 4989
-         ELSE 1 + MOD(s.nomor + TRUNC(s.nomor / 20), 20) END, 2, '0');
+         ELSE 1 + MOD(s.nomor + TRUNC(s.nomor / 20), 20) END, 6, '0');
 
 -- Audit sesi contoh dan sesi tambahan.
 INSERT INTO CALL_EVENT (
@@ -271,22 +272,22 @@ SELECT (SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'RINGING',
 FROM dual
 UNION ALL
 SELECT (SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'ANSWERED', 'AGENT',
-       (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'),
+       (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'),
        SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' MINUTE, NULL
 FROM dual
 UNION ALL
 SELECT (SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'VERIFIED', 'AGENT',
-       (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'),
+       (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'),
        SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '27' MINUTE, NULL
 FROM dual
 UNION ALL
 SELECT (SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'CARD_BLOCKED', 'AGENT',
-       (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'),
+       (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'),
        SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '26' MINUTE, 'last4=0002;reason=LOST;core_ref=SIM-BLOCK-02'
 FROM dual
 UNION ALL
 SELECT (SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'ENDED', 'AGENT',
-       (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'),
+       (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'),
        SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '25' MINUTE, NULL
 FROM dual
 UNION ALL
@@ -336,7 +337,7 @@ COMMIT;
 -- VALUES ((SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-01'), 'DEBIT', '9999 **** **** 0001', '0001', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
 -- INSERT INTO CB_CARD (account_id, card_type, masked_number, last4, status, blocked_at, blocked_reason, block_ref, blocked_channel, blocked_by_ref, source_ref, created_at)
 -- VALUES ((SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-02'), 'DEBIT', '9999 **** **** 0002', '0002', 'BLOCKED',
---         SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '26' MINUTE, 'LOST', 'SIM-BLOCK-02', 'CS_CALL', 'SIM-AGENT-01', 'SIM-CALL-02', SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' DAY);
+--         SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '26' MINUTE, 'LOST', 'SIM-BLOCK-02', 'CS_CALL', 'AGT-000001', 'SIM-CALL-02', SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' DAY);
 -- INSERT INTO CB_CARD (account_id, card_type, masked_number, last4, status, created_at)
 -- VALUES ((SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-03'), 'CREDIT', '9999 **** **** 0003', '0003', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
 --
@@ -368,11 +369,11 @@ COMMIT;
 --
 -- -- AGENT.user_id = STAFF_USER.id (relasi 1:0..1)
 -- INSERT INTO AGENT (user_id, employee_code, availability, status_changed_at, created_at)
--- VALUES ((SELECT id FROM STAFF_USER WHERE email = 'sim-staff-01@example.com'), 'SIM-AGENT-01', 'AVAILABLE', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP));
+-- VALUES ((SELECT id FROM STAFF_USER WHERE email = 'sim-staff-01@example.com'), 'AGT-000001', 'AVAILABLE', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP));
 -- INSERT INTO AGENT (user_id, employee_code, availability, status_changed_at, created_at)
--- VALUES ((SELECT id FROM STAFF_USER WHERE email = 'sim-staff-02@example.com'), 'SIM-AGENT-02', 'AVAILABLE', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP));
+-- VALUES ((SELECT id FROM STAFF_USER WHERE email = 'sim-staff-02@example.com'), 'AGT-000002', 'AVAILABLE', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP));
 -- INSERT INTO AGENT (user_id, employee_code, availability, status_changed_at, created_at)
--- VALUES ((SELECT id FROM STAFF_USER WHERE email = 'sim-staff-03@example.com'), 'SIM-AGENT-03', 'OFFLINE', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP));
+-- VALUES ((SELECT id FROM STAFF_USER WHERE email = 'sim-staff-03@example.com'), 'AGT-000003', 'OFFLINE', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP));
 --
 -- INSERT INTO CUSTOMER (cif_number, wondr_user_id, full_name, phone, created_at, updated_at)
 -- VALUES ('SIM-CIF-01', 'SIM-USER-01', 'Nadia Putri', '080000000001', SYS_EXTRACT_UTC(SYSTIMESTAMP), SYS_EXTRACT_UTC(SYSTIMESTAMP));
@@ -389,8 +390,8 @@ COMMIT;
 -- INSERT INTO CALL_SESSION (call_uuid, caller_type, customer_id, device_id, guest_name, guest_phone, call_reason, verification_status, verified_by, verified_at,
 --                           agent_id, status, queued_at, answered_at, ended_at, duration_sec, ended_by, agent_notes)
 -- VALUES ('SIM-CALL-02', 'GUEST', (SELECT id FROM CUSTOMER WHERE cif_number = 'SIM-CIF-02'), 'SIM-DEVICE-02', 'Andi Pratama', '080000000002', 'BLOCK_CARD', 'VERIFIED',
---         (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'), SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '27' MINUTE,
---         (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'), 'ENDED',
+--         (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'), SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '27' MINUTE,
+--         (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'), 'ENDED',
 --         SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '31' MINUTE, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' MINUTE,
 --         SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '25' MINUTE, 300, 'AGENT', 'SIM - Kartu debit hilang, sudah diblokir');
 -- -- SIM-CALL-03: tamu belum terverifikasi, masih antre (dipakai skenario A di 06-transaksi.sql).
@@ -404,13 +405,13 @@ COMMIT;
 -- INSERT INTO CALL_EVENT (call_id, event_type, actor_type, actor_id, detail, created_at)
 -- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'RINGING', 'SYSTEM', NULL, NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' MINUTE - INTERVAL '10' SECOND);
 -- INSERT INTO CALL_EVENT (call_id, event_type, actor_type, actor_id, detail, created_at)
--- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'ANSWERED', 'AGENT', (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'), NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' MINUTE);
+-- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'ANSWERED', 'AGENT', (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'), NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' MINUTE);
 -- INSERT INTO CALL_EVENT (call_id, event_type, actor_type, actor_id, detail, created_at)
--- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'VERIFIED', 'AGENT', (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'), NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '27' MINUTE);
+-- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'VERIFIED', 'AGENT', (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'), NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '27' MINUTE);
 -- INSERT INTO CALL_EVENT (call_id, event_type, actor_type, actor_id, detail, created_at)
--- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'CARD_BLOCKED', 'AGENT', (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'), 'last4=0002;reason=LOST;core_ref=SIM-BLOCK-02', SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '26' MINUTE);
+-- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'CARD_BLOCKED', 'AGENT', (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'), 'last4=0002;reason=LOST;core_ref=SIM-BLOCK-02', SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '26' MINUTE);
 -- INSERT INTO CALL_EVENT (call_id, event_type, actor_type, actor_id, detail, created_at)
--- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'ENDED', 'AGENT', (SELECT user_id FROM AGENT WHERE employee_code = 'SIM-AGENT-01'), NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '25' MINUTE);
+-- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-02'), 'ENDED', 'AGENT', (SELECT user_id FROM AGENT WHERE employee_code = 'AGT-000001'), NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '25' MINUTE);
 -- INSERT INTO CALL_EVENT (call_id, event_type, actor_type, actor_id, detail, created_at)
 -- VALUES ((SELECT id FROM CALL_SESSION WHERE call_uuid = 'SIM-CALL-03'), 'CREATED', 'CALLER', NULL, NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '10' SECOND);
 -- -- ===== DATA SIMULASI TAMBAHAN =====
@@ -473,7 +474,7 @@ COMMIT;
 -- FROM (SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 18);
 --
 -- INSERT INTO AGENT (user_id, employee_code, availability, status_changed_at, created_at)
--- SELECT u.id, 'SIM-AGENT-' || LPAD(n + 3, 2, '0'),
+-- SELECT u.id, 'AGT-' || LPAD(n + 3, 6, '0'),
 --        CASE WHEN n <= 5 THEN 'BUSY' WHEN n = 6 THEN 'AWAY'
 --             WHEN n = 7 THEN 'OFFLINE' ELSE 'AVAILABLE' END,
 --        SYS_EXTRACT_UTC(SYSTIMESTAMP), u.created_at
@@ -529,9 +530,9 @@ COMMIT;
 -- LEFT JOIN CUSTOMER c ON s.tamu = 0 AND c.cif_number = 'SIM-CIF-B' || LPAD(
 --     CASE WHEN MOD(s.nomor, 100) = 99 THEN 451 + MOD(TRUNC(s.nomor / 100), 20)
 --          ELSE 1 + MOD(s.nomor + TRUNC(s.nomor / 450), 450) END, 4, '0')
--- JOIN AGENT a ON a.employee_code = 'SIM-AGENT-' || LPAD(
+-- JOIN AGENT a ON a.employee_code = 'AGT-' || LPAD(
 --     CASE WHEN s.status = 'ONGOING' THEN s.nomor - 4989
---          ELSE 1 + MOD(s.nomor + TRUNC(s.nomor / 20), 20) END, 2, '0');
+--          ELSE 1 + MOD(s.nomor + TRUNC(s.nomor / 20), 20) END, 6, '0');
 --
 -- INSERT INTO CALL_EVENT (call_id, event_type, actor_type, actor_id, created_at)
 -- SELECT id, 'CREATED', 'CALLER', NULL, queued_at

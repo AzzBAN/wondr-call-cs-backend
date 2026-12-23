@@ -50,7 +50,6 @@ async function make() {
       email: `${name.toLowerCase().replace(/ /g, ".")}@bni.co.id`,
       passwordHash: "x".repeat(20),
       role,
-      employeeCode: role === "AGENT" ? `E-${name}` : null,
       now: T0,
     });
     await staff.save(tx, s);

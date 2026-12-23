@@ -123,7 +123,7 @@ erDiagram
 | Kolom | Tipe | Wajib | Keterangan |
 |---|---|---|---|
 | user_id | NUMBER(19) | Ya | PK + FK ke `STAFF_USER.id` |
-| employee_code | VARCHAR2(20) | Ya | Nomor pegawai, unik |
+| employee_code | VARCHAR2(20) | Ya | Nomor pegawai, unik. Dibuat database (V10): `AGT-000001`, `AGT-000002`, ... |
 | availability | VARCHAR2(20) | Ya | `OFFLINE`, `AVAILABLE`, `BUSY`, `AWAY`. Default `OFFLINE`. |
 | status_changed_at | TIMESTAMP | Ya | Dipakai untuk memilih agent yang paling lama idle |
 

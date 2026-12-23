@@ -15,6 +15,7 @@
     "db:migrate": "bun scripts/migrate.ts",
     "db:status": "bun scripts/migrate.ts --status",
     "db:run": "bun scripts/run-sql.ts",
+    "db:reset": "bun scripts/db-reset.ts",
     "db:seed-dev-staff": "bun scripts/seed-dev-staff.ts",
     "e2e:recording": "bun scripts/e2e-recording.ts",
     "load:calls": "bun scripts/load-calls.ts",

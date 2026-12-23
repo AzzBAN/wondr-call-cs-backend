@@ -31,7 +31,8 @@ Default to using Bun instead of Node.js.
 | `bun run dev:sfu` | Start mediasoup SFU in watch mode (`sfu/index.ts`, port 4100) |
 | `bun run dev:all` | Start `core-sim`, `sfu`, and CS backend together in watch mode |
 | `bun run start` / `start:core` / `start:sfu` | Start each service without watch |
-| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V9`) or show status |
+| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V10`) or show status |
+| `DEV_STAFF_PASSWORD=... bun run db:reset [--keep-calls]` | Dev only: drop, rebuild, migrate and reseed everything so ids restart at 1 (asks for the DB name). `--keep-calls` carries the app's own calls over with new ids (`scripts/lib/keep-calls.ts`). Stop the backend first |
 | `bun run db:run <file.sql>` | Run an Oracle SQL script against the configured DB |
 | `DEV_STAFF_PASSWORD=... bun run db:seed-dev-staff` | Create/update loginable dev staff (`agent1`, `agent2`, `supervisor`, `admin`@`dev.local`) |
 | `bun run turn:up` / `turn:down` | Start/stop local `coturn` Docker container using `TURN_SECRET` from `.env` |
@@ -111,7 +112,7 @@ src/
 ├── app.ts                       # [5] createApp: trust proxy → cors → json → /health → /health/db → routes → 404 → error handler. No listen()
 ├── config.ts                    # [5] reads + validates ALL env vars once; typed `config`. Nothing else reads process.env
 ├── database.ts                  # [5] initPool (forces TZ=UTC), closePool, query(sql, binds, opts, conn?), withTransaction, likeEscape
-├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V9) are missing
+├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V10) are missing
 ├── entities/                    # [1] business rules, no framework, no DB
 │   ├── aggregate-root.ts, domain-error.ts
 │   ├── call/                    # call-session.entity.ts, call-session.events.ts, call.errors.ts
@@ -161,8 +162,8 @@ core-sim/                        # simulated Wondr Core Service (/wondr/auth/**,
 coturn/                          # STUN/TURN server (production + docker-compose.local.yml + local-up.sh)
 rustfs/                          # S3 storage for encrypted recordings (docker-compose.local.yml + local-up.sh); guide docs/rustfs-setup.md
 mock/                            # interactive mock UI (agent.html/ts incl. REC badge + Recordings tab, client.html/ts, server.ts proxy)
-db/migrations/                   # versioned Oracle migrations (V1__init .. V9__caller_location)
-scripts/                         # migrate.ts, run-sql.ts, seed-dev-staff.ts, e2e-recording.ts (+ e2e/call-peer.ts)
+db/migrations/                   # versioned Oracle migrations (V1__init .. V10__agent_employee_code)
+scripts/                         # migrate.ts, run-sql.ts, seed-dev-staff.ts, db-reset.ts, e2e-recording.ts (+ e2e/call-peer.ts)
 tests/                           # mirrors src/, sfu/, scripts/, core-sim/ (no DB needed)
 ```
 
@@ -212,7 +213,7 @@ Update this table whenever a piece is written.
 | Area | Status |
 | --- | --- |
 | Frameworks & drivers: `index.ts`, `app.ts`, `config.ts`, `database.ts`, `schema-version.ts`; routes glue (`make-callback`, `make-stream-callback`, `error-handler`, `response`); `controllers/http.ts`; `shared/` | ✅ Done, tested (`tests/app.test.ts`, `tests/shared/`) |
-| Database migrations (`db/migrations/V1..V9`), CLI (`db:migrate`, `db:status`, `db:run`, `db:seed-dev-staff`), local `coturn` (`turn:up`), local RustFS (`storage:up`/`storage:down`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle; RustFS 1.0.7 health check, bucket init and gateway round trip verified on the local container |
+| Database migrations (`db/migrations/V1..V10`), CLI (`db:migrate`, `db:status`, `db:run`, `db:reset`, `db:seed-dev-staff`), local `coturn` (`turn:up`), local RustFS (`storage:up`/`storage:down`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle; RustFS 1.0.7 health check, bucket init and gateway round trip verified on the local container |
 | Auth & RBAC: HS256 staff/guest/call tokens + opaque rotating staff refresh tokens with reuse theft detection (`shared/tokens.ts`, `staff-refresh-tokens.repo.ts`), Wondr RS256 JWKS (`gateways/wondr-auth/`), `policies/policies.ts`, `policies/rate-limit.ts`, `/api/auth/staff/{login,refresh,logout,me}`, `/api/guest/session` | ✅ Done, tested (`tests/routes/rbac.test.ts` — full route × actor matrix, `tests/routes/auth.routes.test.ts`, `tests/use-cases/auth.use-cases.test.ts`, `tests/gateways/wondr-auth/`) |
 | Entities & Repositories: `CallSession`, `Customer`, `Staff` (`SUPERVISOR`, `WRAP_UP`, `AGENT_STATUS_LOG`), `RecordingConsent`, `Ticket` (+ `TICKET_EVENT`), `DashboardRepository` | ✅ Done, tested (`tests/entities/`) + SQL/EXPLAIN PLAN verified on Oracle |
 | Gateways: Core Banking (`HttpCoreBankingClient`), Media Server (`HttpMediaServerClient`, incl. recording arm/stop), Wondr Auth (`JwksWondrTokenVerifier`), Recording storage (`s3-recording-storage.ts` + `recording-cipher.ts`, AES-256-GCM `WREC1`, multi-key rotation) | ✅ Done, tested (`tests/gateways/`, `tests/gateways/recording-storage/`, `tests/config.recording.test.ts`) |
@@ -233,7 +234,7 @@ Update this table whenever a piece is written.
 
 - **Entities own their invariants.** State changes only through entity methods, never by setting fields from a use case. Methods throw domain errors when a rule is broken. `CallSession` methods: `startAuthenticated`/`startGuest` (create), `restore` (repository only), `ring`, `reject`, `ringTimeout`, `markMissed`, `answer`, `cancelByCaller`, `endByCaller`, `endByAgent`, `markFailed`, `updateNotes`, `assertCanVerify` + `recordVerificationSuccess`/`recordVerificationFailure`, `assertCanPerform` + `recordCardBlocked`/`recordFraudReported`, `assertCanCreateStaffTicket` (an answered call needs a `LOGGED_IN`/`VERIFIED` caller before staff write a ticket, so it always has a `CUSTOMER_ID`). Use the `assertCan…` methods **before** calling core banking.
 - **`CallSession` covers `CALL_SESSION` + `CALL_EVENT`.** Each state change records a domain event; `callSessionRepository.save(tx, call)` writes the session and its new events as `CALL_EVENT` rows **in the same transaction** (spec rule #14). Never add a separate call-event repository or use case. Same for `Staff` + its `AGENT` profile: `staffRepository.save(tx, staff)` writes both rows.
-- **`Staff` rules:** `register` lowercases the email (ck_staff_user_email); an `AGENT` must have an `employeeCode` and gets an `AGENT` row starting `OFFLINE`, an `ADMIN` must not (spec rule #10); the role never changes (calls reference the `AGENT` row). Passwords are stored only as a BCrypt hash (`shared/password.ts`, injected as `passwordHasher`); the hash never leaves the backend (`StaffSummary` has none).
+- **`Staff` rules:** `register` lowercases the email (ck_staff_user_email); only an `AGENT` gets an `AGENT` row, starting `OFFLINE` (spec rule #10); its `employeeCode` (`AGT-000001`) is generated by the database (V10 column DEFAULT) and never changes; the role never changes (calls reference the `AGENT` row). Passwords are stored only as a BCrypt hash (`shared/password.ts`, injected as `passwordHasher`); the hash never leaves the backend (`StaffSummary` has none).
 - **Invariants in `CallSession`:** transitions from spec §7; agent required from `RINGING` onward; final statuses need `ended_at`/`ended_by`; max 3 failed verifications, then `FAILED`; card actions only when `LOGGED_IN` or `VERIFIED`; a verified guest gets protective actions only (spec rule #9).
 - **Rules that span two entities go in the use case**, e.g. Phase 2 feedback: load the `CallSession` (must be `ENDED`, caller must match), then create `CallFeedback`.
 - **Value objects** are immutable and validate themselves (`Cif.of(...)`, `CallUuid.of(...)`). Their values must match the DB CHECK constraints exactly. They live in the entity file.

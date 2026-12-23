@@ -39,6 +39,15 @@ bun run db:migrate
 
 Baris pertama `00-run-all.sql` memanggil `00-drop-extensions.sql`, yang membuang tabel tambahan (dan riwayat migrasi) lebih dulu. Tanpa itu `DROP TABLE` di `01-ddl.sql` gagal dengan ORA-02449. **Sesudah rebuild wajib `bun run db:migrate`**; backend menolak start bila skema belum mencapai versi yang dibutuhkan (`REQUIRED_SCHEMA_VERSION` di `src/schema-version.ts`).
 
+Atau sekaligus dengan akun staf dev (khusus development, meminta konfirmasi nama database):
+
+```sh
+DEV_STAFF_PASSWORD='minimal-8-karakter' bun run db:reset               # semua data dihapus, id mulai dari 1 lagi
+DEV_STAFF_PASSWORD='minimal-8-karakter' bun run db:reset --keep-calls  # panggilan dari aplikasi dipertahankan
+```
+
+Hentikan backend dan core-sim dulu. `--keep-calls` menyimpan panggilan yang bukan data `SIM-`/`UJI-` (beserta event, consent, rekaman, tiket, serta staf dan nasabah yang dirujuk) ke tabel `KEEP_*`, lalu memasukkannya lagi dengan id baru. Bila berhenti di tengah, jalankan lagi dengan `--keep-calls`; tabel `KEEP_*` baru dihapus setelah semuanya kembali.
+
 ## Menambah migrasi
 
 1. Buat `migrations/V<n+1>__<nama_snake_case>.sql`. Nomor harus berurutan tanpa celah.
@@ -57,4 +66,4 @@ Staf di `02-seed.sql` memakai hash palsu dan tidak bisa login. Untuk uji login:
 DEV_STAFF_PASSWORD='minimal-8-karakter' bun run db:seed-dev-staff
 ```
 
-Membuat/memperbarui `agent1@dev.local`, `agent2@dev.local` (kode `DEV-AGENT-01/02`), `supervisor@dev.local`, `admin@dev.local`. Aman diulang: password direset, id tetap. Menolak berjalan bila `NODE_ENV=production`.
+Membuat/memperbarui `agent1@dev.local`, `agent2@dev.local` (kode pegawai dibuat database), `supervisor@dev.local`, `admin@dev.local`. Aman diulang: password direset, id tetap. Menolak berjalan bila `NODE_ENV=production`.

@@ -24,7 +24,7 @@ export function makeStaffRoutes({ controller, callController, policies }: Deps):
 
   router.get("/", requireStaff("SUPERVISOR", "ADMIN"), makeCallback(controller.listStaff)); // ?q=&role=AGENT&page=1&pageSize=20
   router.get("/:id", requireStaff("SUPERVISOR", "ADMIN"), makeCallback(controller.getStaff));
-  router.post("/", admin, makeCallback(controller.createStaff)); // { fullName, email, password, role, employeeCode? }
+  router.post("/", admin, makeCallback(controller.createStaff)); // { fullName, email, password, role }
   router.patch("/:id", admin, makeCallback(controller.updateStaff));
   router.delete("/:id", admin, makeCallback(controller.deactivateStaff));
 
