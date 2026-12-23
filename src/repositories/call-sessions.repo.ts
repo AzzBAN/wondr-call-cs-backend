@@ -81,8 +81,6 @@ export interface CallSessionRepository {
    * `tx` (spec rule #14). Zero rows updated means another request got there first: 409 conflict.
    */
   save(tx: Tx, call: CallSession): Promise<void>;
-  /** Sets the location columns of every call that ended before `cutoff` back to NULL. Returns how many. */
-  clearLocationsEndedBefore(tx: Tx, cutoff: Date): Promise<number>;
 
   // ---- Read side for screens: own pooled connection, plain summaries, no transaction
   list(params: ListCallSessionsParams): Promise<Page<StaffCallSummary>>;
@@ -512,20 +510,6 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
             sharedAt: row.LOCATION_SHARED_AT,
           }
         : null;
-    },
-
-    async clearLocationsEndedBefore(tx, cutoff) {
-      // location_shared_at IS NOT NULL keeps the scan on ix_call_location_shared, which holds only those calls.
-      const result = await query(
-        `UPDATE CALL_SESSION
-            SET location_latitude = NULL, location_longitude = NULL, location_accuracy = NULL,
-                location_captured_at = NULL, location_shared_at = NULL
-          WHERE location_shared_at IS NOT NULL AND ended_at < :cutoff`,
-        { cutoff },
-        {},
-        tx,
-      );
-      return result.rowsAffected ?? 0;
     },
 
     async listEvents(callId) {

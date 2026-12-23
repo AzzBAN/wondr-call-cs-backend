@@ -477,7 +477,7 @@ paths:
         Optional. Sends one position of the caller while the call is `QUEUED`, `RINGING` or `ONGOING`; it replaces the
         previous one, and only the agent who answered sees it. A `capturedAt` in the future is stored as the server's time.
         Limit: 30 requests per call and device per 15 minutes.
-        The coordinates are never returned by any REST endpoint and are erased about a minute after the call ends;
+        The coordinates are never returned by any REST endpoint. The last position stays on the call after it ends;
         `LOCATION_SHARED` is recorded once, without coordinates.
       security:
         - callerBearer: []

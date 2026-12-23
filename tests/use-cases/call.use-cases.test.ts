@@ -1352,24 +1352,13 @@ describe("caller location", () => {
     expect(published.filter((e) => e.type === "LOCATION_UPDATED").at(-1)).toMatchObject({ location: stored! });
   });
 
-  test("clearFinishedLocations clears only calls that ended more than 60 s ago", async () => {
-    let now = T0;
-    const { startCall, cancelCall, shareLocation, getCallerLocation, clearFinishedLocations } = make({ now: () => now });
-    const callers: CallerIdentity[] = [GUEST, { ...GUEST, deviceId: "dev-3", callUuid: "G-3" }, { ...GUEST, deviceId: "dev-4", callUuid: "G-4" }];
-    const uuids: string[] = [];
-    for (const caller of callers) {
-      const call = await startCall({ caller: caller as StartingCaller, callReason: "GENERAL" });
-      await shareLocation({ caller, uuid: call.uuid, location: POSITION });
-      uuids.push(call.uuid);
-    }
-    await cancelCall({ caller: callers[0]!, uuid: uuids[0]! }); // ended 61 s before the sweep
-    now = at(2);
-    await cancelCall({ caller: callers[1]!, uuid: uuids[1]! }); // ended 59 s before the sweep
+  test("the last location stays on the call after it ends", async () => {
+    const { startCall, cancelCall, shareLocation, getCallerLocation } = make();
+    const { uuid } = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    await shareLocation({ caller: GUEST, uuid, location: POSITION });
 
-    now = at(61);
-    expect(await clearFinishedLocations()).toBe(1);
+    await cancelCall({ caller: GUEST, uuid });
 
-    const left = await Promise.all(uuids.map((uuid) => getCallerLocation({ uuid })));
-    expect(left.map((location) => location !== null)).toEqual([false, true, true]);
+    expect(await getCallerLocation({ uuid })).toMatchObject(POSITION);
   });
 });

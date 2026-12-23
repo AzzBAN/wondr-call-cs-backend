@@ -224,19 +224,6 @@ export class FakeCallSessionRepository implements CallSessionRepository {
     return this.rows.get(callUuid)?.call.location ?? null;
   }
 
-  async clearLocationsEndedBefore(_tx: Tx, cutoff: Date) {
-    let cleared = 0;
-    for (const [uuid, row] of this.rows) {
-      const state = row.call.snapshot();
-      if (state.locationSharedAt === null || state.endedAt === null || state.endedAt.getTime() >= cutoff.getTime()) continue;
-      const empty = { locationLatitude: null, locationLongitude: null, locationAccuracy: null, locationCapturedAt: null, locationSharedAt: null };
-      this.undo.push(() => this.rows.set(uuid, row));
-      this.rows.set(uuid, { call: CallSession.restore({ ...state, ...empty }, row.failed), failed: row.failed });
-      cleared++;
-    }
-    return cleared;
-  }
-
   async listEvents(callId: number) {
     return this.events
       .filter((e) => e.callId === callId)
