@@ -46,6 +46,8 @@ DEV_STAFF_PASSWORD='minimal-8-karakter' bun run db:reset               # semua d
 DEV_STAFF_PASSWORD='minimal-8-karakter' bun run db:reset --keep-calls  # panggilan dari aplikasi dipertahankan
 ```
 
+Panggilan contoh yang masih antre (`SIM-`/`UJI-`) dibatalkan supaya tidak berdering ke agent pertama yang online, dan agent contoh yang `AVAILABLE` dibuat `OFFLINE` supaya panggilan asli tidak berdering ke agent tanpa browser; `db:run db/00-run-all.sql` tetap membiarkannya antre untuk latihan `06-transaksi.sql`. Kode pegawai staf yang dipertahankan `--keep-calls` dibuat ulang, jadi bisa berbeda dari sebelum reset.
+
 Hentikan backend dan core-sim dulu. `--keep-calls` menyimpan panggilan yang bukan data `SIM-`/`UJI-` (beserta event, consent, rekaman, tiket, serta staf dan nasabah yang dirujuk) ke tabel `KEEP_*`, lalu memasukkannya lagi dengan id baru. Bila berhenti di tengah, jalankan lagi dengan `--keep-calls`; tabel `KEEP_*` baru dihapus setelah semuanya kembali.
 
 ## Menambah migrasi

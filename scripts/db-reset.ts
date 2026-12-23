@@ -5,6 +5,7 @@
 import { resolve } from "node:path";
 import { connect, dbTargetFromEnv, describeTarget } from "./lib/db";
 import { dropStash, hasReadyStash, restoreCalls, stashCalls } from "./lib/keep-calls";
+import { quietSampleData } from "./lib/sample-calls";
 
 const ROOT = resolve(import.meta.dir, "..");
 
@@ -43,6 +44,8 @@ async function main(): Promise<void> {
     await step("Rebuild and seed", "run-sql.ts", "db/00-run-all.sql");
     await step("Migrate", "migrate.ts");
     await step("Dev staff", "seed-dev-staff.ts");
+    const { calls, agents } = await quietSampleData(conn);
+    console.log(`\n== Cancelled ${calls} waiting sample calls, took ${agents} sample agents offline`);
 
     if (keepCalls) {
       console.log("\n== Restore the calls");
