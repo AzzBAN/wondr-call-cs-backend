@@ -81,6 +81,8 @@ Fungsi tabel: Menyimpan data utama setiap panggilan CS, mulai dari identitas pen
 | `duration_sec`        | `NUMBER(10)`     | TIDAK        |                                                                         |                                 | `480`                           |
 | `ended_by`            | `VARCHAR2(20)`   | TIDAK        | `CK: CALLER, AGENT, SYSTEM`; wajib untuk status final                   |                                 | `CALLER`                        |
 | `agent_notes`         | `VARCHAR2(1000)` | TIDAK        |                                                                         |                                 | `SIM - Pertanyaan layanan umum` |
+| `transactions_viewed_at` | `TIMESTAMP`      | TIDAK        | V11                                                                     |                                 | `2026-11-30 08:05:30`           |
+| `transactions_confirmed_at` | `TIMESTAMP`      | TIDAK        | V11; `CK: hanya jika transactions_viewed_at terisi`                     |                                 | `2026-11-30 08:06:00`           |
 
 Relasi dari tabel ini: `CALL_SESSION 1:N CALL_EVENT` lewat kolom `CALL_SESSION.id` ke `CALL_EVENT.call_id`; `CALL_SESSION 1:0..1 CALL_FEEDBACK` lewat `CALL_SESSION.id` ke `CALL_FEEDBACK.call_id`; `CALL_SESSION 1:N CALL_QUALITY` lewat `CALL_SESSION.id` ke `CALL_QUALITY.call_id`; dan `CALL_SESSION 1:0..1 CALL_RECORDING` lewat `CALL_SESSION.id` ke `CALL_RECORDING.call_id`.
 
@@ -92,7 +94,7 @@ Fungsi tabel: Menyimpan riwayat aktivitas dan perubahan status panggilan sebagai
 | ------------ | --------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | --------------------- |
 | `id`         | `NUMBER(19)`    | YA           | `PK`                                                                                                                                                                 | `IDENTITY`                      | `1`                   |
 | `call_id`    | `NUMBER(19)`    | YA           | `FK -> CALL_SESSION.id`                                                                                                                                              |                                 | `1`                   |
-| `event_type` | `VARCHAR2(30)`  | YA           | `CK: CREATED, RINGING, REJECTED, RING_TIMEOUT, ANSWERED, RECONNECTED, ENDED, CANCELLED, MISSED, FAILED, VERIFIED, VERIFICATION_FAILED, CARD_BLOCKED, FRAUD_REPORTED` |                                 | `CREATED`             |
+| `event_type` | `VARCHAR2(30)`  | YA           | `CK: CREATED, RINGING, REJECTED, RING_TIMEOUT, ANSWERED, RECONNECTED, ENDED, CANCELLED, MISSED, FAILED, VERIFIED, VERIFICATION_FAILED, CARD_BLOCKED, FRAUD_REPORTED`; V11 menambah `TRANSACTIONS_VIEWED, TRANSACTIONS_CONFIRMED` |                                 | `CREATED`             |
 | `actor_type` | `VARCHAR2(20)`  | YA           | `CK: SYSTEM, CALLER, AGENT, ADMIN`                                                                                                                                   |                                 | `SYSTEM`              |
 | `actor_id`   | `NUMBER(19)`    | TIDAK        | `FK -> STAFF_USER.id`; `CK: wajib untuk AGENT/ADMIN dan NULL untuk SYSTEM/CALLER`                                                                                    |                                 | `1`                   |
 | `detail`     | `VARCHAR2(500)` | TIDAK        |                                                                                                                                                                      |                                 | `SIM - Call created`  |
@@ -174,6 +176,22 @@ Fungsi tabel: Menyimpan data rekening atau akun perbankan yang dimiliki oleh nas
 | `created_at`     | `TIMESTAMP`    | YA           |                     |              | `2026-11-30 07:00:00`  |
 
 ## Relasi dari tabel ini: `ACCOUNT N:1 CUSTOMER` lewat kolom `ACCOUNT.customer_id` ke `CUSTOMER.id`; `ACCOUNT 1:N CARD` lewat kolom `CARD.account_id` ke `ACCOUNT.id`.
+
+## Tabel: `CB_TRANSACTION`
+
+Fungsi tabel (V11): Menyimpan transaksi rekening. Agent melihat transaksi terakhir untuk mencocokkan penelepon tamu sebelum blokir kartu atau lapor fraud. Saldo tidak disimpan di sini.
+
+| Kolom              | Tipe Oracle     | Wajib diisi? | Constraint                                                                | Default    | Contoh nilai          |
+| ------------------ | --------------- | ------------ | ------------------------------------------------------------------------- | ---------- | --------------------- |
+| `id`               | `NUMBER(19)`    | YA           | `PK`                                                                      | `IDENTITY` | `1`                   |
+| `account_id`       | `NUMBER(19)`    | YA           | `FK -> CB_ACCOUNT.id`                                                     |            | `1`                   |
+| `occurred_at`      | `TIMESTAMP`     | YA           |                                                                           |            | `2026-11-29 06:30:00` |
+| `amount`           | `NUMBER(15,2)`  | YA           | `CK: lebih dari 0`                                                        |            | `42000`               |
+| `direction`        | `VARCHAR2(6)`   | YA           | `CK: DEBIT, CREDIT`                                                       |            | `DEBIT`               |
+| `transaction_type` | `VARCHAR2(20)`  | YA           | `CK: TRANSFER, QRIS, CARD_PAYMENT, CASH_WITHDRAWAL, BILL_PAYMENT, SALARY` |            | `QRIS`                |
+| `counterparty`     | `VARCHAR2(100)` | TIDAK        |                                                                           |            | `Kopi Senja`          |
+
+Relasi dari tabel ini: `CB_TRANSACTION N:1 CB_ACCOUNT` lewat kolom `CB_TRANSACTION.account_id` ke `CB_ACCOUNT.id`.
 
 ## Pemeriksaan sebelum sesi 22
 

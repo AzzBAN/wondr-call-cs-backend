@@ -4,8 +4,8 @@ This folder contains the full Postman setup for the **Phase 1 + Phase 1.5** back
 
 | File | Purpose |
 | --- | --- |
-| [`wondr-call-cs.postman_collection.json`](./wondr-call-cs.postman_collection.json) | **Full API Reference Collection** (12 folders, 99 requests) covering every HTTP endpoint across CS Backend (`:3000`), `core-sim` (`:4000`), and `sfu` (`:4100`), with Bearer JWT auth, rotating staff refresh tokens, call hold/resume, and auto-saved tokens/IDs. Includes the **Recordings (QA)** folder (see below). |
-| [`wondr-call-cs-e2e-runner.postman_collection.json`](./wondr-call-cs-e2e-runner.postman_collection.json) | **Automated E2E Postman Runner Suite** (8 folders, 80 requests) designed to execute sequentially top-to-bottom in Postman Collection Runner or Postman CLI with full `pm.test(...)` assertions and repeat-run safety. |
+| [`wondr-call-cs.postman_collection.json`](./wondr-call-cs.postman_collection.json) | **Full API Reference Collection** (12 folders, 102 requests) covering every HTTP endpoint across CS Backend (`:3000`), `core-sim` (`:4000`), and `sfu` (`:4100`), with Bearer JWT auth, rotating staff refresh tokens, call hold/resume, and auto-saved tokens/IDs. Includes the **Recordings (QA)** folder (see below). |
+| [`wondr-call-cs-e2e-runner.postman_collection.json`](./wondr-call-cs-e2e-runner.postman_collection.json) | **Automated E2E Postman Runner Suite** (8 folders, 82 requests) designed to execute sequentially top-to-bottom in Postman Collection Runner or Postman CLI with full `pm.test(...)` assertions and repeat-run safety. |
 | [`wondr-local.postman_environment.json`](./wondr-local.postman_environment.json) | **Local Development Environment** with default URLs (`:3000`, `:4000`, `:4100`) and seeded test customer (`SIM-CIF-03`). |
 
 ## Setup
@@ -13,6 +13,7 @@ This folder contains the full Postman setup for the **Phase 1 + Phase 1.5** back
 1. Ensure Oracle (`CS_APP`) is migrated, dev staff are seeded, and services are running:
    ```bash
    bun run db:migrate
+   bun run db:run db/08-transactions.sql   # recent sample transactions for the guest transaction check
    DEV_STAFF_PASSWORD='DevPassword123!' bun run db:seed-dev-staff
    bun run turn:up
    bun run dev:all

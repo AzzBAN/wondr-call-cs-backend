@@ -55,6 +55,7 @@ Disarankan Wondr Core Service dibuat sebagai project Spring Boot kecil yang terp
 | `CUSTOMER` | MVP | Data nasabah, login Wondr, dan data verifikasi |
 | `ACCOUNT` | MVP | Rekening nasabah |
 | `CARD` | MVP | Kartu debit per rekening yang bisa diblokir |
+| `TRANSACTION` | V11 | Transaksi rekening untuk pengecekan transaksi tamu. Nama tabel di skema gabungan: `CB_TRANSACTION`. |
 | `REFRESH_TOKEN` | MVP | Sesi login Wondr nasabah (rotasi refresh token) |
 
 `CUSTOMER` ada di kedua schema dengan isi berbeda. `CS_APP.CUSTOMER` hanya salinan minimal (CIF, nama, no HP), sedangkan `WONDR_CORE.CUSTOMER` adalah data nasabah lengkap. Oracle mengizinkan nama tabel dan constraint yang sama di schema berbeda. Di teks, nama schema ditulis jika bisa tertukar.
@@ -84,6 +85,7 @@ erDiagram
 erDiagram
   CUSTOMER ||--o{ ACCOUNT : punya
   ACCOUNT ||--o{ CARD : punya
+  ACCOUNT ||--o{ TRANSACTION : punya
   CUSTOMER ||--o{ REFRESH_TOKEN : login
 ```
 
@@ -168,6 +170,8 @@ Tabel ini **tidak menyimpan** password, tanggal lahir, nama ibu kandung, atau da
 | duration_sec | NUMBER(10) | Tidak | `ended_at` − `answered_at`, diisi backend |
 | ended_by | VARCHAR2(20) | Kondisional | `CALLER`, `AGENT`, `SYSTEM` |
 | agent_notes | VARCHAR2(1000) | Tidak | Ringkasan dari agent setelah panggilan |
+| transactions_viewed_at | TIMESTAMP | Tidak | V11. Waktu daftar transaksi terakhir ditampilkan ke agent. Dikosongkan lagi jika agent memilih "tidak cocok". |
+| transactions_confirmed_at | TIMESTAMP | Tidak | V11. Waktu agent mengonfirmasi penelepon lewat transaksinya. Hanya boleh terisi jika `transactions_viewed_at` terisi. |
 
 ### CALL_EVENT: audit trail
 
@@ -175,10 +179,10 @@ Tabel ini **tidak menyimpan** password, tanggal lahir, nama ibu kandung, atau da
 |---|---|---|---|
 | id | NUMBER(19) | Ya | PK |
 | call_id | NUMBER(19) | Ya | FK ke `CALL_SESSION` |
-| event_type | VARCHAR2(30) | Ya | `CREATED`, `RINGING`, `REJECTED`, `RING_TIMEOUT`, `ANSWERED`, `RECONNECTED`, `ENDED`, `CANCELLED`, `MISSED`, `FAILED`, `VERIFIED`, `VERIFICATION_FAILED`, `CARD_BLOCKED`, `FRAUD_REPORTED` |
+| event_type | VARCHAR2(30) | Ya | `CREATED`, `RINGING`, `REJECTED`, `RING_TIMEOUT`, `ANSWERED`, `RECONNECTED`, `ENDED`, `CANCELLED`, `MISSED`, `FAILED`, `VERIFIED`, `VERIFICATION_FAILED`, `CARD_BLOCKED`, `FRAUD_REPORTED`. V11 menambah `TRANSACTIONS_VIEWED` dan `TRANSACTIONS_CONFIRMED`. |
 | actor_type | VARCHAR2(20) | Ya | `SYSTEM`, `CALLER`, `AGENT`, `ADMIN` |
 | actor_id | NUMBER(19) | Kondisional | FK ke `STAFF_USER`. Wajib untuk AGENT/ADMIN, NULL untuk SYSTEM/CALLER (identitas penelepon sudah ada di `CALL_SESSION`). |
-| detail | VARCHAR2(500) | Tidak | Keterangan. Untuk `CARD_BLOCKED`: 4 digit terakhir kartu, alasan, dan nomor referensi dari core banking, mis. `last4=1234;reason=LOST;core_ref=BLK-20261130-0001`. |
+| detail | VARCHAR2(500) | Tidak | Keterangan. Untuk `CARD_BLOCKED`: 4 digit terakhir kartu, alasan, dan nomor referensi dari core banking, mis. `last4=1234;reason=LOST;core_ref=BLK-20261130-0001`. Untuk `TRANSACTIONS_VIEWED`: `via=ACCOUNT` atau `via=CARD` dan jumlah transaksi, mis. `via=CARD;count=4`. Untuk `VERIFICATION_FAILED`: percobaan dan langkahnya, mis. `attempt 2 of 3;step=LOOKUP` (`IDENTITY`, `LOOKUP`, `TRANSACTIONS`). |
 
 ### CALL_FEEDBACK (Fase 2)
 
@@ -259,6 +263,20 @@ Tabel ini **tidak menyimpan** password, tanggal lahir, nama ibu kandung, atau da
 
 `blocked_by_ref` dan `source_ref` sengaja berupa teks, bukan FK, karena nilainya berasal dari sistem lain (CS).
 
+### TRANSACTION: transaksi rekening (V11, tabel `CB_TRANSACTION`)
+
+| Kolom | Tipe | Wajib | Keterangan |
+|---|---|---|---|
+| id | NUMBER(19) | Ya | PK |
+| account_id | NUMBER(19) | Ya | FK ke `ACCOUNT` |
+| occurred_at | TIMESTAMP | Ya | Waktu transaksi (UTC) |
+| amount | NUMBER(15,2) | Ya | Nominal rupiah, selalu lebih dari 0 |
+| direction | VARCHAR2(6) | Ya | `DEBIT` (keluar), `CREDIT` (masuk) |
+| transaction_type | VARCHAR2(20) | Ya | `TRANSFER`, `QRIS`, `CARD_PAYMENT`, `CASH_WITHDRAWAL`, `BILL_PAYMENT`, `SALARY` |
+| counterparty | VARCHAR2(100) | Tidak | Penerima atau pengirim. NULL untuk tarik tunai. |
+
+Saldo sengaja tidak ada: agent tidak membutuhkannya.
+
 ### REFRESH_TOKEN: sesi login Wondr
 
 | Kolom | Tipe | Wajib | Keterangan |
@@ -307,6 +325,11 @@ sequenceDiagram
   A->>B: Jawaban verifikasi
   B->>C: Cocokkan data nasabah
   C-->>B: Cocok + CIF
+  A->>B: Nomor rekening atau 4 digit kartu
+  B->>C: Minta transaksi terakhir milik CIF
+  C-->>B: Transaksi terakhir
+  B-->>A: Daftar transaksi
+  A->>B: Cocok (setelah bertanya ke penelepon)
   A->>B: Blokir kartu (diteruskan ke C)
 ```
 
@@ -315,7 +338,15 @@ sequenceDiagram
 3. Agent mengetik jawaban penelepon. Backend CS meneruskannya ke core banking, yang hanya membalas cocok/tidak cocok.
 4. Jika cocok: *upsert* `CUSTOMER` berdasarkan CIF, isi `customer_id`, `verified_by`, `verified_at`, ubah status ke `VERIFIED`, catat event `VERIFIED`.
 5. Jika tidak cocok: catat event `VERIFICATION_FAILED`. Setelah 3 kali, status menjadi `FAILED`.
-6. Agent melakukan aksi protektif (blokir kartu, lapor fraud). Backend CS memanggil core banking dan mencatat event `CARD_BLOCKED` atau `FRAUD_REPORTED`.
+6. Sebelum blokir kartu atau lapor fraud, agent mengecek transaksi penelepon (V11):
+   1. Agent memasukkan nomor rekening **atau** 4 digit terakhir kartu. Core banking memastikan rekening atau kartu itu milik CIF panggilan ini, lalu mengirim transaksi terakhir (maksimal 10, 90 hari terakhir). Backend CS mencatat `TRANSACTIONS_VIEWED`.
+   2. Agent bertanya terbuka ("Bisa sebutkan salah satu transaksi terakhir Anda?") dan tidak membacakan daftarnya.
+   3. Agent memilih cocok (`TRANSACTIONS_CONFIRMED`; aksi kartu dan fraud terbuka sampai panggilan selesai) atau tidak cocok (`VERIFICATION_FAILED`; ulangi dari langkah 1).
+
+   Rekening atau kartu yang bukan milik nasabah juga dicatat sebagai `VERIFICATION_FAILED`. Semua kegagalan memakai batas 3 kali yang sama dengan langkah 5. Jika tidak ada transaksi terbaru, agent tetap boleh mengonfirmasi, dan riwayat mencatat `count=0`.
+7. Agent melakukan aksi protektif (blokir kartu, lapor fraud). Backend CS memanggil core banking dan mencatat event `CARD_BLOCKED` atau `FRAUD_REPORTED`.
+
+Tiket hanya membutuhkan langkah 3 dan 4. Nasabah yang sudah login tidak melalui langkah 3 sampai 6.
 
 ## 9. Kontrak API Wondr Core Service
 
@@ -329,9 +360,11 @@ Bagian ini menentukan data apa yang mengalir antar schema.
 | `GET /wondr/.well-known/jwks.json` | Backend CS | – | Public key untuk validasi token Wondr |
 | `POST /mb/customers/verify` | Backend CS | `phone`, `birth_date`, `mother_maiden_name` | `match` (true/false). Jika cocok: `cif`, `wondr_user_id`, `full_name`, `phone`. |
 | `GET /mb/customers/{cif}/cards` | Backend CS | – | Daftar kartu dari semua rekening milik CIF: `id`, `card_type`, `masked_number`, `status`, `masked_account_number` (mis. `******5678`) |
+| `POST /mb/customers/{cif}/transactions/lookup` | Backend CS | Tepat satu dari `account_number` atau `card_last4` | `match` (true/false). Jika cocok: `transactions` berisi `occurred_at`, `amount`, `direction`, `type`, `counterparty`; terbaru dulu, maksimal 10, dari 90 hari terakhir. |
 | `POST /mb/cards/{id}/block` | Backend CS | `cif`, `reason`, `blocked_by_ref`, `source_ref` | `block_ref`, `blocked_at` |
 
 - `POST /mb/cards/{id}/block` menolak (HTTP 403) jika kartu bukan milik `cif` yang dikirim (dicek lewat rekening kartu: `CARD → ACCOUNT → CUSTOMER`). Dengan begitu kepemilikan kartu dicek oleh pemilik datanya, bukan hanya oleh backend CS.
+- `POST /mb/customers/{cif}/transactions/lookup` memakai `POST` supaya nomor rekening tidak masuk URL atau log akses. Rekening atau kartu yang bukan milik `cif` dijawab `match: false`, sama seperti nomor yang tidak ada.
 - Respons verifikasi tidak pernah mengembalikan tanggal lahir atau nama ibu kandung.
 - Endpoint `/mb/**` hanya boleh diakses backend CS (API key atau mTLS di produksi), bukan dari app atau dashboard.
 
@@ -344,10 +377,10 @@ Bagian ini menentukan data apa yang mengalir antar schema.
 | 3 | Tamu boleh menelepon tanpa `guest_name` dan `guest_phone`. Tamu yang `VERIFIED` wajib sudah ditautkan ke `CUSTOMER`. | DB (CHECK) |
 | 4 | Status `RINGING` dan seterusnya wajib punya agent. Status final wajib punya `ended_at` dan `ended_by`. | DB (CHECK) |
 | 5 | Token Wondr divalidasi (signature, `iss`, `aud`, `exp`) sebelum panggilan `AUTHENTICATED` dibuat | Backend CS (Spring Security Resource Server) |
-| 6 | Maksimal 3 kali `VERIFICATION_FAILED` per panggilan, setelah itu `verification_status` menjadi `FAILED` | Backend CS (hitung `CALL_EVENT`) |
-| 7 | Aksi kartu hanya boleh jika panggilan `LOGGED_IN`/`VERIFIED` | Backend CS |
+| 6 | Maksimal 3 kali `VERIFICATION_FAILED` per panggilan (tiga pertanyaan dan pengecekan transaksi digabung), setelah itu `verification_status` menjadi `FAILED` | Backend CS (hitung `CALL_EVENT`) |
+| 7 | Aksi kartu dan lapor fraud hanya boleh jika panggilan `LOGGED_IN`, atau `VERIFIED` dan transaksinya sudah dikonfirmasi agent (`transactions_confirmed_at`). Aturan ini mengikuti aksinya, bukan `call_reason`. | Backend CS |
 | 8 | Kartu yang diblokir harus milik CIF panggilan tersebut (rekening kartu milik CIF itu) | Core Banking (cek `cif` lewat `ACCOUNT`) |
-| 9 | Panggilan tamu `VERIFIED` hanya boleh aksi protektif: blokir kartu, lapor fraud, minta reset login. Buka blokir, ganti no HP, dan transaksi tidak tersedia. | Backend CS |
+| 9 | Panggilan tamu `VERIFIED` hanya boleh aksi protektif: blokir kartu, lapor fraud, minta reset login. Buka blokir, ganti no HP, dan melakukan transaksi tidak tersedia. Agent hanya melihat transaksi terakhir untuk mencocokkan penelepon. | Backend CS |
 | 10 | Baris `AGENT` hanya untuk `STAFF_USER` ber-role `AGENT` | Backend CS |
 | 11 | `RINGING` 30 detik tanpa jawaban menjadi `RING_TIMEOUT`, lalu kembali ke `QUEUED` | Backend CS (scheduler) |
 | 12 | `QUEUED` lebih dari X menit menjadi `MISSED` | Backend CS (scheduler) |
@@ -659,7 +692,7 @@ Create dan insert data seed mengikuti urutan parent ke child. Urutan yang salah 
 | Schema | Urutan create / seed |
 |---|---|
 | `CS_APP` | `STAFF_USER`, `AGENT`, `CUSTOMER`, `CALL_SESSION`, `CALL_EVENT`, lalu tabel Fase 2 |
-| `WONDR_CORE` | `CUSTOMER`, `ACCOUNT`, `CARD`, `REFRESH_TOKEN` |
+| `WONDR_CORE` | `CUSTOMER`, `ACCOUNT`, `CARD`, `REFRESH_TOKEN`, `TRANSACTION` (V11) |
 
 Kedua schema tidak saling bergantung, jadi urutan antar schema bebas.
 
@@ -677,6 +710,7 @@ DROP TABLE agent          PURGE;
 DROP TABLE staff_user     PURGE;
 
 -- WONDR_CORE
+DROP TABLE cb_transaction PURGE; -- V11
 DROP TABLE refresh_token  PURGE;
 DROP TABLE card           PURGE;
 DROP TABLE account        PURGE;
@@ -793,6 +827,7 @@ WHERE reporter_side = 'CALLER';
 | Password dan sesi nasabah | Diurus Wondr Auth |
 | Token Wondr dan guest token | JWT stateless, cukup divalidasi per request |
 | Tanggal lahir, nama ibu kandung | Milik core banking. CS hanya menerima hasil cocok/tidak cocok. |
+| Nomor rekening dan transaksi | Milik core banking. CS hanya mencatat waktu dilihat, waktu dikonfirmasi, dan jumlah transaksinya. |
 | Data kartu | Milik core banking. CS hanya mencatat 4 digit terakhir dan `core_ref` di `CALL_EVENT.detail`. |
 | Device binding | Diurus Wondr. CS hanya mencatat `device_id` per panggilan. |
 | SDP offer/answer, ICE candidate | Hanya berguna beberapa detik saat koneksi dibuat, cukup lewat WebSocket |
@@ -814,6 +849,7 @@ WHERE reporter_side = 'CALLER';
 ## 17. Catatan keamanan data
 
 - **Data verifikasi tidak pernah keluar dari core banking.** Agent mengetik jawaban penelepon, backend CS meneruskannya, core banking membalas cocok atau tidak. Hasilnya dicatat sebagai `VERIFIED` atau `VERIFICATION_FAILED` di `CALL_EVENT`.
+- **Pengecualian: transaksi terakhir boleh dilihat agent.** Hanya untuk tamu yang sudah `VERIFIED`, hanya selama panggilan berlangsung, dan tanpa saldo. Backend CS meneruskannya dengan `Cache-Control: no-store` dan tidak menyimpannya. Nomor rekening, digit kartu, dan isi transaksi tidak boleh ada di tabel CS, `CALL_EVENT.detail`, atau log. Agent bertanya terbuka dan tidak membacakan daftarnya, dan memilih transaksi yang lebih dari 24 jam karena transaksi terbaru bisa dibuat oleh penipu.
 - **Agent tidak boleh menanyakan PIN, password, atau OTP.** Tampilkan pengingat ini di app sebelum panggilan.
 - **Data kartu:** jangan pernah menyimpan nomor kartu lengkap, CVV, atau PIN (prinsip PCI DSS).
 - **Data pribadi:** `mother_maiden_name` dan `birth_date` di `WONDR_CORE.CUSTOMER` wajib dienkripsi (misalnya Oracle TDE).
