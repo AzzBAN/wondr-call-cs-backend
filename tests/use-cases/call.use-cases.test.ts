@@ -13,7 +13,7 @@ import {
 import { toCustomerSummary } from "../../src/entities/customer/customer.entity";
 import { NotAnAgent } from "../../src/entities/staff/staff.errors";
 import { Staff } from "../../src/entities/staff/staff.entity";
-import type { CardSummary, CoreBankingClient, VerifyCustomerResult } from "../../src/gateways/core-banking/core-banking.client";
+import type { CardSummary, CoreBankingClient, LookupTransactionsResult, VerifyCustomerResult } from "../../src/gateways/core-banking/core-banking.client";
 import { makeEventBus } from "../../src/shared/event-bus";
 import { setupLogger } from "../../src/shared/logger";
 import type { AppEvent } from "../../src/use-cases/app-events";
@@ -34,6 +34,7 @@ const AGENT = 7;
 
 class FakeCoreBanking implements CoreBankingClient {
   verifyResults: VerifyCustomerResult[] = [];
+  lookupResults: LookupTransactionsResult[] = [];
   calls: string[] = [];
   blockInputs: unknown[] = [];
   cards: CardSummary[] = [{ id: 501, cardType: "DEBIT", maskedNumber: "5264 **** **** 1234", status: "ACTIVE", maskedAccountNumber: "******5678" }];
@@ -49,6 +50,10 @@ class FakeCoreBanking implements CoreBankingClient {
     this.calls.push("block");
     this.blockInputs.push(input);
     return { blockRef: "BLK-1", blockedAt: T0 };
+  }
+  async lookupTransactions({ cif }: Parameters<CoreBankingClient["lookupTransactions"]>[0]) {
+    this.calls.push(`lookup:${cif}`);
+    return this.lookupResults.shift() ?? { match: false as const };
   }
 }
 

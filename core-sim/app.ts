@@ -76,6 +76,15 @@ const CifParams = z.object({
   cif: z.string().trim().min(1).max(20),
 });
 
+/** What "recent" means for the transaction check. */
+const RECENT_TRANSACTION_LIMIT = 10;
+const RECENT_TRANSACTION_DAYS = 90;
+
+const LookupTransactionsBody = z.union([
+  z.strictObject({ account_number: z.string().regex(/^\d{1,20}$/) }),
+  z.strictObject({ card_last4: z.string().regex(/^\d{4}$/) }),
+]);
+
 const CardIdParams = z.object({
   id: z.coerce.number().int().positive(),
 });
@@ -206,6 +215,37 @@ export function createCoreSimApp(deps: CoreSimAppDeps): Express {
         masked_account_number: maskAccountNumber(card.accountNumber),
       })),
     );
+  });
+
+  mbRouter.post("/customers/:cif/transactions/lookup", async (req, res) => {
+    const { params, body } = parseRequest(req, { params: CifParams, body: LookupTransactionsBody });
+    const result = await deps.store.findRecentTransactions({
+      cif: params.cif,
+      key: "account_number" in body ? { accountNumber: body.account_number } : { cardLast4: body.card_last4 },
+      since: new Date(clock().getTime() - RECENT_TRANSACTION_DAYS * 86_400_000),
+      limit: RECENT_TRANSACTION_LIMIT,
+    });
+
+    switch (result.outcome) {
+      case "NOT_FOUND":
+        res.status(404).json({ error: { code: "NOT_FOUND", message: "Customer not found" } });
+        return;
+      case "NO_MATCH":
+        res.status(200).json({ match: false });
+        return;
+      case "MATCH":
+        res.status(200).json({
+          match: true,
+          transactions: result.transactions.map((t) => ({
+            occurred_at: t.occurredAt.toISOString(),
+            amount: t.amount,
+            direction: t.direction,
+            type: t.type,
+            counterparty: t.counterparty,
+          })),
+        });
+        return;
+    }
   });
 
   mbRouter.post("/cards/:id/block", async (req, res) => {

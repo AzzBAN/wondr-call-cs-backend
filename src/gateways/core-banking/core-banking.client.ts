@@ -12,6 +12,8 @@ export interface CoreBankingClient {
   verifyCustomer(input: VerifyCustomerInput): Promise<VerifyCustomerResult>;
   listCards(cif: string): Promise<CardSummary[]>;
   blockCard(input: BlockCardInput): Promise<BlockCardResult>;
+  /** Recent transactions of the CIF's account with this number or card; `match: false` when it is not the CIF's. */
+  lookupTransactions(input: LookupTransactionsInput): Promise<LookupTransactionsResult>;
 }
 
 export type VerifyCustomerInput = {
@@ -23,6 +25,23 @@ export type VerifyCustomerInput = {
 export type VerifyCustomerResult =
   | { match: false }
   | { match: true; cif: string; wondrUserId: string | null; fullName: string; phone: string };
+
+/** The caller's account number, or the last 4 digits of one of their cards. Forwarded, never stored or logged. */
+export type TransactionLookupKey = { accountNumber: string } | { cardLast4: string };
+
+export type LookupTransactionsInput = { cif: string; key: TransactionLookupKey };
+
+/** Shown to the assigned agent only, never stored or logged. */
+export type TransactionSummary = {
+  occurredAt: Date;
+  amount: number;
+  direction: "DEBIT" | "CREDIT";
+  type: string;
+  counterparty: string | null;
+};
+
+/** Newest first. An empty list is still a match: the account is the caller's but has nothing recent. */
+export type LookupTransactionsResult = { match: false } | { match: true; transactions: TransactionSummary[] };
 
 export type CardSummary = {
   id: number;

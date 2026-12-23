@@ -17,6 +17,7 @@ import type {
   CoreCardRecord,
   CoreLoginCustomer,
   CoreStore,
+  CoreTransactionRecord,
   CoreVerifiedCustomer,
   RotateTokenOutcome,
 } from "../../core-sim/store";
@@ -75,6 +76,7 @@ class FakeCoreStore implements CoreStore {
   accounts: FakeAccount[] = [];
   cards: FakeCard[] = [];
   refreshTokens: FakeRefreshToken[] = [];
+  transactions: (CoreTransactionRecord & { accountId: number })[] = [];
   nextTokenId = 2000;
   pingError: Error | null = null;
   unexpectedError: Error | null = null;
@@ -324,6 +326,23 @@ class FakeCoreStore implements CoreStore {
     card.blockedByRef = input.blockedByRef;
     card.sourceRef = input.sourceRef;
     return { outcome: "BLOCKED", blockRef: input.blockRef, blockedAt: input.now };
+  }
+
+  async findRecentTransactions({ cif, key, since, limit }: Parameters<CoreStore["findRecentTransactions"]>[0]): ReturnType<CoreStore["findRecentTransactions"]> {
+    if (this.unexpectedError) throw this.unexpectedError;
+    const cust = this.customers.find((c) => c.cif === cif);
+    if (!cust) return { outcome: "NOT_FOUND" };
+    const accountIds = this.accounts
+      .filter((a) => a.customerId === cust.id)
+      .filter((a) => ("accountNumber" in key ? a.accountNumber === key.accountNumber : this.cards.some((cd) => cd.accountId === a.id && cd.maskedNumber.endsWith(key.cardLast4))))
+      .map((a) => a.id);
+    if (accountIds.length === 0) return { outcome: "NO_MATCH" };
+    const transactions = this.transactions
+      .filter((t) => accountIds.includes(t.accountId) && t.occurredAt >= since)
+      .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())
+      .slice(0, limit)
+      .map(({ accountId: _accountId, ...t }) => t);
+    return { outcome: "MATCH", transactions };
   }
 
   async findCustomerByPhone(phone: string): Promise<CoreLoginCustomer | null> {
@@ -705,6 +724,94 @@ describe("core-sim HTTP endpoints & HttpCoreBankingClient integration", () => {
         sourceRef: "SIM-CALL-01",
       }),
     ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+  });
+
+  describe("POST /mb/customers/:cif/transactions/lookup", () => {
+    const DAY_MS = 86_400_000;
+    const daysAgo = (days: number) => new Date(T0.getTime() - days * DAY_MS);
+    const tx = (accountId: number, days: number, amount = 1000) => ({
+      accountId,
+      occurredAt: daysAgo(days),
+      amount,
+      direction: "DEBIT" as const,
+      type: "TRANSFER",
+      counterparty: "Rina Sari",
+    });
+
+    async function start() {
+      const store = new FakeCoreStore("unused", T0);
+      const { baseUrl } = await startTestApp({ store, apiKey: "shared-key" });
+      const client = new HttpCoreBankingClient({ baseUrl, apiKey: "shared-key", timeoutMs: 2000 });
+      const raw = (body: unknown, headers: Record<string, string> = { "X-API-Key": "shared-key" }) =>
+        fetch(`${baseUrl}/mb/customers/SIM-CIF-03/transactions/lookup`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify(body),
+        });
+      return { store, client, raw };
+    }
+
+    test("the customer's own account number or card digits match", async () => {
+      const { store, client } = await start();
+      store.transactions = [tx(103, 2), tx(101, 1)];
+      const { accountId: _, ...expected } = tx(103, 2);
+      const match = { match: true as const, transactions: [expected] };
+      expect(await client.lookupTransactions({ cif: "SIM-CIF-03", key: { accountNumber: "1000000003" } })).toEqual(match);
+      expect(await client.lookupTransactions({ cif: "SIM-CIF-03", key: { cardLast4: "0003" } })).toEqual(match);
+    });
+
+    test("another customer's account number or card digits do not match", async () => {
+      const { store, client } = await start();
+      store.transactions = [tx(101, 1)];
+      expect(await client.lookupTransactions({ cif: "SIM-CIF-03", key: { accountNumber: "1000000001" } })).toEqual({ match: false });
+      expect(await client.lookupTransactions({ cif: "SIM-CIF-03", key: { cardLast4: "0001" } })).toEqual({ match: false });
+    });
+
+    test("an unknown CIF is 404", async () => {
+      const { client } = await start();
+      await expect(client.lookupTransactions({ cif: "NOPE", key: { cardLast4: "0003" } })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    });
+
+    test("exactly one well-formed key is needed, and the API key", async () => {
+      const { raw } = await start();
+      for (const body of [{}, { account_number: "1000000003", card_last4: "0003" }, { card_last4: "003" }, { account_number: "10-3" }]) {
+        expect((await raw(body)).status).toBe(400);
+      }
+      expect((await raw({ card_last4: "0003" }, {})).status).toBe(401);
+    });
+
+    test("only the newest 10 of the last 90 days, newest first", async () => {
+      const { store, client } = await start();
+      store.transactions = [tx(103, 91), ...Array.from({ length: 12 }, (_, i) => tx(103, i + 1))].reverse();
+      const result = await client.lookupTransactions({ cif: "SIM-CIF-03", key: { cardLast4: "0003" } });
+      expect(result.match && result.transactions.map((t) => t.occurredAt)).toEqual(Array.from({ length: 10 }, (_, i) => daysAgo(i + 1)));
+
+      store.transactions = [tx(103, 90), tx(103, 91)];
+      const edge = await client.lookupTransactions({ cif: "SIM-CIF-03", key: { cardLast4: "0003" } });
+      expect(edge.match && edge.transactions.map((t) => t.occurredAt)).toEqual([daysAgo(90)]);
+    });
+
+    test("an account with only old transactions still matches, and so does a blocked card", async () => {
+      const { store, client } = await start();
+      store.transactions = [tx(102, 120)];
+      expect(await client.lookupTransactions({ cif: "SIM-CIF-02", key: { cardLast4: "0002" } })).toEqual({ match: true, transactions: [] });
+    });
+
+    test("two cards with the same digits on one account return each transaction once", async () => {
+      const { store, client } = await start();
+      store.cards.push({ ...store.cards[2]!, id: 4 });
+      store.transactions = [tx(103, 1), tx(103, 2)];
+      const result = await client.lookupTransactions({ cif: "SIM-CIF-03", key: { cardLast4: "0003" } });
+      expect(result.match && result.transactions).toHaveLength(2);
+    });
+
+    test("the response holds no account number, id or balance", async () => {
+      const { store, raw } = await start();
+      store.transactions = [tx(103, 1)];
+      const body = await jsonOf(await raw({ account_number: "1000000003" }));
+      expect(Object.keys(body.transactions[0]).sort()).toEqual(["amount", "counterparty", "direction", "occurred_at", "type"]);
+      expect(JSON.stringify(body)).not.toContain("1000000003");
+    });
   });
 
   test("/mb/** API key enforcement and open mode when apiKey is omitted", async () => {
