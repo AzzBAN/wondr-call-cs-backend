@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Tx } from "../../src/repositories/types";
-import { CallSession, CallUuid } from "../../src/entities/call/call-session.entity";
+import { CallSession } from "../../src/entities/call/call-session.entity";
 import {
   AgentNotAssigned,
   CallAlreadyEnded,
@@ -8,12 +8,16 @@ import {
   CallerNotVerified,
   CallNotOngoing,
   InvalidCallTransition,
+  TransactionCheckRequired,
+  TransactionsNotViewed,
   VerificationLimitReached,
+  VerificationNotRequired,
 } from "../../src/entities/call/call.errors";
 import { toCustomerSummary } from "../../src/entities/customer/customer.entity";
 import { NotAnAgent } from "../../src/entities/staff/staff.errors";
 import { Staff } from "../../src/entities/staff/staff.entity";
-import type { CardSummary, CoreBankingClient, LookupTransactionsResult, VerifyCustomerResult } from "../../src/gateways/core-banking/core-banking.client";
+import type { CardSummary, CoreBankingClient, LookupTransactionsResult, TransactionSummary, VerifyCustomerResult } from "../../src/gateways/core-banking/core-banking.client";
+import { upstreamError } from "../../src/shared/app-error";
 import { makeEventBus } from "../../src/shared/event-bus";
 import { setupLogger } from "../../src/shared/logger";
 import type { AppEvent } from "../../src/use-cases/app-events";
@@ -35,6 +39,9 @@ const AGENT = 7;
 class FakeCoreBanking implements CoreBankingClient {
   verifyResults: VerifyCustomerResult[] = [];
   lookupResults: LookupTransactionsResult[] = [];
+  lookupInputs: unknown[] = [];
+  /** Runs while a lookup is on its way: fail it, or let something else happen to the call meanwhile. */
+  duringLookup: (() => void | Promise<void>) | null = null;
   calls: string[] = [];
   blockInputs: unknown[] = [];
   cards: CardSummary[] = [{ id: 501, cardType: "DEBIT", maskedNumber: "5264 **** **** 1234", status: "ACTIVE", maskedAccountNumber: "******5678" }];
@@ -51,8 +58,10 @@ class FakeCoreBanking implements CoreBankingClient {
     this.blockInputs.push(input);
     return { blockRef: "BLK-1", blockedAt: T0 };
   }
-  async lookupTransactions({ cif }: Parameters<CoreBankingClient["lookupTransactions"]>[0]) {
-    this.calls.push(`lookup:${cif}`);
+  async lookupTransactions(input: Parameters<CoreBankingClient["lookupTransactions"]>[0]) {
+    this.calls.push(`lookup:${input.cif}`);
+    this.lookupInputs.push(input);
+    await this.duringLookup?.();
     return this.lookupResults.shift() ?? { match: false as const };
   }
 }
@@ -395,6 +404,154 @@ describe("verifyCaller (spec §8)", () => {
     const details = JSON.stringify(repo.events.map((e) => e.event.detail));
     expect(details).not.toContain("1990-01-01");
     expect(details).not.toContain("Siti");
+  });
+});
+
+describe("transaction check", () => {
+  const TX: TransactionSummary = { occurredAt: at(-86_400), amount: 500_000, direction: "DEBIT", type: "TRANSFER", counterparty: "Rina Sari" };
+  const CARD = { cardLast4: "0003" };
+  const ACCOUNT = { accountNumber: "1234567890" };
+
+  /** A guest who passed the three questions, on a call with an agent. */
+  async function verifiedGuest(h: ReturnType<typeof make>) {
+    const agentId = await seedAgent(h.staffRepository, "a1@bni.co.id", "EMP-01", null);
+    h.core.verifyResults = [{ match: true, cif: "SIM-CIF-03", wondrUserId: null, fullName: "Maya Sari", phone: "0813" }];
+    const { uuid } = await h.startCall({ caller: GUEST, callReason: "GENERAL" });
+    h.repo.answered(uuid, agentId);
+    await h.verifyCaller({ agentId, uuid, answers: ANSWERS });
+    h.core.calls.length = 0;
+    h.published.length = 0;
+    return { agentId, uuid };
+  }
+  const eventsOf = (h: ReturnType<typeof make>, type: string) => h.repo.events.filter((e) => e.event.type === type);
+
+  test("a match records the view, then returns the list", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    h.core.lookupResults = [{ match: true, transactions: [TX] }];
+    expect(await h.checkTransactions({ ...call, key: CARD })).toEqual({ match: true, verificationStatus: "VERIFIED", attemptsLeft: 3, transactions: [TX] });
+    expect(h.core.lookupInputs).toEqual([{ cif: "SIM-CIF-03", key: CARD }]);
+    expect(h.repo.events.at(-1)?.event).toMatchObject({ type: "TRANSACTIONS_VIEWED", detail: "via=CARD;count=1" });
+  });
+
+  test("a list whose view cannot be recorded is not returned", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    h.core.lookupResults = [{ match: true, transactions: [TX] }];
+    h.repo.beforeWrite = () => {
+      throw new Error("ORA-03113");
+    };
+    await expect(h.checkTransactions({ ...call, key: CARD })).rejects.toThrow("ORA-03113");
+  });
+
+  test("no match uses an attempt", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    h.core.lookupResults = [{ match: false }];
+    expect(await h.checkTransactions({ ...call, key: CARD })).toEqual({ match: false, verificationStatus: "VERIFIED", attemptsLeft: 2, transactions: null });
+    expect(h.repo.events.at(-1)?.event).toMatchObject({ type: "VERIFICATION_FAILED", detail: "attempt 1 of 3;step=LOOKUP" });
+  });
+
+  test("confirming opens cards and fraud", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    const block = () => h.blockCard({ ...call, cardId: 501, reason: "LOST" });
+    const report = () => h.reportFraud({ ...call, summary: "Transfer tidak dikenal" });
+    for (const action of [() => h.listCallerCards(call), block, report]) await expect(action()).rejects.toBeInstanceOf(TransactionCheckRequired);
+    expect(h.core.calls).toEqual([]);
+
+    h.core.lookupResults = [{ match: true, transactions: [TX] }];
+    await h.checkTransactions({ ...call, key: ACCOUNT });
+    expect(await h.decideTransactionCheck({ ...call, confirmed: true })).toEqual({ transactionCheckPassed: true, verificationStatus: "VERIFIED", attemptsLeft: 3 });
+    expect((await h.getCall({ uuid: call.uuid })).transactionCheckPassed).toBe(true);
+
+    expect(await h.listCallerCards(call)).toHaveLength(1);
+    expect(await block()).toMatchObject({ blockRef: "BLK-1" });
+    await report();
+    expect(h.repo.events.at(-1)?.event.type).toBe("FRAUD_REPORTED");
+  });
+
+  test("doesn't match locks at the third failure", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    h.core.lookupResults = [{ match: false }, { match: false }, { match: true, transactions: [TX] }];
+    for (let i = 0; i < 3; i++) await h.checkTransactions({ ...call, key: CARD });
+    h.published.length = 0;
+    expect(await h.decideTransactionCheck({ ...call, confirmed: false })).toEqual({ transactionCheckPassed: false, verificationStatus: "FAILED", attemptsLeft: 0 });
+    expect(callEvents(h.published)).toHaveLength(1);
+    expect(callEvents(h.published)[0]).toMatchObject({ cause: "VERIFICATION_FAILED", call: { verificationStatus: "FAILED" } });
+    await expect(h.checkTransactions({ ...call, key: CARD })).rejects.toBeInstanceOf(VerificationLimitReached);
+  });
+
+  test("after 'doesn't match' the agent needs a new list", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    await expect(h.decideTransactionCheck({ ...call, confirmed: true })).rejects.toBeInstanceOf(TransactionsNotViewed);
+    h.core.lookupResults = [{ match: true, transactions: [TX] }];
+    await h.checkTransactions({ ...call, key: CARD });
+    expect(await h.decideTransactionCheck({ ...call, confirmed: false })).toMatchObject({ transactionCheckPassed: false, attemptsLeft: 2 });
+    await expect(h.decideTransactionCheck({ ...call, confirmed: true })).rejects.toBeInstanceOf(TransactionsNotViewed);
+  });
+
+  test("an empty list can still be confirmed", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    h.core.lookupResults = [{ match: true, transactions: [] }];
+    expect(await h.checkTransactions({ ...call, key: ACCOUNT })).toMatchObject({ match: true, transactions: [] });
+    expect(h.repo.events.at(-1)?.event).toMatchObject({ detail: "via=ACCOUNT;count=0" });
+    expect(await h.decideTransactionCheck({ ...call, confirmed: true })).toMatchObject({ transactionCheckPassed: true });
+  });
+
+  test("rejected before core banking", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    await expect(h.checkTransactions({ ...call, agentId: 99, key: CARD })).rejects.toBeInstanceOf(AgentNotAssigned);
+
+    const loggedIn = await h.startCall({ caller: NADIA, callReason: "BLOCK_CARD" });
+    h.repo.answered(loggedIn.uuid, AGENT);
+    await expect(h.checkTransactions({ agentId: AGENT, uuid: loggedIn.uuid, key: CARD })).rejects.toBeInstanceOf(VerificationNotRequired);
+
+    const unverified = await h.startCall({ caller: { ...GUEST, callUuid: "GUEST-CALL-2", deviceId: "dev-3" }, callReason: "BLOCK_CARD" });
+    h.repo.answered(unverified.uuid, 8);
+    await expect(h.checkTransactions({ agentId: 8, uuid: unverified.uuid, key: CARD })).rejects.toBeInstanceOf(CallerNotVerified);
+    expect(h.core.calls).toEqual([]);
+  });
+
+  test("parallel requests", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    h.core.lookupResults = [{ match: true, transactions: [TX] }];
+    const lookups = await Promise.allSettled(Array.from({ length: 5 }, () => h.checkTransactions({ ...call, key: CARD })));
+    expect(lookups.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(h.core.calls).toHaveLength(1);
+
+    const decisions = await Promise.allSettled([1, 2].map(() => h.decideTransactionCheck({ ...call, confirmed: true })));
+    expect(decisions.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(eventsOf(h, "TRANSACTIONS_CONFIRMED")).toHaveLength(1);
+  });
+
+  test("core banking down uses no attempt", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    const before = h.repo.events.length;
+    h.core.duringLookup = () => {
+      throw upstreamError("Core banking is unavailable");
+    };
+    await expect(h.checkTransactions({ ...call, key: CARD })).rejects.toMatchObject({ code: "UPSTREAM_ERROR", status: 502 });
+    expect(h.repo.events).toHaveLength(before);
+
+    h.core.duringLookup = null;
+    h.core.lookupResults = [{ match: true, transactions: [TX] }];
+    expect(await h.checkTransactions({ ...call, key: CARD })).toMatchObject({ match: true, attemptsLeft: 3 });
+  });
+
+  test("the caller hangs up during the lookup", async () => {
+    const h = make();
+    const call = await verifiedGuest(h);
+    h.core.lookupResults = [{ match: true, transactions: [TX] }];
+    h.core.duringLookup = async () => void (await h.endCall(call));
+    await expect(h.checkTransactions({ ...call, key: CARD })).rejects.toBeInstanceOf(CallNotOngoing);
+    expect(eventsOf(h, "TRANSACTIONS_VIEWED")).toHaveLength(0);
   });
 });
 
@@ -1110,17 +1267,17 @@ describe("no personal data in event details", () => {
     const call = await h.startCall({ caller: GUEST, callReason: "BLOCK_CARD" });
     await h.answerCall({ agentId: 1, uuid: call.uuid });
     await h.verifyCaller({ agentId: 1, uuid: call.uuid, answers: { phone: "081200001111", birthDate: "1990-01-01", motherMaidenName: "Siti Aminah" } });
-    const checked = (await h.repo.findByUuid(tx, CallUuid.of(call.uuid)))!;
-    checked.recordTransactionsViewed(1, { via: "ACCOUNT", count: 1 }, T0);
-    checked.recordTransactionDecision(1, true, T0);
-    await h.repo.save(tx, checked);
+    h.core.lookupResults = [{ match: false }, { match: true, transactions: [{ occurredAt: T0, amount: 500000, direction: "DEBIT", type: "TRANSFER", counterparty: "Rina Sari" }] }];
+    await h.checkTransactions({ agentId: 1, uuid: call.uuid, key: { accountNumber: "1234567890" } });
+    await h.checkTransactions({ agentId: 1, uuid: call.uuid, key: { accountNumber: "1234567890" } });
+    await h.decideTransactionCheck({ agentId: 1, uuid: call.uuid, confirmed: true });
     await h.blockCard({ agentId: 1, uuid: call.uuid, cardId: 501, reason: "LOST" });
     await h.recordMediaConnected({ uuid: call.uuid, role: "CALLER", candidateType: "RELAY", reconnected: false });
     await h.endCall({ agentId: 1, uuid: call.uuid });
 
     const details = h.repo.events.map((e) => e.event.detail ?? "");
     const all = details.join("|");
-    for (const secret of ["1990-01-01", "Siti", "Aminah", "081200001111", "0811", "Nadia", "Budi", "5264"]) expect(all).not.toContain(secret);
+    for (const secret of ["1990-01-01", "Siti", "Aminah", "081200001111", "0811", "Nadia", "Budi", "5264", "1234567890", "Rina Sari", "500000"]) expect(all).not.toContain(secret);
     expect(all).not.toMatch(/\d{5,}/); // no phone, card or account number
   });
 });

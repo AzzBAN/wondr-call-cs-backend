@@ -26,7 +26,7 @@ import { AgentNotAssigned, CallAlreadyOnHold } from "../entities/call/call.error
 import { staffActor, type CallEventView } from "../entities/call/call-session.events";
 import { Cif, type CustomerSummary } from "../entities/customer/customer.entity";
 import { toStaffSummary, type CallRelease, type StaffSummary } from "../entities/staff/staff.entity";
-import type { CardBlockReason, CardSummary, CoreBankingClient } from "../gateways/core-banking/core-banking.client";
+import type { CardBlockReason, CardSummary, CoreBankingClient, TransactionLookupKey, TransactionSummary } from "../gateways/core-banking/core-banking.client";
 import type { MediaServerClient } from "../gateways/media-server/media-server.client";
 import { AppError, badRequest, conflict, notFound, upstreamError } from "../shared/app-error";
 import { logger } from "../shared/logger";
@@ -88,6 +88,16 @@ export type VerificationOutcome = {
   attemptsLeft: number;
   customer: CustomerSummary | null;
 };
+
+/** `transactions` is null without a match. They are for the agent's screen only, never stored or logged. */
+export type TransactionCheckOutcome = {
+  match: boolean;
+  verificationStatus: VerificationStatus;
+  attemptsLeft: number;
+  transactions: TransactionSummary[] | null;
+};
+
+export type TransactionDecisionOutcome = { transactionCheckPassed: boolean; verificationStatus: VerificationStatus; attemptsLeft: number };
 
 export type CardBlocked = { cardId: number; blockRef: string; blockedAt: Date };
 
@@ -163,6 +173,13 @@ export interface CallUseCases {
    * stored, logged or put in an event.
    */
   verifyCaller(input: AgentCallInput & { answers: VerificationAnswers }): Promise<VerificationOutcome>;
+  /**
+   * Transaction check, step 1 (verified guest, before card and fraud actions): find the caller's account by its
+   * number or a card's last 4 digits. The view is recorded before the list is returned; no match uses one attempt.
+   */
+  checkTransactions(input: AgentCallInput & { key: TransactionLookupKey }): Promise<TransactionCheckOutcome>;
+  /** Transaction check, step 2: the caller knew the transactions (`confirmed`), or did not, which uses one attempt. */
+  decideTransactionCheck(input: AgentCallInput & { confirmed: boolean }): Promise<TransactionDecisionOutcome>;
   /** Cards of the caller's CIF, for the agent to pick one to block. */
   listCallerCards(input: AgentCallInput): Promise<CardSummary[]>;
   /**
@@ -171,7 +188,7 @@ export interface CallUseCases {
    * If recording fails the block still stands and is traceable via CB_CARD.source_ref = call uuid.
    */
   blockCard(input: AgentCallInput & { cardId: number; reason: CardBlockReason }): Promise<CardBlocked>;
-  /** Records a fraud report (FRAUD_REPORTED event) for a logged-in or verified caller. */
+  /** Records a fraud report (FRAUD_REPORTED event) for a logged-in caller, or a verified guest who passed the transaction check. */
   reportFraud(input: AgentCallInput & { summary: string }): Promise<StaffCallSummary>;
 
   // ---- supervisor / admin
@@ -293,7 +310,7 @@ export function makeCallUseCases({
 }: CallUseCaseDeps): CallUseCases {
   const unitOfWork = makeUnitOfWork({ transaction, bus, dispatch: () => useCases.dispatchNextCall() });
 
-  /** Calls with a verification on its way to core banking (one process, PRD stage 1). See verifyCaller. */
+  /** Calls with a verification step in progress (one process, PRD stage 1). See oneAttemptAtATime. */
   const verifying = new Set<string>();
   /** Tracks when each held call was last reminded so reminders repeat every `holdRemindMs`, not every sweep tick. */
   const lastHoldReminder = new Map<string, { heldAtMs: number; remindedAtMs: number }>();
@@ -345,6 +362,22 @@ export function makeCallUseCases({
       }
     }
   }
+
+  /**
+   * One verification step at a time per call: parallel requests would all pass the entity's check before any of them
+   * is counted, and so guess more than 3 times (spec rule #6).
+   */
+  async function oneAttemptAtATime<T>(uuid: string, fn: () => Promise<T>): Promise<T> {
+    if (verifying.has(uuid)) throw conflict("A verification for this call is already in progress");
+    verifying.add(uuid);
+    try {
+      return await fn();
+    } finally {
+      verifying.delete(uuid);
+    }
+  }
+
+  const attemptsLeft = (call: CallSessionSummary): number => Math.max(0, MAX_VERIFICATION_ATTEMPTS - call.failedVerifications);
 
   /** A 409 for rule #1. The uuid of the active call is offered only to the caller it belongs to (so the app can rejoin). */
   function activeCallConflict(active: ActiveCallRef, isSameCaller: boolean): AppError {
@@ -586,12 +619,8 @@ export function makeCallUseCases({
       return withCustomer(await changeCall(uuid, (call) => call.updateNotes(agentId, notes)));
     },
 
-    async verifyCaller({ agentId, uuid, answers }) {
-      // One attempt at a time per call: parallel requests would all pass the check below before any of them is
-      // counted, and so guess more than 3 times (spec rule #6).
-      if (verifying.has(uuid)) throw conflict("A verification for this call is already in progress");
-      verifying.add(uuid);
-      try {
+    verifyCaller({ agentId, uuid, answers }) {
+      return oneAttemptAtATime(uuid, async () => {
         // A disallowed attempt (wrong agent, not ongoing, already verified, limit reached) never reaches core banking.
         await readCall(uuid, (call) => call.assertCanVerify(agentId));
 
@@ -624,12 +653,48 @@ export function makeCallUseCases({
         return {
           match: result.match,
           verificationStatus: updated.verificationStatus,
-          attemptsLeft: Math.max(0, MAX_VERIFICATION_ATTEMPTS - updated.failedVerifications),
+          attemptsLeft: attemptsLeft(updated),
           customer: matchedCustomer,
         };
-      } finally {
-        verifying.delete(uuid);
-      }
+      });
+    },
+
+    checkTransactions({ agentId, uuid, key }) {
+      return oneAttemptAtATime(uuid, async () => {
+        const cif = await readCall(uuid, async (call, tx) => {
+          call.assertCanCheckTransactions(agentId);
+          return (await customerRepository.findById(tx, call.customerId!))!.cif.value; // a VERIFIED call has a customer
+        });
+
+        const result = await coreBanking.lookupTransactions({ cif, key });
+
+        // Saved before the list is returned, so every list an agent saw is in the audit trail.
+        const updated = await retryOnConflict(() =>
+          changeCall(uuid, (call) => {
+            if (!result.match) return call.recordTransactionLookupFailure(agentId, clock());
+            const via = "accountNumber" in key ? "ACCOUNT" : "CARD";
+            call.recordTransactionsViewed(agentId, { via, count: result.transactions.length }, clock());
+          }),
+        );
+
+        return {
+          match: result.match,
+          verificationStatus: updated.verificationStatus,
+          attemptsLeft: attemptsLeft(updated),
+          transactions: result.match ? result.transactions : null,
+        };
+      });
+    },
+
+    decideTransactionCheck({ agentId, uuid, confirmed }) {
+      return oneAttemptAtATime(uuid, async () => {
+        const updated = await retryOnConflict(() => changeCall(uuid, (call) => call.recordTransactionDecision(agentId, confirmed, clock())));
+        return {
+          transactionCheckPassed: updated.transactionCheckPassed,
+          verificationStatus: updated.verificationStatus,
+          attemptsLeft: attemptsLeft(updated),
+        };
+      });
     },
 
     async listCallerCards({ agentId, uuid }) {
