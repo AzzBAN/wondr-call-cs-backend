@@ -76,6 +76,7 @@ The server accepts **two kinds of sockets** on `/ws/signaling`:
   - If `status === "ONGOING"` (`CALLER` **and** `AGENT`): `hold_state` with the current hold state (`{ onHold: true, since }` or `{ onHold: false }`), and `recording_state` with the current recording flag (REC indicator).
   - If the call's assigned `AGENT` and the call has been answered: `caller_location`, when the caller has shared a location.
 - Once a call reaches a final status (`ENDED`, `FAILED`, `CANCELLED`, `MISSED`), sockets remain connected for **60 seconds** (so the agent can finish wrap-up notes or create a follow-up ticket and the caller receives `ticket_created`), then the server closes them cleanly.
+- **An agent's call socket lives only as long as the assignment.** When the call leaves its agent (`reject`, ring timeout, a forced return to the queue, or a reassignment), the server disconnects that agent's call sockets before emitting anything about the change (client `disconnect` reason `"io server disconnect"`, which Socket.IO does not retry). This is not a dropped connection: no `SIGNALING_DISCONNECTED`, no grace timer, and no `peer_connection` to the caller. A handshake still in flight at that moment is disconnected right after `connect`, without any event; a later handshake is refused with `NOT_FOUND`. If the call rings the same agent again, they open a new call socket. Their **agent socket** is not affected and still gets the `call_state` that closes the ringing popup.
 
 ### B. Agent Socket (`auth.token` = Staff JWT of an active `AGENT`)
 - Opened once when an `AGENT` logs into the Web Workspace (separate from any per-call socket).
@@ -270,7 +271,7 @@ Where the caller is, as they last shared it with `POST /api/calls/:uuid/location
   "sharedAt": "2026-12-07T05:00:02.000Z"
 }
 ```
-- Sent only to the **call sockets** of the agent assigned to the call, once that agent has answered: never to an agent who rejected or missed the ring (even with a socket still open), the caller, the agent socket or the supervisor wallboard.
+- Sent only to the **call sockets** of the agent assigned to the call, once that agent has answered: never to an agent who rejected or missed the ring, the caller, the agent socket or the supervisor wallboard.
 - Sent when the agent joins a call they have answered (covers a location shared in the queue, and reconnects), when they answer while the call socket is already open, and again on every new share. Nothing is sent while the call is only `RINGING`. The same position may arrive twice.
 - `accuracy` is in metres, or `null` when the phone reported none. `capturedAt` is when the phone took the position (never later than the server's time), `sharedAt` when the server received it.
 - Each event replaces the previous position. The last position stays stored on the call after it ends, but drop it from the screen when the call reaches a final status.

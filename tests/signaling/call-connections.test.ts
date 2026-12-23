@@ -416,3 +416,41 @@ describe("close", () => {
     expect(log).toEqual([`sigDown:${U}:CALLER`]);
   });
 });
+
+describe("release: sockets the server takes away because their holder left the call", () => {
+  test("a side without sockets left is forgotten: nothing is recorded when the call becomes ONGOING", async () => {
+    const { tracker, timers, log, settle } = make();
+    tracker.socketJoined(U, "AGENT", "RINGING");
+    tracker.release(U, "AGENT", 1);
+    expect(tracker.hasSide(U, "AGENT")).toBe(false);
+    tracker.callStatus(U, "ONGOING");
+    timers.advance(GRACE * 2);
+    await settle();
+    expect(log).toEqual([]);
+  });
+
+  test("a socket that had already dropped while waiting is forgotten too", async () => {
+    const { tracker, timers, log, settle } = make();
+    tracker.socketJoined(U, "AGENT", "RINGING");
+    tracker.socketLeft(U, "AGENT");
+    tracker.release(U, "AGENT", 0);
+    tracker.callStatus(U, "ONGOING");
+    timers.advance(GRACE * 2);
+    await settle();
+    expect(log).toEqual([]);
+  });
+
+  test("sockets that stay keep the side, and the last of them dropping still counts; the other side is untouched", async () => {
+    const { tracker, log, settle } = make();
+    tracker.socketJoined(U, "CALLER", "ONGOING");
+    tracker.socketJoined(U, "AGENT", "ONGOING");
+    tracker.socketJoined(U, "AGENT", "ONGOING");
+    tracker.release(U, "AGENT", 1);
+    await settle();
+    expect(log).toEqual([]);
+    tracker.socketLeft(U, "AGENT");
+    await settle();
+    expect(log).toEqual([`sigDown:${U}:AGENT`]);
+    expect(tracker.peerState(U, "CALLER").signaling).toBe("CONNECTED");
+  });
+});
