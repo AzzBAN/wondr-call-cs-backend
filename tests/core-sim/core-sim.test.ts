@@ -150,9 +150,9 @@ class FakeCoreStore implements CoreStore {
     ];
 
     this.accounts = [
-      { id: 101, customerId: 1, accountNumber: "SIM-ACC-01" },
-      { id: 102, customerId: 2, accountNumber: "SIM-ACC-02" },
-      { id: 103, customerId: 3, accountNumber: "SIM-ACC-03" },
+      { id: 101, customerId: 1, accountNumber: "1000000001" },
+      { id: 102, customerId: 2, accountNumber: "1000000002" },
+      { id: 103, customerId: 3, accountNumber: "1000000003" },
     ];
 
     this.cards = [
@@ -527,7 +527,7 @@ describe("core-sim config & crypto", () => {
   });
 
   test("maskAccountNumber, generateBlockRef, sha256Hex, and PEM JwtSigner round-trip", () => {
-    expect(maskAccountNumber("SIM-ACC-01")).toBe("******C-01");
+    expect(maskAccountNumber("1000000001")).toBe("******0001");
     expect(maskAccountNumber("1234565678")).toBe("******5678");
     expect(maskAccountNumber("1234567890")).toBe("******7890");
     expect(maskAccountNumber("1234")).toBe("1234");
@@ -640,7 +640,7 @@ describe("core-sim HTTP endpoints & HttpCoreBankingClient integration", () => {
     });
     expect(rawCardsRes.status).toBe(200);
     const rawCardsText = await rawCardsRes.text();
-    expect(rawCardsText).not.toContain("SIM-ACC-01");
+    expect(rawCardsText).not.toContain("1000000001");
 
     const cards = await client.listCards("SIM-CIF-01");
     expect(cards).toEqual([
@@ -649,7 +649,7 @@ describe("core-sim HTTP endpoints & HttpCoreBankingClient integration", () => {
         cardType: "DEBIT",
         maskedNumber: "9999 **** **** 0001",
         status: "ACTIVE",
-        maskedAccountNumber: "******C-01",
+        maskedAccountNumber: "******0001",
       },
     ]);
     expect(await client.listCards("SIM-CIF-04")).toEqual([]);

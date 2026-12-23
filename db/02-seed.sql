@@ -36,23 +36,23 @@ FROM (SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 546);
 INSERT INTO CB_ACCOUNT (
     customer_id, account_number, account_type, status, created_at
 )
-SELECT (SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-01'), 'SIM-ACC-01', 'SAVINGS', 'ACTIVE',
+SELECT (SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-01'), TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE',
        SYS_EXTRACT_UTC(SYSTIMESTAMP)
 FROM dual
 UNION ALL
-SELECT (SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-02'), 'SIM-ACC-02', 'SAVINGS', 'ACTIVE',
+SELECT (SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-02'), TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE',
        SYS_EXTRACT_UTC(SYSTIMESTAMP)
 FROM dual
 UNION ALL
-SELECT (SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-03'), 'SIM-ACC-03', 'SAVINGS', 'ACTIVE',
+SELECT (SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-03'), TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE',
        SYS_EXTRACT_UTC(SYSTIMESTAMP)
 FROM dual
 UNION ALL
-SELECT id, 'SIM-ACC-B' || SUBSTR(cif_number, -4), 'SAVINGS', 'ACTIVE',
+SELECT id, TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE',
        TIMESTAMP '2025-10-02 00:00:00'
 FROM CB_CUSTOMER WHERE cif_number LIKE 'SIM-CIF-B%'
 UNION ALL
-SELECT id, 'SIM-ACC-X' || SUBSTR(cif_number, -4), 'SAVINGS', 'ACTIVE',
+SELECT id, TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE',
        TIMESTAMP '2025-11-01 00:00:00'
 FROM CB_CUSTOMER WHERE cif_number BETWEEN 'SIM-CIF-B0001' AND 'SIM-CIF-B0101';
 
@@ -60,16 +60,16 @@ INSERT INTO CB_CARD (
     account_id, card_type, masked_number, last4, status, blocked_at, blocked_reason, block_ref, blocked_channel,
        created_at, blocked_by_ref, source_ref
 )
-SELECT (SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-01'), 'DEBIT', '9999 **** **** 0001', '0001',
+SELECT (SELECT a.id FROM CB_ACCOUNT a JOIN CB_CUSTOMER c ON c.id = a.customer_id WHERE c.cif_number = 'SIM-CIF-01'), 'DEBIT', '9999 **** **** 0001', '0001',
        'ACTIVE', NULL, NULL, NULL, NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP), NULL, NULL
 FROM dual
 UNION ALL
-SELECT (SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-02'), 'DEBIT', '9999 **** **** 0002', '0002',
+SELECT (SELECT a.id FROM CB_ACCOUNT a JOIN CB_CUSTOMER c ON c.id = a.customer_id WHERE c.cif_number = 'SIM-CIF-02'), 'DEBIT', '9999 **** **** 0002', '0002',
        'BLOCKED', SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '26' MINUTE, 'LOST', 'SIM-BLOCK-02', 'CS_CALL',
        SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' DAY, 'AGT-000001', 'SIM-CALL-02'
 FROM dual
 UNION ALL
-SELECT (SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-03'), 'CREDIT', '9999 **** **** 0003', '0003',
+SELECT (SELECT a.id FROM CB_ACCOUNT a JOIN CB_CUSTOMER c ON c.id = a.customer_id WHERE c.cif_number = 'SIM-CIF-03'), 'CREDIT', '9999 **** **** 0003', '0003',
        'ACTIVE', NULL, NULL, NULL, NULL, SYS_EXTRACT_UTC(SYSTIMESTAMP), NULL, NULL
 FROM dual
 UNION ALL
@@ -83,7 +83,8 @@ SELECT id, CASE WHEN MOD(n, 5) = 0 THEN 'CREDIT' ELSE 'DEBIT' END,
        TIMESTAMP '2025-10-03 00:00:00', NULL, NULL
 FROM CB_ACCOUNT a
 JOIN (SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 497) s
-  ON a.account_number = 'SIM-ACC-B' || LPAD(s.n, 4, '0');
+  ON a.customer_id = (SELECT c.id FROM CB_CUSTOMER c WHERE c.cif_number = 'SIM-CIF-B' || LPAD(s.n, 4, '0'))
+  AND a.created_at = TIMESTAMP '2025-10-02 00:00:00';
 
 -- Token aktif, kedaluwarsa, dan dicabut.
 INSERT INTO CB_REFRESH_TOKEN (
@@ -327,19 +328,19 @@ COMMIT;
 -- VALUES ('SIM-CIF-04', 'SIM-USER-04', 'Dimas Saputra', '080000000004', DATE '1996-04-12', 'Ibu Simulasi 4', 'HASH-SIMULASI-BUKAN-PASSWORD', 1, SYS_EXTRACT_UTC(SYSTIMESTAMP));
 --
 -- INSERT INTO CB_ACCOUNT (customer_id, account_number, account_type, status, created_at)
--- VALUES ((SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-01'), 'SIM-ACC-01', 'SAVINGS', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
+-- VALUES ((SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-01'), TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
 -- INSERT INTO CB_ACCOUNT (customer_id, account_number, account_type, status, created_at)
--- VALUES ((SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-02'), 'SIM-ACC-02', 'SAVINGS', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
+-- VALUES ((SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-02'), TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
 -- INSERT INTO CB_ACCOUNT (customer_id, account_number, account_type, status, created_at)
--- VALUES ((SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-03'), 'SIM-ACC-03', 'SAVINGS', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
+-- VALUES ((SELECT id FROM CB_CUSTOMER WHERE cif_number = 'SIM-CIF-03'), TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
 --
 -- INSERT INTO CB_CARD (account_id, card_type, masked_number, last4, status, created_at)
--- VALUES ((SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-01'), 'DEBIT', '9999 **** **** 0001', '0001', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
+-- VALUES ((SELECT a.id FROM CB_ACCOUNT a JOIN CB_CUSTOMER c ON c.id = a.customer_id WHERE c.cif_number = 'SIM-CIF-01'), 'DEBIT', '9999 **** **** 0001', '0001', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
 -- INSERT INTO CB_CARD (account_id, card_type, masked_number, last4, status, blocked_at, blocked_reason, block_ref, blocked_channel, blocked_by_ref, source_ref, created_at)
--- VALUES ((SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-02'), 'DEBIT', '9999 **** **** 0002', '0002', 'BLOCKED',
+-- VALUES ((SELECT a.id FROM CB_ACCOUNT a JOIN CB_CUSTOMER c ON c.id = a.customer_id WHERE c.cif_number = 'SIM-CIF-02'), 'DEBIT', '9999 **** **** 0002', '0002', 'BLOCKED',
 --         SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '26' MINUTE, 'LOST', 'SIM-BLOCK-02', 'CS_CALL', 'AGT-000001', 'SIM-CALL-02', SYS_EXTRACT_UTC(SYSTIMESTAMP) - INTERVAL '30' DAY);
 -- INSERT INTO CB_CARD (account_id, card_type, masked_number, last4, status, created_at)
--- VALUES ((SELECT id FROM CB_ACCOUNT WHERE account_number = 'SIM-ACC-03'), 'CREDIT', '9999 **** **** 0003', '0003', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
+-- VALUES ((SELECT a.id FROM CB_ACCOUNT a JOIN CB_CUSTOMER c ON c.id = a.customer_id WHERE c.cif_number = 'SIM-CIF-03'), 'CREDIT', '9999 **** **** 0003', '0003', 'ACTIVE', SYS_EXTRACT_UTC(SYSTIMESTAMP));
 --
 -- -- Token lama SIM-CIF-01 dirotasi (revoked + replaced_by), token baru masih aktif.
 -- INSERT INTO CB_REFRESH_TOKEN (customer_id, token_hash, device_id, expires_at, revoked_at, created_at)
@@ -428,11 +429,11 @@ COMMIT;
 -- FROM (SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 546);
 --
 -- INSERT INTO CB_ACCOUNT (customer_id, account_number, account_type, status, created_at)
--- SELECT id, 'SIM-ACC-B' || SUBSTR(cif_number, -4), 'SAVINGS', 'ACTIVE',
+-- SELECT id, TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE',
 --        TIMESTAMP '2025-10-02 00:00:00'
 -- FROM CB_CUSTOMER WHERE cif_number LIKE 'SIM-CIF-B%'
 -- UNION ALL
--- SELECT id, 'SIM-ACC-X' || SUBSTR(cif_number, -4), 'SAVINGS', 'ACTIVE',
+-- SELECT id, TO_CHAR(TRUNC(DBMS_RANDOM.VALUE(1000000000, 10000000000))), 'SAVINGS', 'ACTIVE',
 --        TIMESTAMP '2025-11-01 00:00:00'
 -- FROM CB_CUSTOMER WHERE cif_number BETWEEN 'SIM-CIF-B0001' AND 'SIM-CIF-B0101';
 --
@@ -450,7 +451,8 @@ COMMIT;
 --        TIMESTAMP '2025-10-03 00:00:00'
 -- FROM CB_ACCOUNT a
 -- JOIN (SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 497) s
---   ON a.account_number = 'SIM-ACC-B' || LPAD(s.n, 4, '0');
+--   ON a.customer_id = (SELECT c.id FROM CB_CUSTOMER c WHERE c.cif_number = 'SIM-CIF-B' || LPAD(s.n, 4, '0'))
+--   AND a.created_at = TIMESTAMP '2025-10-02 00:00:00';
 --
 -- INSERT INTO CB_REFRESH_TOKEN (customer_id, token_hash, device_id, expires_at, revoked_at, created_at)
 -- SELECT c.id, LOWER(RAWTOHEX(STANDARD_HASH('SIM-TOKEN-B' || n, 'SHA256'))),
