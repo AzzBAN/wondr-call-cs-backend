@@ -53,6 +53,9 @@ export function makeCallRoutes({ controller, realtimeController, ticketControlle
   router.put("/:uuid/notes", agent, makeCallback(controller.updateCallNotes)); // { notes }
 
   router.post("/:uuid/verify", agent, makeCallback(controller.verifyCaller)); // { phone, birthDate, motherMaidenName }
+  // Guests need this check before the card and fraud routes below.
+  router.post("/:uuid/transaction-check", noStore, agent, makeCallback(controller.checkTransactions)); // { accountNumber } or { cardLast4 }
+  router.post("/:uuid/transaction-check/decision", noStore, agent, makeCallback(controller.decideTransactionCheck)); // { confirmed }
   router.get("/:uuid/cards", agent, makeCallback(controller.listCallerCards));
   router.post("/:uuid/cards/:cardId/block", agent, makeCallback(controller.blockCard)); // { reason }
   router.post("/:uuid/fraud-report", agent, makeCallback(controller.reportFraud)); // { summary }

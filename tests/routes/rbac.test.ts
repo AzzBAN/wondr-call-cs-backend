@@ -92,6 +92,8 @@ const callUseCases = {
   resumeCall: hit("resumeCall", CALL),
   updateCallNotes: hit("updateCallNotes", CALL),
   verifyCaller: hit("verifyCaller", { match: true, verificationStatus: "VERIFIED" as const, attemptsLeft: 3, customer: CUSTOMER }),
+  checkTransactions: hit("checkTransactions", { match: false, verificationStatus: "VERIFIED" as const, attemptsLeft: 2, transactions: null }),
+  decideTransactionCheck: hit("decideTransactionCheck", { transactionCheckPassed: true, verificationStatus: "VERIFIED" as const, attemptsLeft: 3 }),
   listCallerCards: hit("listCallerCards", []),
   blockCard: hit("blockCard", { cardId: 1, blockRef: "BLK-1", blockedAt: T0 }),
   reportFraud: hit("reportFraud", CALL),
@@ -193,6 +195,8 @@ const ROUTES: Route[] = [
   { method: "PUT", path: "/api/calls/CALL-1/notes", body: { notes: "n" }, allowed: ["agent"] },
 
   { method: "POST", path: "/api/calls/CALL-1/verify", body: { phone: "08", birthDate: "1990-01-01", motherMaidenName: "S" }, allowed: ["agent"] },
+  { method: "POST", path: "/api/calls/CALL-1/transaction-check", body: { cardLast4: "0003" }, allowed: ["agent"] },
+  { method: "POST", path: "/api/calls/CALL-1/transaction-check/decision", body: { confirmed: true }, allowed: ["agent"] },
   { method: "GET", path: "/api/calls/CALL-1/cards", allowed: ["agent"] },
   { method: "POST", path: "/api/calls/CALL-1/cards/5/block", body: { reason: "LOST" }, allowed: ["agent"] },
   { method: "POST", path: "/api/calls/CALL-1/fraud-report", body: { summary: "s" }, allowed: ["agent"] },
