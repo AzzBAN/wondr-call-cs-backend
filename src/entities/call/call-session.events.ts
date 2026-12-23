@@ -15,6 +15,8 @@ export const CALL_EVENT_TYPES = [
   "FAILED",
   "VERIFIED",
   "VERIFICATION_FAILED",
+  "TRANSACTIONS_VIEWED",
+  "TRANSACTIONS_CONFIRMED",
   "CARD_BLOCKED",
   "FRAUD_REPORTED",
   "MEDIA_CONNECTED",
@@ -56,7 +58,7 @@ export function staffActor(role: "AGENT" | "SUPERVISOR" | "ADMIN", id: number): 
 export interface CallEvent extends DomainEvent {
   readonly type: CallEventType;
   readonly actor: Actor;
-  /** CALL_EVENT.detail, VARCHAR2(500). Never put card numbers, birth dates or mother's maiden names here. */
+  /** CALL_EVENT.detail, VARCHAR2(500). Never put card or account numbers, transactions, birth dates or mother's maiden names here. */
   readonly detail: string | null;
 }
 

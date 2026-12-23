@@ -47,6 +47,21 @@ export class CallerNotVerified extends DomainError {
   }
 }
 
+/** A verified guest must also recognise their recent transactions before card and fraud actions. */
+export class TransactionCheckRequired extends DomainError {
+  readonly code = "TRANSACTION_CHECK_REQUIRED";
+  constructor() {
+    super("Confirm the caller's recent transactions first");
+  }
+}
+
+export class TransactionsNotViewed extends DomainError {
+  readonly code = "TRANSACTIONS_NOT_VIEWED";
+  constructor() {
+    super("Look up the caller's recent transactions first");
+  }
+}
+
 export class CallAlreadyOnHold extends DomainError {
   readonly code = "CALL_ALREADY_ON_HOLD";
   constructor() {

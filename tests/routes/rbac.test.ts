@@ -43,7 +43,7 @@ import { listen, send } from "./test-server";
 const CUSTOMER = { id: 1, cif: "CIF-1", wondrUserId: null, fullName: "Nadia", phone: null };
 const CALL: StaffCallSummary = {
   id: 1, uuid: "CALL-1", callerType: "AUTHENTICATED", customerId: 1, customer: CUSTOMER, deviceId: "dev-1", guestName: null, guestPhone: null,
-  callReason: "GENERAL", verificationStatus: "LOGGED_IN", failedVerifications: 0, verifiedBy: null, verifiedAt: null,
+  callReason: "GENERAL", verificationStatus: "LOGGED_IN", failedVerifications: 0, transactionCheckPassed: false, verifiedBy: null, verifiedAt: null,
   agentId: null, status: "QUEUED", queuedAt: T0, answeredAt: null, endedAt: null, durationSec: null, endedBy: null,
   agentNotes: null, candidateType: null, heldAt: null,
 };

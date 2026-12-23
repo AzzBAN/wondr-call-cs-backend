@@ -19,7 +19,7 @@ const CALL: StaffCallSummary = {
   id: 42, uuid: "SIM-CALL-03", callerType: "GUEST", customerId: 3,
   customer: { id: 3, cif: "SIM-CIF-03", wondrUserId: "SIM-USER-03", fullName: "Maya Sari", phone: "080000000003" },
   deviceId: "dev-2", guestName: "Budi", guestPhone: null,
-  callReason: "GENERAL", verificationStatus: "VERIFIED", failedVerifications: 0, verifiedBy: 7, verifiedAt: T0,
+  callReason: "GENERAL", verificationStatus: "VERIFIED", failedVerifications: 0, transactionCheckPassed: false, verifiedBy: 7, verifiedAt: T0,
   agentId: 7, status: "ONGOING", queuedAt: T0, answeredAt: T0, endedAt: null, durationSec: null, endedBy: null,
   agentNotes: "secret note", candidateType: "RELAY", heldAt: null,
 };

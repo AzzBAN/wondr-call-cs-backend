@@ -43,6 +43,7 @@ async function main(): Promise<void> {
 
     await step("Rebuild and seed", "run-sql.ts", "db/00-run-all.sql");
     await step("Migrate", "migrate.ts");
+    await step("Sample transactions", "run-sql.ts", "db/08-transactions.sql");
     await step("Dev staff", "seed-dev-staff.ts");
     const { calls, agents } = await quietSampleData(conn);
     console.log(`\n== Cancelled ${calls} waiting sample calls, took ${agents} sample agents offline`);

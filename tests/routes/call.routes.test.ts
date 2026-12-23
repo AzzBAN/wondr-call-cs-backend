@@ -24,6 +24,7 @@ const CALL: StaffCallSummary = {
   callReason: "GENERAL",
   verificationStatus: "UNVERIFIED",
   failedVerifications: 0,
+  transactionCheckPassed: false,
   verifiedBy: null,
   verifiedAt: null,
   agentId: 7,

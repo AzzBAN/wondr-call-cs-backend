@@ -37,6 +37,7 @@ function sampleCall(overrides: Partial<StaffCallSummary> = {}): StaffCallSummary
     callReason: "BLOCK_CARD",
     verificationStatus: "LOGGED_IN",
     failedVerifications: 0,
+    transactionCheckPassed: false,
     verifiedBy: null,
     verifiedAt: null,
     agentId: 10,

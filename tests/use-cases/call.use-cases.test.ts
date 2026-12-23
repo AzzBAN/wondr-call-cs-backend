@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Tx } from "../../src/repositories/types";
-import { CallSession } from "../../src/entities/call/call-session.entity";
+import { CallSession, CallUuid } from "../../src/entities/call/call-session.entity";
 import {
   AgentNotAssigned,
   CallAlreadyEnded,
@@ -1105,6 +1105,10 @@ describe("no personal data in event details", () => {
     const call = await h.startCall({ caller: GUEST, callReason: "BLOCK_CARD" });
     await h.answerCall({ agentId: 1, uuid: call.uuid });
     await h.verifyCaller({ agentId: 1, uuid: call.uuid, answers: { phone: "081200001111", birthDate: "1990-01-01", motherMaidenName: "Siti Aminah" } });
+    const checked = (await h.repo.findByUuid(tx, CallUuid.of(call.uuid)))!;
+    checked.recordTransactionsViewed(1, { via: "ACCOUNT", count: 1 }, T0);
+    checked.recordTransactionDecision(1, true, T0);
+    await h.repo.save(tx, checked);
     await h.blockCard({ agentId: 1, uuid: call.uuid, cardId: 501, reason: "LOST" });
     await h.recordMediaConnected({ uuid: call.uuid, role: "CALLER", candidateType: "RELAY", reconnected: false });
     await h.endCall({ agentId: 1, uuid: call.uuid });

@@ -135,6 +135,8 @@ type CallSessionRow = {
   AGENT_NOTES: string | null;
   CANDIDATE_TYPE: string | null;
   HELD_AT: Date | null;
+  TRANSACTIONS_VIEWED_AT: Date | null;
+  TRANSACTIONS_CONFIRMED_AT: Date | null;
   LOCATION_LATITUDE: number | null;
   LOCATION_LONGITUDE: number | null;
   LOCATION_ACCURACY: number | null;
@@ -158,6 +160,7 @@ type EventRow = { EVENT_TYPE: string; ACTOR_TYPE: string; ACTOR_ID: number | nul
 const COLUMNS = `cs.id, cs.call_uuid, cs.caller_type, cs.customer_id, cs.device_id, cs.guest_name, cs.guest_phone,
   cs.call_reason, cs.verification_status, cs.verified_by, cs.verified_at, cs.agent_id, cs.status, cs.queued_at,
   cs.answered_at, cs.ended_at, cs.duration_sec, cs.ended_by, cs.agent_notes, cs.candidate_type, cs.held_at,
+  cs.transactions_viewed_at, cs.transactions_confirmed_at,
   cs.location_latitude, cs.location_longitude, cs.location_accuracy, cs.location_captured_at, cs.location_shared_at`;
 
 const CUSTOMER_COLUMNS = `c.id AS cust_id, c.cif_number AS cust_cif_number, c.wondr_user_id AS cust_wondr_user_id,
@@ -190,6 +193,8 @@ const UPDATABLE: Record<CallColumn, string> = {
   agentNotes: "agent_notes",
   candidateType: "candidate_type",
   heldAt: "held_at",
+  transactionsViewedAt: "transactions_viewed_at",
+  transactionsConfirmedAt: "transactions_confirmed_at",
   locationLatitude: "location_latitude",
   locationLongitude: "location_longitude",
   locationAccuracy: "location_accuracy",
@@ -221,6 +226,8 @@ function toEntity(row: CallSessionRow): CallSession {
       agentNotes: row.AGENT_NOTES,
       candidateType: row.CANDIDATE_TYPE as CandidateType | null,
       heldAt: row.HELD_AT,
+      transactionsViewedAt: row.TRANSACTIONS_VIEWED_AT,
+      transactionsConfirmedAt: row.TRANSACTIONS_CONFIRMED_AT,
       locationLatitude: row.LOCATION_LATITUDE,
       locationLongitude: row.LOCATION_LONGITUDE,
       locationAccuracy: row.LOCATION_ACCURACY,

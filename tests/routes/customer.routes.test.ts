@@ -30,6 +30,7 @@ const SAMPLE_CALL: StaffCallSummary = {
   callReason: "GENERAL",
   verificationStatus: "LOGGED_IN",
   failedVerifications: 0,
+  transactionCheckPassed: false,
   verifiedBy: null,
   verifiedAt: null,
   agentId: null,
