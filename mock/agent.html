@@ -367,11 +367,19 @@
                     </div>
                   </div>
 
-                  <!-- Unverified guest: verification -->
+                  <!-- Guests only: which step is open (mock/verification-steps.ts) -->
+                  <ol id="verificationSteps" class="steps hidden" aria-label="Verification steps">
+                    <li id="stepIdentity"><span class="step-mark">1</span><span>Identity<small>opens tickets</small></span></li>
+                    <li id="stepTransactions"><span class="step-mark">2</span><span>Transaction check<small>opens step 3</small></span></li>
+                    <li id="stepActions"><span class="step-mark">3</span><span>Card and fraud actions<small>block, report</small></span></li>
+                  </ol>
+
+                  <!-- Step 1, unverified guest: the three questions -->
                   <div id="verifyGuestPanel" class="stack hidden">
                     <div class="alert-box alert-warn">
-                      <strong>Unverified guest caller.</strong> Verify against Core Banking before opening cards or fraud actions.
-                      <span id="verifyAttemptsText" class="mono" style="margin-left:6px;"></span>
+                      <strong>Unverified guest caller.</strong> Ask the three questions. A match opens tickets.
+                      <span id="verifyEmergencyHint" class="hidden">This call is about a card or fraud, so the transaction check comes next.</span>
+                      <div id="verifyAttemptsText" class="mono small"></div>
                     </div>
                     <form id="verifyGuestForm" class="stack">
                       <div class="row" style="justify-content:space-between;">
@@ -397,14 +405,66 @@
                     </form>
                   </div>
 
-                  <div id="verifyFailedBanner" class="alert-box alert-danger hidden">
-                    <strong>Verification locked.</strong> Three failed attempts. Protective actions are off, and the supervisor wallboard got a security alert.
+                  <!-- Step 2, verified guest: the transaction check -->
+                  <div id="transactionCheckPanel" class="stack hidden">
+                    <div class="alert-box alert-info">
+                      <strong>Needed only to block a card or report fraud.</strong> Tickets are already open.
+                      <div id="txAttemptsText" class="mono small"></div>
+                    </div>
+
+                    <form id="txLookupForm" class="stack" autocomplete="off">
+                      <div class="row" style="justify-content:space-between;">
+                        <span class="section-title">Find the caller's account by</span>
+                        <button id="fillCard0003Btn" type="button" class="btn btn-ghost btn-sm">Fill card 0003</button>
+                      </div>
+                      <div class="row" style="gap:16px;">
+                        <label class="radio-label"><input type="radio" name="txKeyKind" value="ACCOUNT" checked /> Account number</label>
+                        <label class="radio-label"><input type="radio" name="txKeyKind" value="CARD" /> Card last 4 digits</label>
+                      </div>
+                      <div class="row" style="flex-wrap:nowrap;">
+                        <input id="txKeyInput" type="text" inputmode="numeric" maxlength="30" placeholder="Account number" aria-label="Account number" required />
+                        <button id="txLookupBtn" type="submit" class="btn btn-orange" style="white-space:nowrap;">Show transactions</button>
+                      </div>
+                    </form>
+                    <div id="txResultBox" class="alert-box hidden" role="status"></div>
+
+                    <div id="txListPanel" class="stack hidden">
+                      <div id="txAskHint" class="alert-box alert-warn">
+                        <strong>Ask: “Can you tell me about a recent transaction?”</strong> Do not read this list out.
+                      </div>
+                      <div id="txEmptyNote" class="alert-box alert-warn">
+                        <strong>No transactions in the last 90 days.</strong> There is nothing to check. You can still decide; the call history records that the list was empty.
+                      </div>
+                      <div id="txTableWrap" class="asta-table-wrap">
+                        <div class="asta-table-scroll">
+                          <table class="asta-table">
+                            <thead>
+                              <tr>
+                                <th class="asta-th">Time</th>
+                                <th class="asta-th">Type</th>
+                                <th class="asta-th">Amount</th>
+                                <th class="asta-th">To / from</th>
+                              </tr>
+                            </thead>
+                            <tbody id="txTbody"></tbody>
+                          </table>
+                        </div>
+                      </div>
+                      <div class="row">
+                        <button id="txConfirmBtn" type="button" class="btn">Confirm caller</button>
+                        <button id="txRejectBtn" type="button" class="btn btn-danger">Doesn't match</button>
+                      </div>
+                    </div>
                   </div>
 
-                  <!-- Verified / logged in: protective actions -->
+                  <div id="verifyFailedBanner" class="alert-box alert-danger hidden">
+                    <strong>Verification locked.</strong> Three failed attempts. Tickets, card and fraud actions are off, and the supervisor wallboard got a security alert.
+                  </div>
+
+                  <!-- Logged in, or step 3 for a guest: protective actions -->
                   <div id="protectiveActionsPanel" class="stack hidden">
                     <div class="alert-box alert-success">
-                      <strong>Identity verified (<span id="verifiedModeLabel">LOGGED_IN</span>).</strong> Core Banking protective actions are unlocked.
+                      <span id="actionsOpenText"></span>
                     </div>
 
                     <div class="stack" style="gap:10px;">

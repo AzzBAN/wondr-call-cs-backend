@@ -31,7 +31,7 @@ Default to using Bun instead of Node.js.
 | `bun run dev:sfu` | Start mediasoup SFU in watch mode (`sfu/index.ts`, port 4100) |
 | `bun run dev:all` | Start `core-sim`, `sfu`, and CS backend together in watch mode |
 | `bun run start` / `start:core` / `start:sfu` | Start each service without watch |
-| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V10`) or show status |
+| `bun run db:migrate` / `db:status` | Apply pending versioned SQL migrations (`db/migrations/V1..V11`) or show status |
 | `DEV_STAFF_PASSWORD=... bun run db:reset [--keep-calls]` | Dev only: drop, rebuild, migrate and reseed everything so ids restart at 1 (asks for the DB name). `--keep-calls` carries the app's own calls over with new ids (`scripts/lib/keep-calls.ts`). Stop the backend first |
 | `bun run db:run <file.sql>` | Run an Oracle SQL script against the configured DB |
 | `DEV_STAFF_PASSWORD=... bun run db:seed-dev-staff` | Create/update loginable dev staff (`agent1`, `agent2`, `supervisor`, `admin`@`dev.local`) |
@@ -112,7 +112,7 @@ src/
 ├── app.ts                       # [5] createApp: trust proxy → cors → json → /health → /health/db → routes → 404 → error handler. No listen()
 ├── config.ts                    # [5] reads + validates ALL env vars once; typed `config`. Nothing else reads process.env
 ├── database.ts                  # [5] initPool (forces TZ=UTC), closePool, query(sql, binds, opts, conn?), withTransaction, likeEscape
-├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V10) are missing
+├── schema-version.ts            # [5] assertSchemaCurrent(): refuses startup when DB migrations (V1–V11) are missing
 ├── entities/                    # [1] business rules, no framework, no DB
 │   ├── aggregate-root.ts, domain-error.ts
 │   ├── call/                    # call-session.entity.ts, call-session.events.ts, call.errors.ts
@@ -164,7 +164,7 @@ core-sim/                        # simulated Wondr Core Service (/wondr/auth/**,
 coturn/                          # STUN/TURN server (production + docker-compose.local.yml + local-up.sh)
 rustfs/                          # S3 storage for encrypted recordings (docker-compose.local.yml + local-up.sh); guide docs/rustfs-setup.md
 mock/                            # interactive mock UI (agent.html/ts incl. REC badge + Recordings tab, client.html/ts, server.ts proxy)
-db/migrations/                   # versioned Oracle migrations (V1__init .. V10__agent_employee_code)
+db/migrations/                   # versioned Oracle migrations (V1__init .. V11__transaction_check)
 scripts/                         # migrate.ts, run-sql.ts, seed-dev-staff.ts, db-reset.ts, e2e-recording.ts (+ e2e/call-peer.ts)
 tests/                           # mirrors src/, sfu/, scripts/, core-sim/ (no DB needed)
 ```
@@ -206,7 +206,7 @@ tests/                           # mirrors src/, sfu/, scripts/, core-sim/ (no D
 - Repository write functions take `tx` as their first argument; use cases get `tx` only from `transaction(...)`.
 - Slow work that needs no database (BCrypt hashing, core banking calls) runs before or between transactions, never inside one.
 - Never call `transaction`/`withTransaction` in controllers or routes.
-- **Core banking runs outside the DB transaction** (spec §10). `verifyCaller`, `listCallerCards` and `blockCard` check in one transaction (`readCall`), call core banking, then record the result in a second one (`changeCall`).
+- **Core banking runs outside the DB transaction** (spec §10). `verifyCaller`, `checkTransactions`, `listCallerCards` and `blockCard` check in one transaction (`readCall`), call core banking, then record the result in a second one (`changeCall`).
 
 ## Implementation status
 
@@ -215,7 +215,7 @@ Update this table whenever a piece is written.
 | Area | Status |
 | --- | --- |
 | Frameworks & drivers: `index.ts`, `app.ts`, `config.ts`, `database.ts`, `schema-version.ts`; routes glue (`make-callback`, `make-stream-callback`, `error-handler`, `response`); `controllers/http.ts`; `shared/` | ✅ Done, tested (`tests/app.test.ts`, `tests/shared/`) |
-| Database migrations (`db/migrations/V1..V10`), CLI (`db:migrate`, `db:status`, `db:run`, `db:reset`, `db:seed-dev-staff`), local `coturn` (`turn:up`), local RustFS (`storage:up`/`storage:down`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle; RustFS 1.0.7 health check, bucket init and gateway round trip verified on the local container |
+| Database migrations (`db/migrations/V1..V11`), CLI (`db:migrate`, `db:status`, `db:run`, `db:reset`, `db:seed-dev-staff`), local `coturn` (`turn:up`), local RustFS (`storage:up`/`storage:down`) | ✅ Done, tested (`tests/scripts/`) + verified on Oracle; RustFS 1.0.7 health check, bucket init and gateway round trip verified on the local container |
 | Auth & RBAC: HS256 staff/guest/call tokens + opaque rotating staff refresh tokens with reuse theft detection (`shared/tokens.ts`, `staff-refresh-tokens.repo.ts`), Wondr RS256 JWKS (`gateways/wondr-auth/`), `policies/policies.ts`, `policies/rate-limit.ts`, `/api/auth/staff/{login,refresh,logout,me}`, `/api/guest/session` | ✅ Done, tested (`tests/routes/rbac.test.ts` — full route × actor matrix, `tests/routes/auth.routes.test.ts`, `tests/use-cases/auth.use-cases.test.ts`, `tests/gateways/wondr-auth/`) |
 | Entities & Repositories: `CallSession`, `Customer`, `Staff` (`SUPERVISOR`, `WRAP_UP`, `AGENT_STATUS_LOG`), `RecordingConsent`, `Ticket` (+ `TICKET_EVENT`), `DashboardRepository` | ✅ Done, tested (`tests/entities/`) + SQL/EXPLAIN PLAN verified on Oracle |
 | Gateways: Core Banking (`HttpCoreBankingClient`), Media Server (`HttpMediaServerClient`, incl. recording arm/stop), Wondr Auth (`JwksWondrTokenVerifier`), Recording storage (`s3-recording-storage.ts` + `recording-cipher.ts`, AES-256-GCM `WREC1`, multi-key rotation) | ✅ Done, tested (`tests/gateways/`, `tests/gateways/recording-storage/`, `tests/config.recording.test.ts`) |
@@ -230,15 +230,16 @@ Update this table whenever a piece is written.
 | Call recording, end to end + ops (`bun run e2e:recording` on throwaway Oracle + RustFS + SFU + Chromium; mock REC badge + Recordings tab; Postman "Recordings (QA)" folder) | ✅ Done, verified (66/66 e2e checks). Setup & operations guide: [`docs/rustfs-setup.md`](docs/rustfs-setup.md) |
 |Hold call + client-side hold music (V8 `held_at`, `HOLD_STARTED`/`HOLD_ENDED`, SFU room hold, `hold_state` + `hold_reminder` signaling, dashboard `onHold`, mock UI)|✅ Done, tested (`tests/entities/call-session.entity.test.ts`, `tests/sfu/sfu.test.ts`, `tests/sfu/audio.test.ts`, `tests/use-cases/call.use-cases.test.ts`, `tests/signaling/`, `tests/routes/`)|
 |Caller location (V9 `location_*` columns on `CALL_SESSION`, `POST /api/calls/:uuid/location`, `LOCATION_SHARED` without coordinates, `caller_location` to the AGENT only, the last position is kept on the call after it ends; mock "Bagikan lokasi" + Leaflet map)|✅ Done, tested (`tests/entities/call-session.entity.test.ts`, `tests/use-cases/call.use-cases.test.ts`, `tests/routes/`, `tests/signaling/`, `tests/mock/`) + verified in a browser on Oracle|
+|Transaction check for guests (V11 `CB_TRANSACTION` + `transactions_viewed_at`/`transactions_confirmed_at` on `CALL_SESSION`, `POST /api/calls/:uuid/transaction-check` and `/transaction-check/decision`, `transactionCheckPassed` on the staff call, core-sim `POST /mb/customers/:cif/transactions/lookup`; mock three-step panel). Sample data: `db/08-transactions.sql`. FE guide: [`docs/fe-transaction-check.md`](docs/fe-transaction-check.md)|✅ Done, tested (`tests/entities/call-session.entity.test.ts`, `tests/use-cases/call.use-cases.test.ts`, `tests/routes/`, `tests/core-sim/`, `tests/mock/verification-steps.test.ts`) + verified in a browser on Oracle|
 |Performance reports (`performance.use-cases.ts`, `GET /api/dashboard/performance` for SUPERVISOR/ADMIN, `GET /api/staff/me/performance` for AGENT; only `ENDED` calls by `answered_at`, a cancelled ticket does not count as a ticket)|✅ Done, tested (`tests/use-cases/performance.use-cases.test.ts`, `tests/repositories/performance.repo.test.ts`, `tests/routes/performance.routes.test.ts`) + SQL verified on Oracle|
 | Phase 2+: `CallFeedback`, `CallQuality`, reports, Redis, Kafka | ⬜ Out of scope for Phase 1.5 (tables created by V2/V3 migrations) |
 
 ## Business rules (entities)
 
-- **Entities own their invariants.** State changes only through entity methods, never by setting fields from a use case. Methods throw domain errors when a rule is broken. `CallSession` methods: `startAuthenticated`/`startGuest` (create), `restore` (repository only), `ring`, `reject`, `ringTimeout`, `markMissed`, `answer`, `cancelByCaller`, `endByCaller`, `endByAgent`, `markFailed`, `updateNotes`, `assertCanVerify` + `recordVerificationSuccess`/`recordVerificationFailure`, `assertCanPerform` + `recordCardBlocked`/`recordFraudReported`, `assertCanCreateStaffTicket` (an answered call needs a `LOGGED_IN`/`VERIFIED` caller before staff write a ticket, so it always has a `CUSTOMER_ID`). Use the `assertCan…` methods **before** calling core banking.
+- **Entities own their invariants.** State changes only through entity methods, never by setting fields from a use case. Methods throw domain errors when a rule is broken. `CallSession` methods: `startAuthenticated`/`startGuest` (create), `restore` (repository only), `ring`, `reject`, `ringTimeout`, `markMissed`, `answer`, `cancelByCaller`, `endByCaller`, `endByAgent`, `markFailed`, `updateNotes`, `assertCanVerify` + `recordVerificationSuccess`/`recordVerificationFailure`, `assertCanCheckTransactions` + `recordTransactionsViewed`/`recordTransactionLookupFailure`/`recordTransactionDecision` (guests, before card and fraud actions), `assertCanPerform` + `recordCardBlocked`/`recordFraudReported`, `assertCanCreateStaffTicket` (an answered call needs a `LOGGED_IN`/`VERIFIED` caller before staff write a ticket, so it always has a `CUSTOMER_ID`). Use the `assertCan…` methods **before** calling core banking.
 - **`CallSession` covers `CALL_SESSION` + `CALL_EVENT`.** Each state change records a domain event; `callSessionRepository.save(tx, call)` writes the session and its new events as `CALL_EVENT` rows **in the same transaction** (spec rule #14). Never add a separate call-event repository or use case. Same for `Staff` + its `AGENT` profile: `staffRepository.save(tx, staff)` writes both rows.
-- **`Staff` rules:** `register` lowercases the email (ck_staff_user_email); only an `AGENT` gets an `AGENT` row, starting `OFFLINE` (spec rule #10); its `employeeCode` (`AGT-000001`) is generated by the database (V10 column DEFAULT) and never changes; the role never changes (calls reference the `AGENT` row). Passwords are stored only as a BCrypt hash (`shared/password.ts`, injected as `passwordHasher`); the hash never leaves the backend (`StaffSummary` has none).
-- **Invariants in `CallSession`:** transitions from spec §7; agent required from `RINGING` onward; final statuses need `ended_at`/`ended_by`; max 3 failed verifications, then `FAILED`; card actions only when `LOGGED_IN` or `VERIFIED`; a verified guest gets protective actions only (spec rule #9).
+- **`Staff` rules:** `register` lowercases the email (ck_staff_user_email); only an `AGENT` gets an `AGENT` row, starting `OFFLINE` (spec rule #10); its `employeeCode` (`AGT-000001`) is generated by the database (V10 column DEFAULT) and never changes (only the dev-only `db:reset --keep-calls` renumbers it); the role never changes (calls reference the `AGENT` row). Passwords are stored only as a BCrypt hash (`shared/password.ts`, injected as `passwordHasher`); the hash never leaves the backend (`StaffSummary` has none).
+- **Invariants in `CallSession`:** transitions from spec §7; agent required from `RINGING` onward; final statuses need `ended_at`/`ended_by`; max 3 failed verifications (the three questions and the transaction check together), then `FAILED`; card and fraud actions only when `LOGGED_IN`, or `VERIFIED` with the transactions confirmed (`TransactionCheckRequired` otherwise, whatever the call reason; tickets need only `VERIFIED`); a verified guest gets protective actions only (spec rule #9).
 - **Rules that span two entities go in the use case**, e.g. Phase 2 feedback: load the `CallSession` (must be `ENDED`, caller must match), then create `CallFeedback`.
 - **Value objects** are immutable and validate themselves (`Cif.of(...)`, `CallUuid.of(...)`). Their values must match the DB CHECK constraints exactly. They live in the entity file.
 - **Reference other entities by id** (`CallSession.agentId`, not an `Agent` object).
@@ -255,7 +256,7 @@ Update this table whenever a piece is written.
 - **Responses:** controllers return `ok(body)`/`created(body)`; `make-callback.ts` sends `{ success: true, data, server_time }`. Errors: `{ success: false, error: { code, message, details? }, server_time, server_message? }`. `server_time` is ISO-8601 UTC.
 - **Wiring:** `src/index.ts` is the only place that starts the pool and listens. Startup fails fast if env is invalid or Oracle rejects the login. Routes that expose personal data must sit behind a staff policy.
 - **Config:** read env only in `config.ts`; only `index.ts` files (wiring) and `src/index.ts` import `config`. Add every new variable to `.env.example`. No hardcoded ports, origins or secrets.
-- **Security:** never store or log card numbers, CVV, PIN, birth date or mother's maiden name. Guests call without a form: only `device_id` is required, `guest_name` and `guest_phone` are optional. That input is not an identity until the call is `VERIFIED`.
+- **Security:** never store or log card numbers, CVV, PIN, birth date or mother's maiden name. The same goes for account numbers and transactions: the agent sees them once (`no-store`), and CS keeps only when they were viewed and confirmed, plus `via=…;count=…` in `CALL_EVENT`. Guests call without a form: only `device_id` is required, `guest_name` and `guest_phone` are optional. That input is not an identity until the call is `VERIFIED`.
 - **Testing:**
   - Entities: unit tests, no DB (construct, call the method, assert state and events) → `tests/entities/`.
   - Use cases: build with `make<Domain>UseCases({ ...fakes, transaction: (fn) => fn(fakeTx), clock: () => T0 })` → `tests/use-cases/<domain>.use-cases.test.ts`. Shared fakes in `tests/fakes/`.

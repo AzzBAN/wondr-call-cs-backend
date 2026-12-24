@@ -6,6 +6,8 @@ import {
   BlockCardBody,
   CallCardParams,
   CallUuidParams,
+  CheckTransactionsBody,
+  DecideTransactionCheckBody,
   EndCallBody,
   ListCallSessionsQuery,
   ReportFraudBody,
@@ -19,6 +21,8 @@ import {
   toQueuePositionResponse,
   toSessionResponse,
   toShareLocationResponse,
+  toTransactionCheckResponse,
+  toTransactionDecisionResponse,
   toVerificationResponse,
   UpdateNotesBody,
   VerifyCallerBody,
@@ -42,6 +46,8 @@ type HttpCallUseCase =
   | "resumeCall"
   | "updateCallNotes"
   | "verifyCaller"
+  | "checkTransactions"
+  | "decideTransactionCheck"
   | "listCallerCards"
   | "blockCard"
   | "reportFraud"
@@ -175,6 +181,19 @@ export function makeCallController(useCases: Pick<CallUseCases, HttpCallUseCase>
       const agentId = staffIdOf(req);
       const { params, body } = validateRequest(req, { params: CallUuidParams, body: VerifyCallerBody });
       return ok(toVerificationResponse(await useCases.verifyCaller({ agentId, uuid: params.uuid, answers: body })));
+    },
+
+    // The list is for this agent's screen only; the key is forwarded to core banking and never echoed back.
+    async checkTransactions(req) {
+      const agentId = staffIdOf(req);
+      const { params, body } = validateRequest(req, { params: CallUuidParams, body: CheckTransactionsBody });
+      return ok(toTransactionCheckResponse(await useCases.checkTransactions({ agentId, uuid: params.uuid, key: body })));
+    },
+
+    async decideTransactionCheck(req) {
+      const agentId = staffIdOf(req);
+      const { params, body } = validateRequest(req, { params: CallUuidParams, body: DecideTransactionCheckBody });
+      return ok(toTransactionDecisionResponse(await useCases.decideTransactionCheck({ agentId, uuid: params.uuid, confirmed: body.confirmed })));
     },
 
     async listCallerCards(req) {

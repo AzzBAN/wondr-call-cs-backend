@@ -8,6 +8,8 @@ import {
   CallNotOnHold,
   InvalidCallInput,
   InvalidCallTransition,
+  TransactionCheckRequired,
+  TransactionsNotViewed,
   VerificationLimitReached,
   VerificationNotRequired,
 } from "./call.errors";
@@ -109,7 +111,13 @@ export function parseCallContext(detail: string | null): CallContext {
 /** Spec rule #6: after this many failed verifications the call's verification becomes FAILED. */
 export const MAX_VERIFICATION_ATTEMPTS = 3;
 
-/** Protective actions a verified guest may trigger (spec rule #9). */
+/** What the agent asked for to find the account: its number, or the last 4 digits of a card. */
+export type TransactionLookupVia = "ACCOUNT" | "CARD";
+
+/** Which check a VERIFICATION_FAILED event is about: the three questions, the account or card, or the transactions. */
+type VerificationStep = "IDENTITY" | "LOOKUP" | "TRANSACTIONS";
+
+/** Protective actions a verified guest may trigger, after the transaction check (spec rule #9). */
 export const PROTECTIVE_ACTIONS = ["BLOCK_CARD", "REPORT_FRAUD"] as const;
 export type ProtectiveAction = (typeof PROTECTIVE_ACTIONS)[number];
 
@@ -251,6 +259,9 @@ export type CallSessionState = {
   agentNotes: string | null;
   candidateType: CandidateType | null;
   heldAt: Date | null;
+  // Transaction check (guests): when the list was last shown, and when the agent confirmed it. Never the values.
+  transactionsViewedAt: Date | null;
+  transactionsConfirmedAt: Date | null;
   // The caller's last shared position: all null until the first share and again after cleanup.
   locationLatitude: number | null;
   locationLongitude: number | null;
@@ -356,6 +367,8 @@ export class CallSession extends AggregateRoot<CallEvent> {
       agentNotes: null,
       candidateType: null,
       heldAt: null,
+      transactionsViewedAt: null,
+      transactionsConfirmedAt: null,
       locationLatitude: null,
       locationLongitude: null,
       locationAccuracy: null,
@@ -619,23 +632,68 @@ export class CallSession extends AggregateRoot<CallEvent> {
   /** Core banking said no match. The 3rd failure locks verification. Spec rule #6. */
   recordVerificationFailure(agentId: number, now: Date): void {
     this.assertCanVerify(agentId);
-    this.failedVerifications += 1;
-    this.emit("VERIFICATION_FAILED", agent(agentId), now, `attempt ${this.failedVerifications} of ${MAX_VERIFICATION_ATTEMPTS}`);
-    if (this.failedVerifications >= MAX_VERIFICATION_ATTEMPTS) {
-      this.state.verificationStatus = "FAILED";
+    this.failVerification(agentId, "IDENTITY", now);
+  }
+
+  // ---------------------------------------------------------------- transaction check (verified guest only)
+
+  /** Call before asking core banking, so a disallowed lookup never reaches it. */
+  assertCanCheckTransactions(agentId: number): void {
+    this.assertOngoingWith(agentId);
+    switch (this.state.verificationStatus) {
+      case "VERIFIED":
+        if (this.transactionCheckPassed) throw new VerificationNotRequired();
+        return;
+      case "UNVERIFIED":
+        throw new CallerNotVerified("Verify the caller before checking their transactions");
+      case "FAILED":
+        throw new VerificationLimitReached();
+      default:
+        throw new VerificationNotRequired(); // LOGGED_IN
     }
+  }
+
+  /** The account or card is the caller's, so the agent may see the list. Only how it was found and its size are recorded. */
+  recordTransactionsViewed(agentId: number, view: { via: TransactionLookupVia; count: number }, now: Date): void {
+    this.assertCanCheckTransactions(agentId);
+    this.state.transactionsViewedAt = now;
+    this.emit("TRANSACTIONS_VIEWED", agent(agentId), now, `via=${view.via};count=${view.count}`);
+  }
+
+  /** The account or card is not the caller's. */
+  recordTransactionLookupFailure(agentId: number, now: Date): void {
+    this.assertCanCheckTransactions(agentId);
+    this.failVerification(agentId, "LOOKUP", now);
+  }
+
+  /** The agent's decision about the list on screen. "Doesn't match" needs a new lookup before the next decision. */
+  recordTransactionDecision(agentId: number, confirmed: boolean, now: Date): void {
+    this.assertCanCheckTransactions(agentId);
+    if (this.state.transactionsViewedAt === null) throw new TransactionsNotViewed();
+    if (!confirmed) return this.failVerification(agentId, "TRANSACTIONS", now);
+    this.state.transactionsConfirmedAt = now;
+    this.emit("TRANSACTIONS_CONFIRMED", agent(agentId), now);
+  }
+
+  /** One failed attempt. Every step shares the limit of the call, and a list on screen no longer counts. */
+  private failVerification(agentId: number, step: VerificationStep, now: Date): void {
+    this.failedVerifications += 1;
+    this.state.transactionsViewedAt = null;
+    this.emit("VERIFICATION_FAILED", agent(agentId), now, `attempt ${this.failedVerifications} of ${MAX_VERIFICATION_ATTEMPTS};step=${step}`);
+    if (this.failedVerifications >= MAX_VERIFICATION_ATTEMPTS) this.state.verificationStatus = "FAILED";
   }
 
   // ---------------------------------------------------------------- protective actions
 
   /**
-   * Spec rules #7 and #9: card/fraud actions need a LOGGED_IN or VERIFIED caller, during the call,
-   * by the assigned agent. Call before contacting core banking.
+   * Spec rules #7 and #9: card/fraud actions need a LOGGED_IN caller, or a VERIFIED one who passed the transaction
+   * check, during the call, by the assigned agent. Call before contacting core banking.
    */
   assertCanPerform(agentId: number, _action: ProtectiveAction): void {
     this.assertOngoingWith(agentId);
     const v = this.state.verificationStatus;
     if (v !== "LOGGED_IN" && v !== "VERIFIED") throw new CallerNotVerified();
+    if (v === "VERIFIED" && !this.transactionCheckPassed) throw new TransactionCheckRequired();
     // Every ProtectiveAction is allowed for a verified guest. Non-protective actions (unblock card,
     // change phone, transactions) must NOT be added to ProtectiveAction: they need LOGGED_IN.
   }
@@ -688,6 +746,10 @@ export class CallSession extends AggregateRoot<CallEvent> {
   }
   get failedVerificationCount(): number {
     return this.failedVerifications;
+  }
+  /** The agent confirmed the caller's recent transactions. Always false for a logged-in caller, who needs no check. */
+  get transactionCheckPassed(): boolean {
+    return this.state.transactionsConfirmedAt !== null;
   }
   get candidateType(): CandidateType | null {
     return this.state.candidateType;
@@ -811,6 +873,8 @@ export type CallSessionSummary = {
   callReason: CallReason;
   verificationStatus: VerificationStatus;
   failedVerifications: number;
+  /** A VERIFIED guest needs it for card and fraud actions; a logged-in caller does not. */
+  transactionCheckPassed: boolean;
   verifiedBy: number | null;
   verifiedAt: Date | null;
   agentId: number | null;
@@ -838,6 +902,7 @@ export function toCallSessionSummary(call: CallSession): CallSessionSummary {
     callReason: s.callReason,
     verificationStatus: s.verificationStatus,
     failedVerifications: call.failedVerificationCount,
+    transactionCheckPassed: call.transactionCheckPassed,
     verifiedBy: s.verifiedBy,
     verifiedAt: s.verifiedAt,
     agentId: s.agentId,

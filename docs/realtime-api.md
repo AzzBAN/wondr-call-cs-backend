@@ -191,6 +191,7 @@ Emitted on join and on every persisted call state change (`CALL_CHANGED`). **Pay
     "callReason": "BLOCK_CARD",
     "verificationStatus": "LOGGED_IN",
     "failedVerifications": 0,
+    "transactionCheckPassed": false,
     "verifiedBy": null,
     "verifiedAt": null,
     "agentId": 10,

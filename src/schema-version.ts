@@ -1,7 +1,7 @@
 import { query } from "./database";
 
-/** Newest migration in `db/migrations/` this code needs (V10 = generated AGENT.employee_code). */
-export const REQUIRED_SCHEMA_VERSION = 10;
+/** Newest migration in `db/migrations/` this code needs (V11 = transaction check). */
+export const REQUIRED_SCHEMA_VERSION = 11;
 
 
 type QueryFn = (sql: string) => Promise<{ rows?: { NEWEST: number | null }[] }>;

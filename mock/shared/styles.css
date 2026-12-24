@@ -616,6 +616,28 @@ details.disclosure > summary:hover { color: var(--ink); }
 .context-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; margin-top: 10px; }
 @media (max-width: 640px) { .context-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .section-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; font-weight: 600; }
+.radio-label { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+.radio-label input { width: auto; margin: 0; accent-color: var(--brand); }
+
+/* Guest verification steps (agent, Customer 360 panel) */
+.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.steps > li {
+  --tone: var(--mute);
+  display: flex; align-items: center; gap: 9px; min-width: 0; padding: 10px 12px; border-radius: 10px;
+  font-size: 12.5px; font-weight: 600; line-height: 1.3; color: var(--mute);
+  background: var(--paper-2); box-shadow: inset 0 0 0 1px var(--line);
+}
+.steps small { display: block; font-size: 11px; font-weight: 400; color: var(--mute); }
+.steps .step-mark {
+  flex: 0 0 22px; height: 22px; display: grid; place-items: center; border-radius: 999px;
+  font-size: 11.5px; color: var(--paper); background: var(--tone);
+}
+.steps > li[data-state="done"] { --tone: var(--ok); color: var(--ink-2); }
+.steps > li[data-state="current"] {
+  --tone: var(--brand); color: var(--ink);
+  background: color-mix(in srgb, var(--tone) 8%, var(--paper)); box-shadow: inset 0 0 0 1.5px var(--tone);
+}
+@media (max-width: 640px) { .steps { grid-template-columns: minmax(0, 1fr); } }
 
 /* Wallboard */
 .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }

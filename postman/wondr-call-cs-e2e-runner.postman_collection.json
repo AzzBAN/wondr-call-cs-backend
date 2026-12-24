@@ -49,6 +49,10 @@
       "value": "Ibu Simulasi 3"
     },
     {
+      "key": "customerCardLast4",
+      "value": "0003"
+    },
+    {
       "key": "customerPassword",
       "value": "password123"
     },
@@ -1903,7 +1907,129 @@
           "response": []
         },
         {
-          "name": "04.8 List Verified Caller Cards",
+          "name": "04.8 Look Up Recent Transactions by Card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('card belongs to the caller, transactions listed', () => {",
+                  "  pm.expect(json.data.match).to.eql(true);",
+                  "  pm.expect(json.data.transactions).to.be.an('array');",
+                  "});",
+                  "pm.test('response is not cached', () => pm.expect(pm.response.headers.get('Cache-Control')).to.include('no-store'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/transaction-check",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "transaction-check"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardLast4\": \"{{customerCardLast4}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.9 Confirm Caller by Transactions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "pm.test('standard success envelope', () => {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.server_time).to.be.a('string');",
+                  "  pm.expect(json.data).to.not.be.undefined;",
+                  "});",
+                  "pm.test('card and fraud actions are open', () => {",
+                  "  pm.expect(json.data.transactionCheckPassed).to.eql(true);",
+                  "  pm.expect(json.data.verificationStatus).to.eql('VERIFIED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{guestCallUuid}}/transaction-check/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{guestCallUuid}}",
+                "transaction-check",
+                "decision"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{agentToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"confirmed\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04.10 List Verified Caller Cards",
           "event": [
             {
               "listen": "test",
@@ -1955,7 +2081,7 @@
           "response": []
         },
         {
-          "name": "04.9 Block Caller Card (200 or 409 if already blocked)",
+          "name": "04.11 Block Caller Card (200 or 409 if already blocked)",
           "event": [
             {
               "listen": "test",
@@ -2014,7 +2140,7 @@
           "response": []
         },
         {
-          "name": "04.10 Report Fraud During Call",
+          "name": "04.12 Report Fraud During Call",
           "event": [
             {
               "listen": "test",
@@ -2070,7 +2196,7 @@
           "response": []
         },
         {
-          "name": "04.11 Update Agent Notes",
+          "name": "04.13 Update Agent Notes",
           "event": [
             {
               "listen": "test",
@@ -2127,7 +2253,7 @@
           "response": []
         },
         {
-          "name": "04.12 Hold Ongoing Call",
+          "name": "04.14 Hold Ongoing Call",
           "event": [
             {
               "listen": "test",
@@ -2179,7 +2305,7 @@
           "response": []
         },
         {
-          "name": "04.13 Duplicate Hold Refused (409)",
+          "name": "04.15 Duplicate Hold Refused (409)",
           "event": [
             {
               "listen": "test",
@@ -2225,7 +2351,7 @@
           "response": []
         },
         {
-          "name": "04.14 Resume Held Call",
+          "name": "04.16 Resume Held Call",
           "event": [
             {
               "listen": "test",
@@ -2273,7 +2399,7 @@
           "response": []
         },
         {
-          "name": "04.15 Create Mini-Ticket from Ongoing Call",
+          "name": "04.17 Create Mini-Ticket from Ongoing Call",
           "event": [
             {
               "listen": "test",
@@ -2334,7 +2460,7 @@
           "response": []
         },
         {
-          "name": "04.16 Inspect Call Audit Events",
+          "name": "04.18 Inspect Call Audit Events",
           "event": [
             {
               "listen": "test",
@@ -2350,7 +2476,7 @@
                   "});",
                   "const types = json.data.map((e) => e.type);",
                   "pm.test('audit trail complete', () => {",
-                  "  for (const t of ['CREATED', 'RINGING', 'ANSWERED', 'VERIFICATION_FAILED', 'VERIFIED', 'FRAUD_REPORTED', 'HOLD_STARTED', 'HOLD_ENDED', 'TICKET_CREATED']) {",
+                  "  for (const t of ['CREATED', 'RINGING', 'ANSWERED', 'VERIFICATION_FAILED', 'VERIFIED', 'TRANSACTIONS_VIEWED', 'TRANSACTIONS_CONFIRMED', 'FRAUD_REPORTED', 'HOLD_STARTED', 'HOLD_ENDED', 'TICKET_CREATED']) {",
                   "    pm.expect(types).to.include(t);",
                   "  }",
                   "});",
@@ -2390,7 +2516,7 @@
           "response": []
         },
         {
-          "name": "04.17 Agent Ends Call -> WRAP_UP",
+          "name": "04.19 Agent Ends Call -> WRAP_UP",
           "event": [
             {
               "listen": "test",
@@ -2447,7 +2573,7 @@
           "response": []
         },
         {
-          "name": "04.18 Confirm Agent Entered WRAP_UP",
+          "name": "04.20 Confirm Agent Entered WRAP_UP",
           "event": [
             {
               "listen": "test",
@@ -2495,7 +2621,7 @@
           "response": []
         },
         {
-          "name": "04.19 Agent Ready Now (WRAP_UP -> AVAILABLE)",
+          "name": "04.21 Agent Ready Now (WRAP_UP -> AVAILABLE)",
           "event": [
             {
               "listen": "test",

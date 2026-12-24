@@ -8,9 +8,17 @@ import {
   type VerificationStatus,
 } from "../entities/call/call-session.entity";
 import type { CallEventView } from "../entities/call/call-session.events";
-import { CARD_BLOCK_REASONS, type CardSummary } from "../gateways/core-banking/core-banking.client";
+import { CARD_BLOCK_REASONS, type CardSummary, type TransactionLookupKey, type TransactionSummary } from "../gateways/core-banking/core-banking.client";
 import type { IceCredentials } from "../shared/ice-servers";
-import type { CardBlocked, IncomingCall, QueuePosition, StaffCallSummary, VerificationOutcome } from "../use-cases/call.use-cases";
+import type {
+  CardBlocked,
+  IncomingCall,
+  QueuePosition,
+  StaffCallSummary,
+  TransactionCheckOutcome,
+  TransactionDecisionOutcome,
+  VerificationOutcome,
+} from "../use-cases/call.use-cases";
 import type { AgentIncomingCall, RealtimeSession } from "../use-cases/realtime.use-cases";
 import { toCustomerResponse, type CustomerResponse } from "./customer.dto";
 
@@ -69,6 +77,30 @@ export const VerifyCallerBody = z.object({
   motherMaidenName: z.string().trim().min(1).max(100),
 });
 export type VerifyCallerBody = z.infer<typeof VerifyCallerBody>;
+
+/** What the caller gave to find their account: exactly one of the two. Forwarded to core banking, never stored or logged. */
+export const CheckTransactionsBody = z
+  .object({
+    /** Agents type it the way it is printed, so spaces and dashes are dropped. */
+    accountNumber: z
+      .string()
+      .transform((value) => value.replace(/[\s-]/g, ""))
+      .pipe(z.string().regex(/^\d{1,20}$/, "must be 1 to 20 digits"))
+      .optional(),
+    cardLast4: z.string().trim().regex(/^\d{4}$/, "must be exactly 4 digits").optional(),
+  })
+  .transform(({ accountNumber, cardLast4 }, ctx): TransactionLookupKey => {
+    if (accountNumber !== undefined && cardLast4 === undefined) return { accountNumber };
+    if (cardLast4 !== undefined && accountNumber === undefined) return { cardLast4 };
+    ctx.addIssue({ code: "custom", message: "Send either accountNumber or cardLast4" });
+    return z.NEVER;
+  });
+export type CheckTransactionsBody = z.infer<typeof CheckTransactionsBody>;
+
+export const DecideTransactionCheckBody = z.object({
+  confirmed: z.boolean(),
+});
+export type DecideTransactionCheckBody = z.infer<typeof DecideTransactionCheckBody>;
 
 export const BlockCardBody = z.object({
   reason: z.enum(CARD_BLOCK_REASONS),
@@ -167,6 +199,30 @@ export function toVerificationResponse(v: VerificationOutcome): VerificationResp
     attemptsLeft: v.attemptsLeft,
     customer: v.customer ? toCustomerResponse(v.customer) : null,
   };
+}
+
+/** For the assigned agent's screen only. The account number or card digits are never echoed back. */
+export type TransactionCheckResponse = {
+  match: boolean;
+  verificationStatus: VerificationStatus;
+  attemptsLeft: number;
+  transactions: TransactionSummary[] | null;
+};
+
+export function toTransactionCheckResponse(t: TransactionCheckOutcome): TransactionCheckResponse {
+  return {
+    match: t.match,
+    verificationStatus: t.verificationStatus,
+    attemptsLeft: t.attemptsLeft,
+    transactions:
+      t.transactions?.map(({ occurredAt, amount, direction, type, counterparty }) => ({ occurredAt, amount, direction, type, counterparty })) ?? null,
+  };
+}
+
+export type TransactionDecisionResponse = { transactionCheckPassed: boolean; verificationStatus: VerificationStatus; attemptsLeft: number };
+
+export function toTransactionDecisionResponse(d: TransactionDecisionOutcome): TransactionDecisionResponse {
+  return { transactionCheckPassed: d.transactionCheckPassed, verificationStatus: d.verificationStatus, attemptsLeft: d.attemptsLeft };
 }
 
 /** Only masked numbers leave the API; whatever else core banking adds stays inside. */

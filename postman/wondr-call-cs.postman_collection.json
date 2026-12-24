@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "In-App Call CS (wondr by BNI) · Backend API",
-    "description": "Complete Phase 1 + Phase 1.5 API collection for the In-App Call CS backend (`src/routes/`), SFU (`sfu/`), and Wondr Core Simulator (`core-sim/`).\n\nResponses follow `{ success: true, data, server_time }`; errors follow `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**Authentication (Bearer JWTs — `Authorization: Bearer <token>`):**\n- **Staff** (`{{agentToken}}`, `{{supervisorToken}}`, `{{adminToken}}`): short-lived HS256 access JWT (`15m`) + rotating opaque refresh token (`7d`) issued by `POST /api/auth/staff/login`, rotated via `POST /api/auth/staff/refresh`, and revoked via `POST /api/auth/staff/logout`. Run `DEV_STAFF_PASSWORD='password123' bun run db:seed-dev-staff` once to create `agent1@dev.local`, `agent2@dev.local`, `supervisor@dev.local`, and `admin@dev.local`.\n- **Wondr Customer** (`{{wondrAccessToken}}`): RS256 token issued by `POST {{coreBaseUrl}}/wondr/auth/login` (verified via JWKS).\n- **Guest Caller** (`{{guestToken}}`): issued by `POST /api/guest/session` (scoped to one `callUuid`).\n- **Call Signaling / Participant** (`{{callToken}}`): issued by `POST /api/calls` (caller) or refreshed via `POST /api/calls/:uuid/session`.\n- **Internal services**: SFU `/rooms` uses `X-API-Key: {{sfuApiKey}}`; Core Banking `/mb/**` uses `X-API-Key: {{coreApiKey}}` when configured.\n\n**Recommended End-to-End Flow:**\n1. **Auth & Guest Session** → **Staff Login (Agent / Supervisor / Admin)** (auto-saves `agentToken`/`agentRefreshToken`, `agentId`, `supervisorToken`/`supervisorRefreshToken`, `adminToken`/`adminRefreshToken`).\n2. **Wondr Core Simulator** → **Wondr Auth Login** (auto-saves `wondrAccessToken`, `wondrRefreshToken`) — or **Start Guest Session** (auto-saves `guestToken`).\n3. **Staff & Agents** → **Set My Availability** (`AVAILABLE`).\n4. **Calls · Caller** → **Start Call** (dispatches `QUEUED → RINGING`, auto-saves `callUuid` and `callToken`).\n5. **Calls · Agent & Supervisor** → **Answer Call** → **Hold / Resume Call** → **Verify Caller** / **List Caller Cards** / **Block Card** / **Report Fraud** → **End Call**.\n6. **Mini-Tickets · Staff** → **Create Ticket** (auto-saves `ticketNumber`) → **Update Ticket** (`IN_PROGRESS` / `WAITING_CUSTOMER` / `COMPLETED`) → **Customer Reply** / **Guest Lookup**.\n\nVariables default to `baseUrl=http://localhost:3000`, `coreBaseUrl=http://localhost:4000`, `sfuBaseUrl=http://localhost:4100`, `devStaffPassword=password123`.",
+    "description": "Complete Phase 1 + Phase 1.5 API collection for the In-App Call CS backend (`src/routes/`), SFU (`sfu/`), and Wondr Core Simulator (`core-sim/`).\n\nResponses follow `{ success: true, data, server_time }`; errors follow `{ success: false, error: { code, message, details? }, server_time, server_message? }`.\n\n**Authentication (Bearer JWTs — `Authorization: Bearer <token>`):**\n- **Staff** (`{{agentToken}}`, `{{supervisorToken}}`, `{{adminToken}}`): short-lived HS256 access JWT (`15m`) + rotating opaque refresh token (`7d`) issued by `POST /api/auth/staff/login`, rotated via `POST /api/auth/staff/refresh`, and revoked via `POST /api/auth/staff/logout`. Run `DEV_STAFF_PASSWORD='password123' bun run db:seed-dev-staff` once to create `agent1@dev.local`, `agent2@dev.local`, `supervisor@dev.local`, and `admin@dev.local`.\n- **Wondr Customer** (`{{wondrAccessToken}}`): RS256 token issued by `POST {{coreBaseUrl}}/wondr/auth/login` (verified via JWKS).\n- **Guest Caller** (`{{guestToken}}`): issued by `POST /api/guest/session` (scoped to one `callUuid`).\n- **Call Signaling / Participant** (`{{callToken}}`): issued by `POST /api/calls` (caller) or refreshed via `POST /api/calls/:uuid/session`.\n- **Internal services**: SFU `/rooms` uses `X-API-Key: {{sfuApiKey}}`; Core Banking `/mb/**` uses `X-API-Key: {{coreApiKey}}` when configured.\n\n**Recommended End-to-End Flow:**\n1. **Auth & Guest Session** → **Staff Login (Agent / Supervisor / Admin)** (auto-saves `agentToken`/`agentRefreshToken`, `agentId`, `supervisorToken`/`supervisorRefreshToken`, `adminToken`/`adminRefreshToken`).\n2. **Wondr Core Simulator** → **Wondr Auth Login** (auto-saves `wondrAccessToken`, `wondrRefreshToken`) — or **Start Guest Session** (auto-saves `guestToken`).\n3. **Staff & Agents** → **Set My Availability** (`AVAILABLE`).\n4. **Calls · Caller** → **Start Call** (dispatches `QUEUED → RINGING`, auto-saves `callUuid` and `callToken`).\n5. **Calls · Agent & Supervisor** → **Answer Call** → **Hold / Resume Call** → **Verify Caller** / **Check Transactions** / **Decide Transaction Check** / **List Caller Cards** / **Block Card** / **Report Fraud** → **End Call**.\n6. **Mini-Tickets · Staff** → **Create Ticket** (auto-saves `ticketNumber`) → **Update Ticket** (`IN_PROGRESS` / `WAITING_CUSTOMER` / `COMPLETED`) → **Customer Reply** / **Guest Lookup**.\n\nVariables default to `baseUrl=http://localhost:3000`, `coreBaseUrl=http://localhost:4000`, `sfuBaseUrl=http://localhost:4100`, `devStaffPassword=password123`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -1419,6 +1419,97 @@
           ]
         },
         {
+          "name": "Check Transactions",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"cardLast4\": \"0001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/transaction-check",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "transaction-check"
+              ]
+            },
+            "description": "Shows a `VERIFIED` guest's recent transactions to the assigned agent (`AGENT` only), needed before cards and fraud actions. Send either `accountNumber` or `cardLast4`; neither is stored or logged. Sample matches seeded `SIM-CIF-01`. A number that is not the caller's is one of the 3 failed attempts. Response (`Cache-Control: no-store`): `{ match, verificationStatus, attemptsLeft, transactions }`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Decide Transaction Check",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"confirmed\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/calls/{{callUuid}}/transaction-check/decision",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "calls",
+                "{{callUuid}}",
+                "transaction-check",
+                "decision"
+              ]
+            },
+            "description": "The agent's decision after **Check Transactions** (`AGENT` only). `true` opens cards and fraud actions for the rest of the call; `false` is one of the 3 failed attempts and needs a new lookup. `409 TRANSACTIONS_NOT_VIEWED` without a list first. Response: `{ transactionCheckPassed, verificationStatus, attemptsLeft }`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "List Caller Cards",
           "request": {
             "method": "GET",
@@ -1435,7 +1526,7 @@
                 "cards"
               ]
             },
-            "description": "Lists masked cards from Core Banking for a `LOGGED_IN` or `VERIFIED` caller (`AGENT` only). Auto-saves the first card's id to `cardId`."
+            "description": "Lists masked cards from Core Banking for a `LOGGED_IN` caller, or a `VERIFIED` guest who passed the transaction check (`409 TRANSACTION_CHECK_REQUIRED` otherwise; `AGENT` only). Auto-saves the first card's id to `cardId`."
           },
           "event": [
             {
@@ -3804,6 +3895,52 @@
                       "pm.test(\"200 OK\", () => pm.response.to.have.status(200));",
                       "const card = pm.response.json()?.[0];",
                       "if (card?.id) pm.collectionVariables.set(\"coreCardId\", String(card.id));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Look Up Customer Transactions",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"card_last4\": \"0001\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{coreBaseUrl}}/mb/customers/{{cif}}/transactions/lookup",
+                  "host": [
+                    "{{coreBaseUrl}}"
+                  ],
+                  "path": [
+                    "mb",
+                    "customers",
+                    "{{cif}}",
+                    "transactions",
+                    "lookup"
+                  ]
+                },
+                "description": "Recent transactions of a customer, found by exactly one of `account_number` or `card_last4`. Newest first, at most 10, from the last 90 days. `{ match: false }` when it is not this customer's. Refresh the sample dates with `bun run db:run db/08-transactions.sql`."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"200 OK\", () => pm.response.to.have.status(200));"
                     ]
                   }
                 }

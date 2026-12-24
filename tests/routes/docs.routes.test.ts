@@ -131,7 +131,7 @@ describe("OpenAPI spec & Swagger UI (/docs)", () => {
     const extraInSpec = [...specRoutes].filter((r) => !appRoutes.has(r)).sort();
     expect(missingInSpec).toEqual([]);
     expect(extraInSpec).toEqual([]);
-    expect(specRoutes.size).toBe(64);
+    expect(specRoutes.size).toBe(66);
   });
 
   test("serves Swagger UI, OpenAPI YAML, and static assets outside production", async () => {

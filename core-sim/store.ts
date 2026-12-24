@@ -17,6 +17,22 @@ export type CoreCardRecord = {
   accountNumber: string;
 };
 
+/** What the caller named: their account number, or the last 4 digits of one of their cards. */
+export type CoreTransactionKey = { accountNumber: string } | { cardLast4: string };
+
+export type CoreTransactionRecord = {
+  occurredAt: Date;
+  amount: number;
+  direction: "DEBIT" | "CREDIT";
+  type: string;
+  counterparty: string | null;
+};
+
+export type FindTransactionsOutcome =
+  | { outcome: "NOT_FOUND" }
+  | { outcome: "NO_MATCH" }
+  | { outcome: "MATCH"; transactions: CoreTransactionRecord[] };
+
 export type BlockCardOutcome =
   | { outcome: "BLOCKED"; blockRef: string; blockedAt: Date }
   | { outcome: "NOT_FOUND" }
@@ -57,6 +73,13 @@ export interface CoreStore {
     blockRef: string;
     now: Date;
   }): Promise<BlockCardOutcome>;
+  /** The CIF's accounts that match `key`, combined: their newest `limit` transactions at or after `since`. */
+  findRecentTransactions(input: {
+    cif: string;
+    key: CoreTransactionKey;
+    since: Date;
+    limit: number;
+  }): Promise<FindTransactionsOutcome>;
 
   // /wondr/auth/**
   findCustomerByPhone(phone: string): Promise<CoreLoginCustomer | null>;
@@ -90,6 +113,14 @@ type CardJoinRow = {
   MASKED_NUMBER: string;
   STATUS: string;
   ACCOUNT_NUMBER: string;
+};
+
+type TransactionRow = {
+  OCCURRED_AT: Date;
+  AMOUNT: number;
+  DIRECTION: "DEBIT" | "CREDIT";
+  TRANSACTION_TYPE: string;
+  COUNTERPARTY: string | null;
 };
 
 type BlockLockRow = {
@@ -149,7 +180,7 @@ async function withManualTx<T>(
   });
 }
 
-/** Oracle-backed CoreStore over CB_CUSTOMER, CB_ACCOUNT, CB_CARD, and CB_REFRESH_TOKEN. */
+/** Oracle-backed CoreStore over CB_CUSTOMER, CB_ACCOUNT, CB_CARD, CB_TRANSACTION, and CB_REFRESH_TOKEN. */
 export function makeOracleCoreStore(pool: oracledb.Pool): CoreStore {
   return {
     async ping() {
@@ -258,6 +289,54 @@ export function makeOracleCoreStore(pool: oracledb.Pool): CoreStore {
         );
         await conn.commit();
         return { outcome: "BLOCKED", blockRef, blockedAt: now };
+      });
+    },
+
+    async findRecentTransactions({ cif, key, since, limit }) {
+      return withConn(pool, async (conn) => {
+        const customerRes = await conn.execute<{ ID: number }>(
+          "SELECT id FROM CB_CUSTOMER WHERE cif_number = :cif",
+          { cif },
+          OBJECT_FORMAT,
+        );
+        const customerId = customerRes.rows?.[0]?.ID;
+        if (customerId === undefined) return { outcome: "NOT_FOUND" };
+
+        // Accounts first: joining CB_CARD to the transactions would repeat them for two cards with the same digits.
+        const byAccount = "accountNumber" in key;
+        const accountRes = await conn.execute<{ ID: number }>(
+          byAccount
+            ? "SELECT id FROM CB_ACCOUNT WHERE customer_id = :customerId AND account_number = :value"
+            : `SELECT a.id
+                 FROM CB_ACCOUNT a
+                WHERE a.customer_id = :customerId
+                  AND EXISTS (SELECT 1 FROM CB_CARD cd WHERE cd.account_id = a.id AND cd.last4 = :value)`,
+          { customerId, value: byAccount ? key.accountNumber : key.cardLast4 },
+          OBJECT_FORMAT,
+        );
+        const accountIds = (accountRes.rows ?? []).map((row) => row.ID);
+        if (accountIds.length === 0) return { outcome: "NO_MATCH" };
+
+        const names = accountIds.map((_, i) => `:account${i}`);
+        const res = await conn.execute<TransactionRow>(
+          `SELECT occurred_at, amount, direction, transaction_type, counterparty
+             FROM CB_TRANSACTION
+            WHERE account_id IN (${names.join(", ")}) AND occurred_at >= :since
+            ORDER BY occurred_at DESC, id DESC
+            FETCH FIRST :limit ROWS ONLY`,
+          { ...Object.fromEntries(accountIds.map((id, i) => [`account${i}`, id])), since, limit },
+          OBJECT_FORMAT,
+        );
+        return {
+          outcome: "MATCH",
+          transactions: (res.rows ?? []).map((row) => ({
+            occurredAt: row.OCCURRED_AT,
+            amount: row.AMOUNT,
+            direction: row.DIRECTION,
+            type: row.TRANSACTION_TYPE,
+            counterparty: row.COUNTERPARTY,
+          })),
+        };
       });
     },
 

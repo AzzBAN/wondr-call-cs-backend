@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Router } from "express";
 import type { Server } from "node:http";
 import { makeCallController, type CallController } from "../../src/controllers/call.controller";
-import { CallAlreadyEnded } from "../../src/entities/call/call.errors";
+import { CallAlreadyEnded, TransactionCheckRequired } from "../../src/entities/call/call.errors";
 import { makeCallRoutes } from "../../src/routes/call.routes";
 import { notFound } from "../../src/shared/app-error";
 import type { CallUseCases, StaffCallSummary } from "../../src/use-cases/call.use-cases";
@@ -24,6 +24,7 @@ const CALL: StaffCallSummary = {
   callReason: "GENERAL",
   verificationStatus: "UNVERIFIED",
   failedVerifications: 0,
+  transactionCheckPassed: false,
   verifiedBy: null,
   verifiedAt: null,
   agentId: 7,
@@ -87,7 +88,17 @@ const fakeUseCases: Pick<CallUseCases, keyof CallController> = {
     attemptsLeft: 3,
     customer: { id: 1, cif: "SIM-CIF-01", wondrUserId: "w-1", fullName: "Nadia", phone: "0812" },
   }),
-  listCallerCards: record("listCallerCards", []),
+  checkTransactions: record("checkTransactions", {
+    match: true,
+    verificationStatus: "VERIFIED" as const,
+    attemptsLeft: 3,
+    transactions: [{ occurredAt: T0, amount: 500000, direction: "DEBIT" as const, type: "TRANSFER", counterparty: "Rina Sari", accountNumber: "1234567890" }],
+  }),
+  decideTransactionCheck: record("decideTransactionCheck", { transactionCheckPassed: true, verificationStatus: "VERIFIED" as const, attemptsLeft: 3 }),
+  async listCallerCards({ uuid }) {
+    if (uuid === "SIM-CALL-VERIFIED") throw new TransactionCheckRequired();
+    return [];
+  },
   blockCard: record("blockCard", { cardId: 501, blockRef: "BLK-1", blockedAt: T0 }),
   reportFraud: record("reportFraud", CALL),
   cancelCallAsSupervisor: record("cancelCallAsSupervisor", { ...CALL, status: "CANCELLED" as const }),
@@ -353,6 +364,57 @@ describe("staff routes", () => {
       verificationStatus: "VERIFIED",
       attemptsLeft: 3,
       customer: { id: 1, cif: "SIM-CIF-01", fullName: "Nadia", phone: "0812", hasWondrAccount: true },
+    });
+  });
+
+  describe("transaction check", () => {
+    const CHECK = "/api/calls/SIM-CALL-03/transaction-check";
+
+    test("an account number may hold spaces and dashes; card digits pass as they are", async () => {
+      expect((await call("POST", CHECK, { as: "agent", body: { accountNumber: "1234 5678-90" } })).status).toBe(200);
+      expect(seen.at(-1)).toEqual(["checkTransactions", { agentId, uuid: "SIM-CALL-03", key: { accountNumber: "1234567890" } }]);
+      expect((await call("POST", CHECK, { as: "agent", body: { cardLast4: "0003" } })).status).toBe(200);
+      expect(seen.at(-1)).toEqual(["checkTransactions", { agentId, uuid: "SIM-CALL-03", key: { cardLast4: "0003" } }]);
+    });
+
+    test("anything but exactly one well-formed key is 400", async () => {
+      const before = seen.length;
+      const bad = [{}, { accountNumber: "1234567890", cardLast4: "0003" }, { cardLast4: "003" }, { accountNumber: "12a4" }, { accountNumber: " - " }, { accountNumber: "1".repeat(21) }];
+      for (const body of bad) expect((await call("POST", CHECK, { as: "agent", body })).status).toBe(400);
+      for (const body of [{}, { confirmed: "yes" }]) expect((await call("POST", `${CHECK}/decision`, { as: "agent", body })).status).toBe(400);
+      expect(seen.length).toBe(before);
+    });
+
+    test("the answer holds only what the agent needs and is never cached", async () => {
+      const { body, headers } = await call("POST", CHECK, { as: "agent", body: { cardLast4: "0003" } });
+      expect(headers.get("cache-control")).toBe("no-store");
+      expect(body.data).toEqual({
+        match: true,
+        verificationStatus: "VERIFIED",
+        attemptsLeft: 3,
+        transactions: [{ occurredAt: T0.toISOString(), amount: 500000, direction: "DEBIT", type: "TRANSFER", counterparty: "Rina Sari" }],
+      });
+    });
+
+    test("the decision", async () => {
+      const { status, body, headers } = await call("POST", `${CHECK}/decision`, { as: "agent", body: { confirmed: true } });
+      expect(status).toBe(200);
+      expect(headers.get("cache-control")).toBe("no-store");
+      expect(seen.at(-1)).toEqual(["decideTransactionCheck", { agentId, uuid: "SIM-CALL-03", confirmed: true }]);
+      expect(body.data).toEqual({ transactionCheckPassed: true, verificationStatus: "VERIFIED", attemptsLeft: 3 });
+    });
+
+    test("cards without the check are 409 TRANSACTION_CHECK_REQUIRED", async () => {
+      const { status, body } = await call("GET", "/api/calls/SIM-CALL-VERIFIED/cards", { as: "agent" });
+      expect(status).toBe(409);
+      expect(body.error.code).toBe("TRANSACTION_CHECK_REQUIRED");
+    });
+
+    test("staff see whether the check passed, the caller does not", async () => {
+      expect((await call("GET", "/api/calls/SIM-CALL-03", { as: "agent" })).body.data.transactionCheckPassed).toBe(false);
+      const own = await call("POST", "/api/calls/SIM-CALL-03/hang-up", { as: "guest" });
+      expect(own.status).toBe(200);
+      expect(own.body.data).not.toHaveProperty("transactionCheckPassed");
     });
   });
 

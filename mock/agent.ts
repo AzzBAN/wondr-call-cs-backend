@@ -16,6 +16,7 @@ import {
   type VoiceStats,
 } from "./shared/api";
 import { makeLocationMap, type CallerLocationEvent } from "./location-map";
+import { isFreshTransaction, verificationStep, type VerificationStep } from "./verification-steps";
 
 // =============================================================================
 // Backend DTO types (mirrors src/controllers/*.dto.ts JSON shapes)
@@ -86,6 +87,7 @@ type CallDto = {
   callReason: CallReason;
   verificationStatus: VerificationStatus;
   failedVerifications: number;
+  transactionCheckPassed: boolean;
   verifiedBy: number | null;
   verifiedAt: string | null;
   agentId: number | null;
@@ -118,6 +120,16 @@ type CallEventDto = {
   detail: string | null;
   occurredAt: string;
 };
+
+type TransactionDto = {
+  occurredAt: string;
+  amount: number;
+  direction: "DEBIT" | "CREDIT";
+  type: string;
+  counterparty: string | null;
+};
+type TransactionCheckDto = { match: boolean; verificationStatus: VerificationStatus; attemptsLeft: number; transactions: TransactionDto[] | null };
+type TransactionDecisionDto = { transactionCheckPassed: boolean; verificationStatus: VerificationStatus; attemptsLeft: number };
 
 type VerificationDto = {
   match: boolean;
@@ -313,6 +325,12 @@ const state = {
   holdBusy: false,
   holdTimer: null as ReturnType<typeof setInterval> | null,
   activeCards: [] as CardDto[],
+  /** A transaction lookup or decision is on its way. */
+  transactionBusy: false,
+  /** The call the verification panel was last drawn for; another call starts it empty. */
+  verificationCallUuid: null as string | null,
+  /** The caller's recent transactions while the agent decides. In memory only, never logged. */
+  transactions: null as TransactionDto[] | null,
   callElapsedTimer: null as ReturnType<typeof setInterval> | null,
 
   selectedTicketNo: null as string | null,
@@ -1518,6 +1536,7 @@ function renderActiveCallPanel(): void {
     refreshEventsBtn.disabled = true;
     byId("cust360Empty").classList.remove("hidden");
     byId("cust360Body").classList.add("hidden");
+    startVerificationPanelFor(null);
     byId("verifStatusBadge").className = "badge";
     byId("verifStatusBadge").textContent = "—";
     byId("callEventsList").innerHTML = `<div class="small muted">No call selected.</div>`;
@@ -1565,6 +1584,7 @@ function renderActiveCallPanel(): void {
 function renderCustomer360Panel(call: CallDto): void {
   byId("cust360Empty").classList.add("hidden");
   byId("cust360Body").classList.remove("hidden");
+  startVerificationPanelFor(call.uuid);
 
   const verifBadge = byId("verifStatusBadge");
   verifBadge.textContent = call.verificationStatus;
@@ -1592,35 +1612,68 @@ function renderCustomer360Panel(call: CallDto): void {
     ctxCard.classList.add("hidden");
   }
 
-  const verifyPanel = byId("verifyGuestPanel");
-  const failedBanner = byId("verifyFailedBanner");
-  const actionsPanel = byId("protectiveActionsPanel");
   const ongoing = call.status === "ONGOING";
+  const step = verificationStep(call);
+  const actionsOpen = step === "OPEN" || step === "ACTIONS";
+  const attemptsText = `Attempts left: ${Math.max(0, 3 - call.failedVerifications)} of 3`;
 
-  const isGuestUnverified = call.callerType === "GUEST" && call.verificationStatus === "UNVERIFIED";
-  const isFailed = call.verificationStatus === "FAILED";
-  const isVerified = call.verificationStatus === "LOGGED_IN" || call.verificationStatus === "VERIFIED";
-
-  verifyPanel.classList.toggle("hidden", !isGuestUnverified);
-  failedBanner.classList.toggle("hidden", !isFailed);
+  renderVerificationSteps(step);
+  byId("verifyGuestPanel").classList.toggle("hidden", step !== "IDENTITY");
+  byId("transactionCheckPanel").classList.toggle("hidden", step !== "TRANSACTIONS");
+  byId("verifyFailedBanner").classList.toggle("hidden", step !== "LOCKED");
+  byId("protectiveActionsPanel").classList.toggle("hidden", !actionsOpen);
   // The backend refuses a ticket for an answered call until the caller is known (409 CALLER_NOT_VERIFIED).
-  setTicketNeedsVerification(!isVerified);
-  actionsPanel.classList.toggle("hidden", !isVerified);
+  // The three questions are enough: tickets do not need the transaction check.
+  setTicketNeedsVerification(step === "IDENTITY" || step === "LOCKED");
 
-  if (isGuestUnverified) {
-    const attemptsLeft = Math.max(0, 3 - call.failedVerifications);
-    byId("verifyAttemptsText").textContent = `(Attempts left: ${attemptsLeft}/3)`;
+  if (step !== "TRANSACTIONS" || !ongoing) state.transactions = null;
+  byId("txAttemptsText").textContent = attemptsText;
+  renderTransactionCheck(ongoing); // in every step: it also empties the hidden table
+
+  if (step === "IDENTITY") {
+    byId("verifyAttemptsText").textContent = attemptsText;
+    byId("verifyEmergencyHint").classList.toggle("hidden", !isPriorityCallReason(call.callReason));
     const phoneInput = byId<HTMLInputElement>("verifyPhone");
     if (!phoneInput.value && call.guestPhone) phoneInput.value = call.guestPhone;
     byId<HTMLButtonElement>("verifySubmitBtn").disabled = !ongoing;
   }
 
-  if (isVerified) {
-    byId("verifiedModeLabel").textContent = call.verificationStatus;
+  if (actionsOpen) {
+    byId("actionsOpenText").innerHTML =
+      step === "OPEN"
+        ? "<strong>Logged in to wondr.</strong> No checks needed: card and fraud actions are open."
+        : "<strong>Identity and transactions confirmed.</strong> Card and fraud actions are open for the rest of this call.";
     byId<HTMLButtonElement>("loadCardsBtn").disabled = !ongoing;
     byId<HTMLButtonElement>("fraudSubmitBtn").disabled = !ongoing;
     renderCardsTable(ongoing);
   }
+}
+
+/** The verification part of the panel belongs to one call: for another one (or none), nothing typed or shown remains. */
+function startVerificationPanelFor(callUuid: string | null): void {
+  if (state.verificationCallUuid === callUuid) return;
+  state.verificationCallUuid = callUuid;
+  state.transactions = null;
+  byId<HTMLFormElement>("verifyGuestForm").reset();
+  byId<HTMLFormElement>("txLookupForm").reset();
+  byId<HTMLFormElement>("fraudReportForm").reset();
+  renderTransactionKeyInput();
+  renderTransactionCheck(false);
+  for (const id of ["verifyResultBox", "txResultBox", "cardBlockBanner"]) byId(id).classList.add("hidden");
+}
+
+/** Guests see where they are in the three steps; a logged-in caller has none. */
+function renderVerificationSteps(step: VerificationStep): void {
+  byId("verificationSteps").classList.toggle("hidden", step === "OPEN");
+  const current = { OPEN: -1, IDENTITY: 0, TRANSACTIONS: 1, ACTIONS: 2, LOCKED: -1 }[step];
+  ["stepIdentity", "stepTransactions", "stepActions"].forEach((id, i) => {
+    const item = byId(id);
+    const itemState = i === current ? "current" : i < current ? "done" : "locked";
+    item.dataset.state = itemState;
+    if (itemState === "current") item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+    item.querySelector(".step-mark")!.textContent = itemState === "done" ? "✓" : itemState === "locked" ? "🔒" : String(i + 1);
+  });
 }
 
 /** Locks the follow-up ticket form while the active call's caller is still unverified. */
@@ -1756,6 +1809,110 @@ async function handleVerifyGuest(ev: Event): Promise<void> {
   } finally {
     btn.disabled = state.activeCall?.status !== "ONGOING";
   }
+}
+
+// ---- Transaction check (step 2, guests only)
+
+const transactionKeyKind = (): "ACCOUNT" | "CARD" =>
+  document.querySelector<HTMLInputElement>('input[name="txKeyKind"]:checked')?.value === "CARD" ? "CARD" : "ACCOUNT";
+
+/** The one input takes an account number or 4 card digits, depending on the choice above it. */
+function renderTransactionKeyInput(): void {
+  const card = transactionKeyKind() === "CARD";
+  const input = byId<HTMLInputElement>("txKeyInput");
+  const label = card ? "Card last 4 digits" : "Account number";
+  input.placeholder = label;
+  input.setAttribute("aria-label", label);
+  input.maxLength = card ? 4 : 30;
+}
+
+const fmtRupiah = (amount: number): string => `Rp${new Intl.NumberFormat("id-ID").format(amount)}`;
+
+function renderTransactionCheck(ongoing: boolean): void {
+  byId<HTMLButtonElement>("txLookupBtn").disabled = !ongoing || state.transactionBusy;
+  byId<HTMLButtonElement>("txConfirmBtn").disabled = !ongoing || state.transactionBusy;
+  byId<HTMLButtonElement>("txRejectBtn").disabled = !ongoing || state.transactionBusy;
+
+  const list = state.transactions;
+  byId("txListPanel").classList.toggle("hidden", list === null);
+  byId("txAskHint").classList.toggle("hidden", !list?.length);
+  byId("txTableWrap").classList.toggle("hidden", !list?.length);
+  byId("txEmptyNote").classList.toggle("hidden", list?.length !== 0);
+  const now = new Date();
+  byId("txTbody").innerHTML = (list ?? [])
+    .map((t) => {
+      const fresh = isFreshTransaction(t.occurredAt, now)
+        ? `<div><span class="badge badge-amber">Under 24 hours: ask about an older one</span></div>`
+        : "";
+      return `<tr>
+        <td class="mono small">${escapeHtml(fmtDateTime(t.occurredAt))}${fresh}</td>
+        <td>${escapeHtml(t.type)}</td>
+        <td class="mono">${escapeHtml(fmtRupiah(t.amount))} ${t.direction === "DEBIT" ? "out" : "in"}</td>
+        <td>${escapeHtml(t.counterparty ?? "—")}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function showTransactionResult(variant: "success" | "danger", text: string): void {
+  const box = byId("txResultBox");
+  box.className = `alert-box alert-${variant}`;
+  box.textContent = text;
+}
+
+/**
+ * One request of the transaction check. The agent may be on another call by the time it answers: then nothing of
+ * it is shown. The call is loaded again afterwards, because its status, attempts and step may have changed.
+ */
+async function runTransactionStep<T>(path: string, body: unknown, onAnswer: (answer: T) => void): Promise<void> {
+  const uuid = state.activeCall?.uuid;
+  if (!uuid || state.transactionBusy) return;
+  const stillHere = () => state.activeCall?.uuid === uuid;
+  state.transactionBusy = true;
+  byId("txResultBox").classList.add("hidden");
+  renderTransactionCheck(true);
+
+  try {
+    const answer = await staffApi<T>(`/api/calls/${encodeURIComponent(uuid)}/${path}`, { method: "POST", body });
+    if (stillHere()) onAnswer(answer);
+  } catch (err) {
+    if (stillHere()) showTransactionResult("danger", errorMessage(err));
+  }
+  try {
+    const fresh = await staffApi<CallDto>(`/api/calls/${encodeURIComponent(uuid)}`);
+    if (stillHere()) state.activeCall = fresh;
+  } catch {
+    // The call_state event brings the same data.
+  }
+  state.transactionBusy = false;
+  renderActiveCallPanel();
+  void refreshActiveCallEvents();
+}
+
+function reportFailedAttempt(res: { verificationStatus: VerificationStatus; attemptsLeft: number }, text: string): void {
+  if (res.verificationStatus === "FAILED") showToast("Verification LOCKED (FAILED) after 3 attempts — Supervisor alerted!", "danger");
+  else showTransactionResult("danger", `${text} Attempts left: ${res.attemptsLeft} of 3.`);
+}
+
+async function handleTransactionLookup(ev: Event): Promise<void> {
+  ev.preventDefault();
+  const kind = transactionKeyKind();
+  const value = byId<HTMLInputElement>("txKeyInput").value.trim();
+  state.transactions = null; // an earlier list must not be decided on after a new lookup
+  await runTransactionStep<TransactionCheckDto>("transaction-check", kind === "CARD" ? { cardLast4: value } : { accountNumber: value }, (res) => {
+    state.transactions = res.transactions;
+    addLog("Transaction check", { match: res.match, attemptsLeft: res.attemptsLeft, count: res.transactions?.length ?? 0 });
+    if (!res.match) reportFailedAttempt(res, `This ${kind === "CARD" ? "card" : "account number"} is not the caller's.`);
+  });
+}
+
+async function handleTransactionDecision(confirmed: boolean): Promise<void> {
+  await runTransactionStep<TransactionDecisionDto>("transaction-check/decision", { confirmed }, (res) => {
+    state.transactions = null;
+    addLog("Transaction check decision", res);
+    if (res.transactionCheckPassed) showToast("Transactions confirmed: card and fraud actions are open");
+    else reportFailedAttempt(res, "The caller did not know the transactions. Look them up again to retry.");
+  });
 }
 
 async function handleLoadCards(): Promise<void> {
@@ -3006,6 +3163,22 @@ function wireEvents(): void {
     byId<HTMLInputElement>("verifyMotherName").value = "Ibu Simulasi 3";
   });
   byId("verifyGuestForm").addEventListener("submit", (e) => void handleVerifyGuest(e));
+
+  // Transaction check. Account numbers in the seed are random, so the demo button fills the card digits.
+  document.querySelectorAll<HTMLInputElement>('input[name="txKeyKind"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      byId<HTMLInputElement>("txKeyInput").value = "";
+      renderTransactionKeyInput();
+    });
+  });
+  byId("fillCard0003Btn").addEventListener("click", () => {
+    document.querySelector<HTMLInputElement>('input[name="txKeyKind"][value="CARD"]')!.checked = true;
+    renderTransactionKeyInput();
+    byId<HTMLInputElement>("txKeyInput").value = "0003";
+  });
+  byId("txLookupForm").addEventListener("submit", (e) => void handleTransactionLookup(e));
+  byId("txConfirmBtn").addEventListener("click", () => void handleTransactionDecision(true));
+  byId("txRejectBtn").addEventListener("click", () => void handleTransactionDecision(false));
   byId("loadCardsBtn").addEventListener("click", () => void handleLoadCards());
   byId("fraudReportForm").addEventListener("submit", (e) => void handleReportFraud(e));
 

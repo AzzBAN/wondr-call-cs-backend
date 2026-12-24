@@ -122,7 +122,7 @@ Integrasi disimulasikan di database group dengan data `SIM`, tanpa API atau data
 5. **Manajemen agent:** akun agent dan status `OFFLINE`, `AVAILABLE`, `BUSY`, `AWAY` (`STAFF_USER`, `AGENT`).
 6. **Distribusi otomatis:** panggilan diberikan ke agent `AVAILABLE` yang paling lama idle (`AGENT.status_changed_at`).
 7. **Verifikasi nasabah:** tanggal lahir dan nama ibu kandung dicocokkan di core banking; sistem CS hanya menyimpan hasilnya (`CB_CUSTOMER`, `CALL_SESSION.verification_status`).
-8. **Blokir kartu:** agent meneruskan permintaan blokir ke core banking setelah penelepon terverifikasi (`CB_ACCOUNT`, `CB_CARD`).
+8. **Blokir kartu:** agent meneruskan permintaan blokir ke core banking setelah penelepon terverifikasi (`CB_ACCOUNT`, `CB_CARD`). Untuk tamu, agent juga harus mencocokkan transaksi terakhir penelepon sebelum blokir kartu atau lapor fraud (`CB_TRANSACTION`).
 9. **Status panggilan:** `QUEUED` → `RINGING` → `ONGOING` → `ENDED`, atau berakhir `MISSED`, `CANCELLED`, `FAILED` (`CALL_SESSION`).
 10. **Riwayat dan audit trail:** setiap perubahan status, verifikasi, dan aksi kartu dicatat (`CALL_EVENT`).
 

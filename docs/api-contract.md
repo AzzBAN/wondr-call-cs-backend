@@ -76,9 +76,11 @@ export interface Page<T> {
 | `409` | `CALL_ALREADY_ON_HOLD` | Call is already on hold |
 | `409` | `CALL_NOT_ON_HOLD` | Call is not on hold |
 | `409` | `CALL_ALREADY_ENDED` | Caller shared a location for a call that is over (`ENDED`, `CANCELLED`, `MISSED`, `FAILED`) |
-| `409` | `VERIFICATION_NOT_REQUIRED` | Caller is already `LOGGED_IN` or `VERIFIED` |
-| `409` | `VERIFICATION_LIMIT_REACHED` | Guest already failed verification 3 times (`verificationStatus === "FAILED"`) |
-| `409` | `CALLER_NOT_VERIFIED` | Agent attempted card listing, card block, or fraud report on an `UNVERIFIED` / `FAILED` guest |
+| `409` | `VERIFICATION_NOT_REQUIRED` | Caller is already `LOGGED_IN` or `VERIFIED`; for the transaction check: `LOGGED_IN`, or the check already passed |
+| `409` | `VERIFICATION_LIMIT_REACHED` | Guest already failed 3 times on this call, in any verification step (`verificationStatus === "FAILED"`) |
+| `409` | `CALLER_NOT_VERIFIED` | Agent attempted card listing, card block, or fraud report on an `UNVERIFIED` / `FAILED` guest, or a transaction check on an `UNVERIFIED` guest |
+| `409` | `TRANSACTION_CHECK_REQUIRED` | Agent attempted card listing, card block, or fraud report for a `VERIFIED` guest who has not passed the transaction check |
+| `409` | `TRANSACTIONS_NOT_VIEWED` | Transaction check decision without a transaction list first (also after a "doesn't match") |
 | `409` | `INVALID_TICKET_INPUT` | Invalid ticket field or missing phone on callback request |
 | `409` | `INVALID_TICKET_TRANSITION` | Illegal ticket status transition |
 | `409` | `TICKET_CLOSED` | Attempted to mutate a `COMPLETED` or `CANCELLED` ticket |
@@ -202,9 +204,11 @@ Also available on `core-sim`: `POST /wondr/auth/refresh` (`{ refresh_token, devi
 | `POST` | `/api/calls/:uuid/resume` | `AGENT` | `200` | — | `StaffCall` *(commits `HOLD_ENDED` first, then resumes SFU consumers; idempotent retry safe after `502`)* |
 | `PUT` | `/api/calls/:uuid/notes` | `AGENT` | `200` | `{ notes }` | `StaffCall` |
 | `POST` | `/api/calls/:uuid/verify` | `AGENT` | `200` | `{ phone, birthDate, motherMaidenName }` | `VerificationResponse` |
-| `GET` | `/api/calls/:uuid/cards` | `AGENT` *(caller must be `LOGGED_IN`/`VERIFIED`)* | `200` | — | `Card[]` |
-| `POST` | `/api/calls/:uuid/cards/:cardId/block` | `AGENT` *(caller must be `LOGGED_IN`/`VERIFIED`)* | `200` | `{ reason }` | `CardBlockedResponse` |
-| `POST` | `/api/calls/:uuid/fraud-report` | `AGENT` *(caller must be `LOGGED_IN`/`VERIFIED`)* | `200` | `{ summary }` | `StaffCall` |
+| `POST` | `/api/calls/:uuid/transaction-check` | `AGENT` *(guest must be `VERIFIED`)* | `200` | `{ accountNumber }` or `{ cardLast4 }` | `TransactionCheckResponse` *(`no-store`)* |
+| `POST` | `/api/calls/:uuid/transaction-check/decision` | `AGENT` | `200` | `{ confirmed }` | `TransactionDecisionResponse` *(`no-store`)* |
+| `GET` | `/api/calls/:uuid/cards` | `AGENT` *(caller must be `LOGGED_IN`, or a `VERIFIED` guest who passed the transaction check)* | `200` | — | `Card[]` |
+| `POST` | `/api/calls/:uuid/cards/:cardId/block` | `AGENT` *(caller must be `LOGGED_IN`, or a `VERIFIED` guest who passed the transaction check)* | `200` | `{ reason }` | `CardBlockedResponse` |
+| `POST` | `/api/calls/:uuid/fraud-report` | `AGENT` *(caller must be `LOGGED_IN`, or a `VERIFIED` guest who passed the transaction check)* | `200` | `{ summary }` | `StaffCall` |
 | `POST` | `/api/calls/:uuid/cancel-queued` | `SUPERVISOR` | `200` | — | `StaffCall` |
 
 ### 4.6 Customer Self-Service (`/api/me`) — Logged-In wondr Customer Only
@@ -379,7 +383,8 @@ const callSocket = io(API_BASE, {
   - `QUEUED` → `RINGING` → `ONGOING` → `ENDED`
   - Terminal non-completed states: `CANCELLED` (caller or supervisor cancelled before answer), `MISSED` (queue timeout: 180s emergency / 300s standard), `FAILED` (media/signaling failed past 45s reconnect grace or agent forced offline with `endActiveCall: true`).
 - **One Active Call Rule:** A customer or guest device can have at most 1 active (`QUEUED`/`RINGING`/`ONGOING`) call.
-- **Guest Verification:** Guests start `UNVERIFIED` (logged-in customers start `LOGGED_IN`). Agents can call `POST /api/calls/:uuid/verify` up to **3 attempts**; after 3 failures `verificationStatus` becomes `FAILED`. Protective actions (`GET .../cards`, `POST .../block`, `POST .../fraud-report`) require `LOGGED_IN` or `VERIFIED`.
+- **Guest Verification:** Guests start `UNVERIFIED` (logged-in customers start `LOGGED_IN`). Agents can call `POST /api/calls/:uuid/verify` up to **3 attempts**; after 3 failures `verificationStatus` becomes `FAILED`. Protective actions (`GET .../cards`, `POST .../block`, `POST .../fraud-report`) require `LOGGED_IN`, or `VERIFIED` plus the transaction check. Tickets need only `VERIFIED`.
+- **Transaction Check (guests only):** before card and fraud actions, whatever the `callReason`, the agent sends the account number or a card's last 4 digits to `POST .../transaction-check`, asks the caller about the returned transactions, and sends `{ confirmed }` to `POST .../transaction-check/decision`. Failures share the 3 attempts above. `transactionCheckPassed` on `StaffCall` says whether it passed. The list is never stored, so after a page reload the agent looks it up again. Audit events: `TRANSACTIONS_VIEWED` (`via=CARD;count=3`), `TRANSACTIONS_CONFIRMED`; `VERIFICATION_FAILED` ends with `step=IDENTITY`, `LOOKUP` or `TRANSACTIONS`.
 
 ### 6.2 Agent Availability
 - **Manual transitions** (`PUT /api/staff/me/availability`): `OFFLINE`, `AVAILABLE`, `AWAY`.
@@ -533,6 +538,7 @@ export interface StaffCall {
   callReason: CallReason;
   verificationStatus: VerificationStatus;
   failedVerifications: number;
+  transactionCheckPassed: boolean;
   verifiedBy: number | null;
   verifiedAt: string | null;
   agentId: number | null;
@@ -560,6 +566,27 @@ export interface VerificationResponse {
   verificationStatus: VerificationStatus;
   attemptsLeft: number;
   customer: Customer | null;
+}
+
+export interface Transaction {
+  occurredAt: string;
+  amount: number;
+  direction: "DEBIT" | "CREDIT";
+  type: string;
+  counterparty: string | null;
+}
+
+export interface TransactionCheckResponse {
+  match: boolean;
+  verificationStatus: VerificationStatus;
+  attemptsLeft: number;
+  transactions: Transaction[] | null;
+}
+
+export interface TransactionDecisionResponse {
+  transactionCheckPassed: boolean;
+  verificationStatus: VerificationStatus;
+  attemptsLeft: number;
 }
 
 export interface Card {

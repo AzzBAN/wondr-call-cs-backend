@@ -1,9 +1,11 @@
 -- 00 Hapus semua tabel tambahan dari db/migrations/ (V2 dst.) sebelum database dibangun ulang
 -- Dipanggil di baris pertama 00-run-all.sql. Tanpa ini DROP TABLE di 01-ddl.sql gagal dengan ORA-02449,
--- karena tabel tambahan punya foreign key ke CALL_SESSION, AGENT, CUSTOMER, STAFF_USER.
+-- karena tabel tambahan punya foreign key ke CALL_SESSION, AGENT, CUSTOMER, STAFF_USER, CB_ACCOUNT.
 -- Urutan: child dulu. Kolom, constraint, dan index tambahan pada tabel dasar ikut hilang saat tabelnya di-drop.
 -- Riwayat migrasi ikut dihapus; sesudah 00-run-all.sql jalankan `bun run db:migrate` (V1 akan di-baseline lagi).
 -- Aman dijalankan di database kosong.
+
+DROP TABLE IF EXISTS CB_TRANSACTION PURGE;
 
 DROP TABLE IF EXISTS TICKET_EVENT PURGE;
 

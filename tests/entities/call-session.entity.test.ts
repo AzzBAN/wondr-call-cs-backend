@@ -9,6 +9,8 @@ import {
   CallNotOnHold,
   InvalidCallInput,
   InvalidCallTransition,
+  TransactionCheckRequired,
+  TransactionsNotViewed,
   VerificationLimitReached,
   VerificationNotRequired,
 } from "../../src/entities/call/call.errors";
@@ -28,6 +30,23 @@ function ongoingGuest() {
   const call = guestCall();
   call.ring(AGENT, at(1));
   call.answer(AGENT, at(5));
+  call.pullEvents();
+  return call;
+}
+
+/** A guest who passed the three questions but not the transaction check. */
+function verifiedGuest() {
+  const call = ongoingGuest();
+  call.recordVerificationSuccess(AGENT, 42, at(30));
+  call.pullEvents();
+  return call;
+}
+
+/** A guest who passed the transaction check too, so card and fraud actions are open. */
+function checkedGuest() {
+  const call = verifiedGuest();
+  call.recordTransactionsViewed(AGENT, { via: "CARD", count: 3 }, at(35));
+  call.recordTransactionDecision(AGENT, true, at(36));
   call.pullEvents();
   return call;
 }
@@ -173,9 +192,9 @@ describe("guest verification (spec §8, rule #6)", () => {
     expect(call.failedVerificationCount).toBe(3);
     expect(() => call.assertCanVerify(AGENT)).toThrow(VerificationLimitReached);
     expect(call.pullEvents().map((e) => e.detail)).toEqual([
-      "attempt 1 of 3",
-      "attempt 2 of 3",
-      "attempt 3 of 3",
+      "attempt 1 of 3;step=IDENTITY",
+      "attempt 2 of 3;step=IDENTITY",
+      "attempt 3 of 3;step=IDENTITY",
     ]);
   });
 
@@ -210,17 +229,14 @@ describe("protective actions (spec rules #7, #9)", () => {
   });
 
   test("verified guest can block a card; the event carries refs, not card numbers", () => {
-    const call = ongoingGuest();
-    call.recordVerificationSuccess(AGENT, 42, at(30));
-    call.pullEvents();
+    const call = checkedGuest();
     call.recordCardBlocked(AGENT, { last4: "1234", reason: "LOST", blockRef: "BLK-123" }, at(40));
     const [event] = call.pullEvents();
     expect(event).toMatchObject({ type: "CARD_BLOCKED", detail: "last4=1234;reason=LOST;core_ref=BLK-123" });
   });
 
   test("only the last four digits of a card may be recorded", () => {
-    const call = ongoingGuest();
-    call.recordVerificationSuccess(AGENT, 42, at(30));
+    const call = checkedGuest();
     expect(() => call.recordCardBlocked(AGENT, { last4: "5264123412341234", reason: "LOST", blockRef: "BLK-1" }, at(40))).toThrow(InvalidCallInput);
   });
 
@@ -231,6 +247,116 @@ describe("protective actions (spec rules #7, #9)", () => {
     call.pullEvents();
     call.recordFraudReported(AGENT, "Unknown transfer reported by caller", at(10));
     expect(eventTypes(call)).toEqual(["FRAUD_REPORTED"]);
+  });
+});
+
+describe("transaction check", () => {
+  const VIEW = { via: "CARD", count: 3 } as const;
+
+  test("a verified guest needs the check for cards and fraud", () => {
+    const call = verifiedGuest();
+    const refused = () => {
+      for (const action of ["BLOCK_CARD", "REPORT_FRAUD"] as const) expect(() => call.assertCanPerform(AGENT, action)).toThrow(TransactionCheckRequired);
+    };
+    refused();
+    call.recordTransactionsViewed(AGENT, VIEW, at(40));
+    refused();
+    expect(call.transactionCheckPassed).toBe(false);
+
+    call.recordTransactionDecision(AGENT, true, at(50));
+    expect(() => call.assertCanPerform(AGENT, "BLOCK_CARD")).not.toThrow();
+    expect(() => call.assertCanPerform(AGENT, "REPORT_FRAUD")).not.toThrow();
+    expect(call.transactionCheckPassed).toBe(true);
+    expect(call.snapshot()).toMatchObject({ transactionsViewedAt: at(40), transactionsConfirmedAt: at(50) });
+  });
+
+  test("the call reason does not matter", () => {
+    const call = CallSession.startGuest({ deviceId: "dev-3", callReason: "GENERAL", now: T0 });
+    call.ring(AGENT, at(1));
+    call.answer(AGENT, at(5));
+    call.recordVerificationSuccess(AGENT, 42, at(30));
+    expect(() => call.assertCanPerform(AGENT, "BLOCK_CARD")).toThrow(TransactionCheckRequired);
+  });
+
+  test("a logged-in caller needs no check", () => {
+    const call = authCall();
+    call.ring(AGENT, at(1));
+    call.answer(AGENT, at(5));
+    expect(() => call.assertCanPerform(AGENT, "BLOCK_CARD")).not.toThrow();
+    expect(() => call.assertCanCheckTransactions(AGENT)).toThrow(VerificationNotRequired);
+  });
+
+  test("tickets need only the three questions", () => {
+    expect(() => verifiedGuest().assertCanCreateStaffTicket()).not.toThrow();
+  });
+
+  test("events carry no values", () => {
+    const call = verifiedGuest();
+    call.recordTransactionsViewed(AGENT, VIEW, at(40));
+    call.recordTransactionDecision(AGENT, true, at(50));
+    expect(call.pullEvents()).toEqual([
+      { type: "TRANSACTIONS_VIEWED", actor: { type: "AGENT", id: AGENT }, detail: "via=CARD;count=3", occurredAt: at(40) },
+      { type: "TRANSACTIONS_CONFIRMED", actor: { type: "AGENT", id: AGENT }, detail: null, occurredAt: at(50) },
+    ]);
+  });
+
+  test("failures share one limit", () => {
+    const call = ongoingGuest();
+    call.recordVerificationFailure(AGENT, at(10));
+    call.recordVerificationSuccess(AGENT, 42, at(20));
+    call.recordTransactionLookupFailure(AGENT, at(30));
+    expect(call.verificationStatus).toBe("VERIFIED");
+    call.recordTransactionsViewed(AGENT, VIEW, at(40));
+    call.recordTransactionDecision(AGENT, false, at(50));
+
+    expect(call.verificationStatus).toBe("FAILED");
+    expect(call.failedVerificationCount).toBe(3);
+    expect(call.pullEvents().filter((e) => e.type === "VERIFICATION_FAILED").map((e) => e.detail)).toEqual([
+      "attempt 1 of 3;step=IDENTITY",
+      "attempt 2 of 3;step=LOOKUP",
+      "attempt 3 of 3;step=TRANSACTIONS",
+    ]);
+    expect(() => call.assertCanCheckTransactions(AGENT)).toThrow(VerificationLimitReached);
+    expect(() => call.assertCanPerform(AGENT, "BLOCK_CARD")).toThrow(CallerNotVerified);
+    expect(() => call.assertCanCreateStaffTicket()).toThrow(CallerNotVerified);
+  });
+
+  test("a decision needs a list", () => {
+    const call = verifiedGuest();
+    const decide = () => call.recordTransactionDecision(AGENT, true, at(60));
+    expect(decide).toThrow(TransactionsNotViewed);
+
+    call.recordTransactionsViewed(AGENT, VIEW, at(40));
+    call.recordTransactionDecision(AGENT, false, at(45));
+    expect(decide).toThrow(TransactionsNotViewed);
+
+    call.recordTransactionsViewed(AGENT, VIEW, at(50));
+    call.recordTransactionLookupFailure(AGENT, at(55));
+    expect(decide).toThrow(TransactionsNotViewed);
+    expect(call.transactionCheckPassed).toBe(false);
+  });
+
+  test("who and when", () => {
+    expect(() => ongoingGuest().assertCanCheckTransactions(AGENT)).toThrow(CallerNotVerified);
+    expect(() => verifiedGuest().assertCanCheckTransactions(OTHER_AGENT)).toThrow(AgentNotAssigned);
+
+    const ended = verifiedGuest();
+    ended.endByCaller(at(60));
+    expect(() => ended.assertCanCheckTransactions(AGENT)).toThrow(CallNotOngoing);
+
+    const confirmed = verifiedGuest();
+    confirmed.recordTransactionsViewed(AGENT, VIEW, at(40));
+    confirmed.recordTransactionDecision(AGENT, true, at(50));
+    expect(() => confirmed.assertCanCheckTransactions(AGENT)).toThrow(VerificationNotRequired);
+  });
+
+  test("the summary says whether the check passed", () => {
+    const call = CallSession.restore({ ...verifiedGuest().snapshot(), id: 1 }, 0);
+    expect(toCallSessionSummary(call).transactionCheckPassed).toBe(false);
+    call.recordTransactionsViewed(AGENT, VIEW, at(40));
+    call.recordTransactionDecision(AGENT, true, at(50));
+    expect(toCallSessionSummary(call).transactionCheckPassed).toBe(true);
+    expect(call.changedColumns().sort()).toEqual(["transactionsConfirmedAt", "transactionsViewedAt"]);
   });
 });
 
@@ -560,6 +686,8 @@ describe("hold and resume", () => {
     call.hold(AGENT, at(10));
     expect(() => call.assertCanVerify(AGENT)).not.toThrow();
     call.recordVerificationSuccess(AGENT, 42, at(15));
+    call.recordTransactionsViewed(AGENT, { via: "ACCOUNT", count: 1 }, at(16));
+    call.recordTransactionDecision(AGENT, true, at(17));
     expect(() => call.assertCanPerform(AGENT, "BLOCK_CARD")).not.toThrow();
     call.updateNotes(AGENT, "checking card");
     expect(call.isOnHold).toBe(true);

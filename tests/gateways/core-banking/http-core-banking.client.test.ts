@@ -62,6 +62,28 @@ describe("HttpCoreBankingClient", () => {
     await expect(denied.client.blockCard(input)).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
   });
 
+  test("the transaction lookup sends only the given key and maps the list", async () => {
+    const row = { occurred_at: "2026-12-02T08:00:00Z", amount: 500000, direction: "DEBIT", type: "TRANSFER", counterparty: "Rina Sari" };
+    const { client, sent } = clientWith(() => json({ match: true, transactions: [row, { ...row, direction: "CREDIT", counterparty: null }] }));
+    const mapped = { occurredAt: new Date("2026-12-02T08:00:00Z"), amount: 500000, direction: "DEBIT", type: "TRANSFER", counterparty: "Rina Sari" };
+    expect(await client.lookupTransactions({ cif: "CIF/1", key: { cardLast4: "0003" } })).toEqual({
+      match: true,
+      transactions: [mapped, { ...mapped, direction: "CREDIT", counterparty: null }] as never,
+    });
+    await client.lookupTransactions({ cif: "CIF/1", key: { accountNumber: "1234567890" } });
+
+    expect(sent.map((s) => s.init.method)).toEqual(["POST", "POST"]);
+    expect(sent[0]!.url).toBe("http://core.test/mb/customers/CIF%2F1/transactions/lookup");
+    expect(sent.map((s) => JSON.parse(s.init.body as string))).toEqual([{ card_last4: "0003" }, { account_number: "1234567890" }]);
+  });
+
+  test("the transaction lookup: no match, unknown customer and an unexpected body", async () => {
+    const input = { cif: "C1", key: { cardLast4: "0003" } };
+    expect(await clientWith(() => json({ match: false })).client.lookupTransactions(input)).toEqual({ match: false });
+    await expect(clientWith(() => json({}, 404)).client.lookupTransactions(input)).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+    await expect(clientWith(() => json({ match: true })).client.lookupTransactions(input)).rejects.toMatchObject({ code: "UPSTREAM_ERROR" });
+  });
+
   test("network failure, 5xx and unexpected bodies are 502 UPSTREAM_ERROR", async () => {
     const down = clientWith(() => {
       throw new TypeError("fetch failed");

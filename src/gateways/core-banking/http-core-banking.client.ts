@@ -6,6 +6,8 @@ import type {
   BlockCardResult,
   CardSummary,
   CoreBankingClient,
+  LookupTransactionsInput,
+  LookupTransactionsResult,
   VerifyCustomerInput,
   VerifyCustomerResult,
 } from "./core-banking.client";
@@ -38,6 +40,22 @@ const CardsResponse = z.array(
     masked_account_number: z.string(),
   }),
 );
+
+const LookupTransactionsResponse = z.discriminatedUnion("match", [
+  z.object({ match: z.literal(false) }),
+  z.object({
+    match: z.literal(true),
+    transactions: z.array(
+      z.object({
+        occurred_at: z.coerce.date(),
+        amount: z.number(),
+        direction: z.enum(["DEBIT", "CREDIT"]),
+        type: z.string(),
+        counterparty: z.string().nullable(),
+      }),
+    ),
+  }),
+]);
 
 const BlockResponse = z.object({
   block_ref: z.string().min(1),
@@ -94,6 +112,21 @@ export class HttpCoreBankingClient implements CoreBankingClient {
       },
     );
     return { blockRef: body.block_ref, blockedAt: body.blocked_at };
+  }
+
+  async lookupTransactions({ cif, key }: LookupTransactionsInput): Promise<LookupTransactionsResult> {
+    const body = await this.request(
+      "POST",
+      `/mb/customers/${encodeURIComponent(cif)}/transactions/lookup`,
+      LookupTransactionsResponse,
+      "accountNumber" in key ? { account_number: key.accountNumber } : { card_last4: key.cardLast4 },
+      { 404: notFound("Customer not found in core banking") },
+    );
+    if (!body.match) return { match: false };
+    return {
+      match: true,
+      transactions: body.transactions.map(({ occurred_at, ...transaction }) => ({ occurredAt: occurred_at, ...transaction })),
+    };
   }
 
   /**
