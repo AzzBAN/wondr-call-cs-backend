@@ -8,6 +8,7 @@ import {
   type CallerLocation,
   type CallerType,
   type CallReason,
+  PRIORITY_CALL_REASONS,
   type CallSessionSummary,
   type CallStatus,
   type CandidateType,
@@ -49,7 +50,7 @@ export interface CallSessionRepository {
   findByUuid(tx: Tx, uuid: CallUuid): Promise<CallSession | null>;
 
   /**
-   * Next call to dispatch: status QUEUED, BLOCK_CARD/FRAUD_REPORT first, then oldest queued_at
+   * Next call to dispatch: status QUEUED, priority reasons first, then oldest queued_at
    * (spec rule #13), among the calls some active AVAILABLE agent may take: one who has not REJECTED it after
    * `rejectedSince` (the reject cooldown), so a call cooling down does not hold up the calls behind it.
    * Not locked (Oracle rejects FETCH FIRST + FOR UPDATE, ORA-02014): save()'s conditional UPDATE makes the
@@ -61,7 +62,7 @@ export interface CallSessionRepository {
   findRingingSince(tx: Tx, cutoff: Date): Promise<CallSession[]>;
 
   /**
-   * QUEUED calls that waited too long (spec rule #12): BLOCK_CARD/FRAUD_REPORT since before `emergency`, every
+   * QUEUED calls that waited too long (spec rule #12): priority reasons since before `emergency`, every
    * other reason since before `standard`. queued_at is never reset by a reject or a ring timeout.
    */
   findQueuedSince(tx: Tx, cutoffs: { emergency: Date; standard: Date }): Promise<CallSession[]>;
@@ -174,7 +175,8 @@ const FAILED_VERIFICATIONS = `(SELECT COUNT(*) FROM CALL_EVENT e
 const SELECT_ALL = `SELECT ${COLUMNS}, ${FAILED_VERIFICATIONS} FROM CALL_SESSION cs`;
 
 /** Dispatch order (spec rule #13): emergencies first, then oldest; id breaks ties. */
-const PRIORITY = (alias: string) => `CASE WHEN ${alias}.call_reason IN ('BLOCK_CARD', 'FRAUD_REPORT') THEN 0 ELSE 1 END`;
+const EMERGENCY = `(${PRIORITY_CALL_REASONS.map((r) => `'${r}'`).join(", ")})`;
+const PRIORITY = (alias: string) => `CASE WHEN ${alias}.call_reason IN ${EMERGENCY} THEN 0 ELSE 1 END`;
 
 /** SQL column of every column save() may UPDATE (the Record type makes a new CallColumn a compile error here). */
 const UPDATABLE: Record<CallColumn, string> = {
@@ -312,8 +314,8 @@ export function makeCallSessionRepository({ query }: { query: Query }): CallSess
       const { rows = [] } = await query<CallSessionRow>(
         `${SELECT_ALL}
           WHERE cs.status = 'QUEUED'
-            AND ((cs.call_reason IN ('BLOCK_CARD', 'FRAUD_REPORT') AND cs.queued_at < :emergency)
-              OR (cs.call_reason NOT IN ('BLOCK_CARD', 'FRAUD_REPORT') AND cs.queued_at < :standard))
+            AND ((cs.call_reason IN ${EMERGENCY} AND cs.queued_at < :emergency)
+              OR (cs.call_reason NOT IN ${EMERGENCY} AND cs.queued_at < :standard))
           ORDER BY cs.queued_at, cs.id`,
         { emergency, standard },
         {},

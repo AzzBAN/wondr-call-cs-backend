@@ -2882,7 +2882,7 @@ components:
 
     CallReason:
       type: string
-      enum: [GENERAL, LOGIN_ISSUE, BLOCK_CARD, FRAUD_REPORT]
+      enum: [GENERAL, LOGIN_ISSUE, BLOCK_CARD, FRAUD_REPORT, FAILED_TRANSACTION]
 
     CallStatus:
       type: string

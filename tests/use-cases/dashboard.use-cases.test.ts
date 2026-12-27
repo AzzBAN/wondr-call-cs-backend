@@ -61,6 +61,7 @@ describe("getSnapshot: queue", () => {
       { uuid: "B", position: 2, callReason: "FRAUD_REPORT", callerType: "AUTHENTICATED", queuedAt: ago(7) },
       { uuid: "C", position: 3, callReason: "GENERAL", callerType: "AUTHENTICATED", queuedAt: ago(90) },
       { uuid: "D", position: 4, callReason: "LOGIN_ISSUE", callerType: "GUEST", queuedAt: new Date(NOW.getTime() + 2000) },
+      { uuid: "E", position: 5, callReason: "FAILED_TRANSACTION", callerType: "GUEST", queuedAt: ago(3) },
     ];
     const { queue } = await useCases.getSnapshot();
     expect(repo.asked.queueHeadLimit).toEqual([50]);
@@ -69,6 +70,7 @@ describe("getSnapshot: queue", () => {
       { uuid: "B", position: 2, callReason: "FRAUD_REPORT", priority: "EMERGENCY", callerType: "AUTHENTICATED", waitSec: 7, status: "QUEUED" },
       { uuid: "C", position: 3, callReason: "GENERAL", priority: "STANDARD", callerType: "AUTHENTICATED", waitSec: 90, status: "QUEUED" },
       { uuid: "D", position: 4, callReason: "LOGIN_ISSUE", priority: "STANDARD", callerType: "GUEST", waitSec: 0, status: "QUEUED" }, // clock skew never shows a negative wait
+      { uuid: "E", position: 5, callReason: "FAILED_TRANSACTION", priority: "EMERGENCY", callerType: "GUEST", waitSec: 3, status: "QUEUED" },
     ]);
   });
 

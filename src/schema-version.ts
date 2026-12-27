@@ -1,7 +1,7 @@
 import { query } from "./database";
 
-/** Newest migration in `db/migrations/` this code needs (V11 = transaction check). */
-export const REQUIRED_SCHEMA_VERSION = 11;
+/** Newest migration in `db/migrations/` this code needs (V12 = FAILED_TRANSACTION call reason). */
+export const REQUIRED_SCHEMA_VERSION = 12;
 
 
 type QueryFn = (sql: string) => Promise<{ rows?: { NEWEST: number | null }[] }>;

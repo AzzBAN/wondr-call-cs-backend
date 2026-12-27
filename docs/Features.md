@@ -1,9 +1,9 @@
 ### 1. Mobile App Features (wondr Customer Module)
 
-- **Guest Mode Call (No Login Required):** Call CS directly from the login/welcome screen (for `LOGIN_ISSUE`, `BLOCK_CARD`, `FRAUD_REPORT`, `GENERAL`) using a rate-limited 15-minute Guest JWT (one button per call reason, no name or phone needed).
+- **Guest Mode Call (No Login Required):** Call CS directly from the login/welcome screen (for `LOGIN_ISSUE`, `BLOCK_CARD`, `FRAUD_REPORT`, `FAILED_TRANSACTION`, `GENERAL`) using a rate-limited 15-minute Guest JWT (one button per call reason, no name or phone needed).
 - **Authenticated Mode Call (Logged-In):** One-tap calling using the customer's Wondr JWT (`cif_number` auto-linked, zero redundant verbal identity checks), plus contextual deep-linking from failed transactions or card screens.
 - **Pre-Call Readiness & Security Guard:** Anti-fraud reminder (never share PIN/OTP/CVV), mic/network check, estimated data usage, and single-active-call guard (rejoin active call if already in progress).
-- **Priority Queue Waiting Room:** Live queue position (_"Anda antrean ke-2"_), emergency fast-track for `BLOCK_CARD` & `FRAUD_REPORT`, caller cancel anytime, and **Smart Queue Callback / Retry** if wait times out (`MISSED`).
+- **Priority Queue Waiting Room:** Live queue position (_"Anda antrean ke-2"_), emergency fast-track for `BLOCK_CARD`, `FRAUD_REPORT` & `FAILED_TRANSACTION`, caller cancel anytime, and **Smart Queue Callback / Retry** if wait times out (`MISSED`).
 - **In-App VoIP Call & Auto-Reconnect:** Zero-_pulsa_ WebRTC audio routed via SFU + `coturn` relay fallback, mute/speaker controls, live call timer, and separate Socket/Media auto-reconnect across Wi-Fi ↔ Cellular switches.
 - **In-Call "Tombol 1" Recording Consent:** Explicit in-call consent prompt; SFU only starts recording if the customer presses **1 / Agree** (if declined, the call still continues unrecorded).
 - **In-Call Live Visual Action Cards:** Real-time cards pushed to the caller's screen when an Agent blocks a card (`block_ref`) or creates a follow-up ticket (`ticket_number`).
@@ -19,7 +19,7 @@
 #### **A. Agent Console**
 
 - **Availability Status Bar:** Switch between `OFFLINE`, `AVAILABLE`, `AWAY`, plus system-managed `BUSY` and a 30s post-call `WRAP_UP` buffer (longest-idle routing).
-- **Incoming Call Screen-Pop (30s Timer):** Ringing alert with priority badge (`BLOCK_CARD`/`FRAUD_REPORT`), caller mode (`AUTHENTICATED` vs `GUEST`), queue wait time, and **Answer / Reject** controls (auto-timeouts return call to original queue position and set unresponsive agents to `AWAY`).
+- **Incoming Call Screen-Pop (30s Timer):** Ringing alert with priority badge (`BLOCK_CARD`/`FRAUD_REPORT`/`FAILED_TRANSACTION`), caller mode (`AUTHENTICATED` vs `GUEST`), queue wait time, and **Answer / Reject** controls (auto-timeouts return call to original queue position and set unresponsive agents to `AWAY`).
 - **Customer 360 & Zero-Knowledge Verification:**
   - Instant customer profile + history + open tickets for `AUTHENTICATED` callers.
   - 3-strike Core Banking verification (`phone`, `birth_date`, `mother_maiden_name`) for `GUEST` callers—nothing sensitive stored in CS DB.

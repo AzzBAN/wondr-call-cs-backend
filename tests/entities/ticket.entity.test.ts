@@ -97,6 +97,7 @@ describe("creation, priority and SLA", () => {
     expect(categoryForCallReason("BLOCK_CARD")).toBe("CARD_REPLACEMENT");
     expect(categoryForCallReason("FRAUD_REPORT")).toBe("FRAUD_INVESTIGATION");
     expect(categoryForCallReason("GENERAL")).toBe("GENERAL");
+    expect(categoryForCallReason("FAILED_TRANSACTION")).toBe("TRANSACTION_DISPUTE");
   });
   test("starts CREATED, unassigned, with a CREATED event by the creator", () => {
     const t = open();

@@ -24,12 +24,14 @@ import { agent, CALLER, supervisor, SYSTEM, type Actor, type CallEvent, type Cal
 export const CALLER_TYPES = ["AUTHENTICATED", "GUEST"] as const;
 export type CallerType = (typeof CALLER_TYPES)[number];
 
-export const CALL_REASONS = ["GENERAL", "LOGIN_ISSUE", "BLOCK_CARD", "FRAUD_REPORT"] as const;
+export const CALL_REASONS = ["GENERAL", "LOGIN_ISSUE", "BLOCK_CARD", "FRAUD_REPORT", "FAILED_TRANSACTION"] as const;
 export type CallReason = (typeof CALL_REASONS)[number];
 
 /** Spec rule #13: these reasons jump the queue. */
+export const PRIORITY_CALL_REASONS: readonly CallReason[] = ["BLOCK_CARD", "FRAUD_REPORT", "FAILED_TRANSACTION"];
+
 export function isPriorityReason(reason: CallReason): boolean {
-  return reason === "BLOCK_CARD" || reason === "FRAUD_REPORT";
+  return PRIORITY_CALL_REASONS.includes(reason);
 }
 
 export const VERIFICATION_STATUSES = ["LOGGED_IN", "UNVERIFIED", "VERIFIED", "FAILED"] as const;

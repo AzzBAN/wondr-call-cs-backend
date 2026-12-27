@@ -747,7 +747,7 @@
                 "calls"
               ]
             },
-            "description": "201. Starts a call as a logged-in wondr customer (`{{wondrAccessToken}}`). `callReason`: `GENERAL | LOGIN_ISSUE | BLOCK_CARD | FRAUD_REPORT` (`BLOCK_CARD` and `FRAUD_REPORT` jump the queue). Optional `context` (logged-in customers only): `{ txRef?, txType?, txStatus?, cardLast4? }`. Saves `callUuid` and `callToken`."
+            "description": "201. Starts a call as a logged-in wondr customer (`{{wondrAccessToken}}`). `callReason`: `GENERAL | LOGIN_ISSUE | BLOCK_CARD | FRAUD_REPORT | FAILED_TRANSACTION` (`BLOCK_CARD`, `FRAUD_REPORT` and `FAILED_TRANSACTION` jump the queue). Optional `context` (logged-in customers only): `{ txRef?, txType?, txStatus?, cardLast4? }`. Saves `callUuid` and `callToken`."
           },
           "event": [
             {

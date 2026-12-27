@@ -355,7 +355,7 @@ Emitted when a call starts `RINGING` for this agent (and immediately on connect 
 }
 ```
 - `customer` is `null` for an unverified `GUEST` call (show `call.guestName` / `call.guestPhone` with the unverified warning banner; both are usually `null`, show "Tamu").
-- `priority` is `true` for `BLOCK_CARD` and `FRAUD_REPORT`.
+- `priority` is `true` for `BLOCK_CARD`, `FRAUD_REPORT` and `FAILED_TRANSACTION`.
 
 #### `call_state`
 Emitted to the agent socket for every state change of their ringing/assigned call — including `CANCELLED`, `REJECTED`, and `RING_TIMEOUT` (even after `agentId` is cleared to `null`) so the incoming-call ring modal closes immediately.

@@ -1,4 +1,4 @@
-import type { CallerType, CallReason } from "../entities/call/call-session.entity";
+import { PRIORITY_CALL_REASONS, type CallerType, type CallReason } from "../entities/call/call-session.entity";
 import type { AgentAvailability } from "../entities/staff/staff.entity";
 import type { Page } from "../shared/page";
 import type { Query } from "./types";
@@ -73,7 +73,7 @@ export interface DashboardRepository {
   listCallbacks(params: ListCallbacksParams): Promise<Page<CallbackRow>>;
 }
 
-const EMERGENCY = `('BLOCK_CARD', 'FRAUD_REPORT')`;
+const EMERGENCY = `(${PRIORITY_CALL_REASONS.map((r) => `'${r}'`).join(", ")})`;
 
 /** Seconds (with fraction) in an INTERVAL DAY TO SECOND, i.e. the difference of two TIMESTAMPs. */
 const seconds = (interval: string) =>

@@ -382,6 +382,10 @@ test("BLOCK_CARD and FRAUD_REPORT are priority reasons (spec rule #13)", () => {
   expect(isPriorityReason("GENERAL")).toBe(false);
 });
 
+test("FAILED_TRANSACTION is a priority reason", () => {
+  expect(isPriorityReason("FAILED_TRANSACTION")).toBe(true);
+});
+
 describe("call context (PRD §7.2)", () => {
   const withContext = (context: Parameters<typeof CallSession.startAuthenticated>[0]["context"]) =>
     CallSession.startAuthenticated({ customerId: 1, deviceId: "dev-1", callReason: "GENERAL", context, now: T0 });

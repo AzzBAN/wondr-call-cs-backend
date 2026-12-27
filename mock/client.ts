@@ -22,7 +22,7 @@ import { browserLocate, makeLocationSharer, type ShareTarget } from "./location-
 // DTO Types (matching src/controllers/{auth,call,ticket}.dto.ts & core-sim/app.ts)
 // =============================================================================
 
-type CallReason = "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT";
+type CallReason = "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT" | "FAILED_TRANSACTION";
 type CallStatus = "QUEUED" | "RINGING" | "ONGOING" | "ENDED" | "MISSED" | "CANCELLED" | "FAILED";
 type VerificationStatus = "LOGGED_IN" | "UNVERIFIED" | "VERIFIED" | "FAILED";
 type TicketStatus = "CREATED" | "IN_PROGRESS" | "WAITING_CUSTOMER" | "COMPLETED" | "CANCELLED";
@@ -162,6 +162,7 @@ const STORAGE_KEYS = {
 const CALL_REASON_LABELS: Record<CallReason, string> = {
   BLOCK_CARD: "Blokir Kartu (Darurat)",
   FRAUD_REPORT: "Lapor Penipuan (Darurat)",
+  FAILED_TRANSACTION: "Gagal Transaksi (Darurat)",
   LOGIN_ISSUE: "Kendala Login wondr",
   GENERAL: "Pertanyaan Umum",
 };
@@ -181,7 +182,7 @@ const CONTEXT_PRESETS: Record<string, { txRef: string; txType: string; txStatus:
 };
 
 function isPriorityReason(reason: CallReason): boolean {
-  return reason === "BLOCK_CARD" || reason === "FRAUD_REPORT";
+  return reason === "BLOCK_CARD" || reason === "FRAUD_REPORT" || reason === "FAILED_TRANSACTION";
 }
 
 function isFinalStatus(status: CallStatus): boolean {

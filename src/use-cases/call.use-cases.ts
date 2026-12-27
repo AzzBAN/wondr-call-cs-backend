@@ -123,7 +123,7 @@ export type IncomingCall = {
   call: StaffCallSummary;
   /** Transaction hint the app sent (PRD §7.2); empty when none. */
   context: CallContext;
-  /** BLOCK_CARD and FRAUD_REPORT calls jump the queue (rule #13). */
+  /** Priority-reason calls jump the queue (rule #13). */
   priority: boolean;
   /** Known customer (logged-in or verified); null for an unverified guest. */
   customer: { cif: string; fullName: string; phone: string | null } | null;
@@ -240,7 +240,7 @@ export interface CallUseCases {
   dispatchNextCall(): Promise<CallSessionSummary | null>;
   /** Returns RINGING calls older than `ringTimeoutMs` to QUEUED (queued_at kept) and sends their agents AWAY. */
   timeOutRingingCalls(): Promise<number>;
-  /** Marks QUEUED calls MISSED after `missedEmergencyMs` (BLOCK_CARD, FRAUD_REPORT) or `missedStandardMs`. */
+  /** Marks QUEUED calls MISSED after `missedEmergencyMs` (priority reasons) or `missedStandardMs`. */
   markMissedCalls(): Promise<number>;
   /** Emits HOLD_REMINDER for ONGOING calls held for at least `holdRemindMs` (repeated every `holdRemindMs`). No DB write. */
   remindHeldCalls(): Promise<number>;

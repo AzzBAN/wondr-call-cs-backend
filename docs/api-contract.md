@@ -378,7 +378,7 @@ const callSocket = io(API_BASE, {
 ## 6. Key State Machines & Business Rules for FE
 
 ### 6.1 Call Lifecycle
-- **Priority Queue:** `BLOCK_CARD` and `FRAUD_REPORT` jump ahead of `GENERAL` and `LOGIN_ISSUE` (`priority: "EMERGENCY"` vs `"STANDARD"`).
+- **Priority Queue:** `BLOCK_CARD`, `FRAUD_REPORT` and `FAILED_TRANSACTION` jump ahead of `GENERAL` and `LOGIN_ISSUE` (`priority: "EMERGENCY"` vs `"STANDARD"`).
 - **Statuses:**
   - `QUEUED` → `RINGING` → `ONGOING` → `ENDED`
   - Terminal non-completed states: `CANCELLED` (caller or supervisor cancelled before answer), `MISSED` (queue timeout: 180s emergency / 300s standard), `FAILED` (media/signaling failed past 45s reconnect grace or agent forced offline with `endActiveCall: true`).
@@ -444,7 +444,7 @@ export type StaffRole = "AGENT" | "SUPERVISOR" | "ADMIN";
 export type AgentAvailability = "OFFLINE" | "AVAILABLE" | "BUSY" | "WRAP_UP" | "AWAY";
 export type ManualAgentAvailability = "OFFLINE" | "AVAILABLE" | "AWAY";
 export type CallerType = "AUTHENTICATED" | "GUEST";
-export type CallReason = "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT";
+export type CallReason = "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT" | "FAILED_TRANSACTION";
 export type CallStatus = "QUEUED" | "RINGING" | "ONGOING" | "ENDED" | "MISSED" | "CANCELLED" | "FAILED";
 export type VerificationStatus = "LOGGED_IN" | "UNVERIFIED" | "VERIFIED" | "FAILED";
 export type EndedBy = "CALLER" | "AGENT" | "SYSTEM";

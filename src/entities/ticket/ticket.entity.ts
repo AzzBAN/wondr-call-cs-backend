@@ -43,6 +43,8 @@ export function categoryForCallReason(reason: CallReason): TicketCategory {
       return "CARD_REPLACEMENT";
     case "FRAUD_REPORT":
       return "FRAUD_INVESTIGATION";
+    case "FAILED_TRANSACTION":
+      return "TRANSACTION_DISPUTE";
     case "GENERAL":
       return "GENERAL";
   }

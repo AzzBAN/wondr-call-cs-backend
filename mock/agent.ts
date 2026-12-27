@@ -25,7 +25,7 @@ import { isFreshTransaction, verificationStep, type VerificationStep } from "./v
 type StaffRole = "AGENT" | "SUPERVISOR" | "ADMIN";
 type AgentAvailability = "OFFLINE" | "AVAILABLE" | "BUSY" | "WRAP_UP" | "AWAY";
 type ManualAgentAvailability = "OFFLINE" | "AVAILABLE" | "AWAY";
-type CallReason = "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT";
+type CallReason = "GENERAL" | "LOGIN_ISSUE" | "BLOCK_CARD" | "FRAUD_REPORT" | "FAILED_TRANSACTION";
 type CallStatus = "QUEUED" | "RINGING" | "ONGOING" | "ENDED" | "MISSED" | "CANCELLED" | "FAILED";
 type CallerType = "AUTHENTICATED" | "GUEST";
 type VerificationStatus = "LOGGED_IN" | "UNVERIFIED" | "VERIFIED" | "FAILED";
@@ -379,7 +379,7 @@ function isFinalCallStatus(status: CallStatus): boolean {
 }
 
 function isPriorityCallReason(reason: CallReason): boolean {
-  return reason === "BLOCK_CARD" || reason === "FRAUD_REPORT";
+  return reason === "BLOCK_CARD" || reason === "FRAUD_REPORT" || reason === "FAILED_TRANSACTION";
 }
 
 function categoryForCallReason(reason: CallReason): TicketCategory {
@@ -390,6 +390,8 @@ function categoryForCallReason(reason: CallReason): TicketCategory {
       return "CARD_REPLACEMENT";
     case "FRAUD_REPORT":
       return "FRAUD_INVESTIGATION";
+    case "FAILED_TRANSACTION":
+      return "TRANSACTION_DISPUTE";
     case "GENERAL":
       return "GENERAL";
   }
@@ -1632,7 +1634,7 @@ function renderCustomer360Panel(call: CallDto): void {
 
   if (step === "IDENTITY") {
     byId("verifyAttemptsText").textContent = attemptsText;
-    byId("verifyEmergencyHint").classList.toggle("hidden", !isPriorityCallReason(call.callReason));
+    byId("verifyEmergencyHint").classList.toggle("hidden", call.callReason !== "BLOCK_CARD" && call.callReason !== "FRAUD_REPORT");
     const phoneInput = byId<HTMLInputElement>("verifyPhone");
     if (!phoneInput.value && call.guestPhone) phoneInput.value = call.guestPhone;
     byId<HTMLButtonElement>("verifySubmitBtn").disabled = !ongoing;

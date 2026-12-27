@@ -94,7 +94,7 @@ Masalah yang diselesaikan (ringkasan [`db/docs/product-brief.md`](db/docs/produc
 
 - Akses CS harus praktis: tanpa keluar dari wondr dan tanpa pulsa.
 - Nasabah yang gagal login tetap butuh bantuan, mis. untuk blokir kartu yang hilang.
-- Panggilan perlu antrean dan distribusi agent yang teratur; kasus darurat (`BLOCK_CARD`, `FRAUD_REPORT`) didahulukan.
+- Panggilan perlu antrean dan distribusi agent yang teratur; kasus darurat (`BLOCK_CARD`, `FRAUD_REPORT`, `FAILED_TRANSACTION`) didahulukan.
 - Agent hanya boleh bertindak atas rekening atau kartu setelah identitas penelepon terverifikasi.
 - Semua aktivitas selama panggilan harus tercatat untuk audit.
 
@@ -118,7 +118,7 @@ Integrasi disimulasikan di database group dengan data `SIM`, tanpa API atau data
 1. **Staff login** dengan role `AGENT` dan `ADMIN` (`STAFF_USER`).
 2. **Authenticated call:** nasabah yang login di wondr menelepon dengan token wondr (`CB_CUSTOMER`, `CB_REFRESH_TOKEN`, `CUSTOMER`, `CALL_SESSION`).
 3. **Guest call:** nasabah yang belum login menelepon lewat guest session dengan satu tombol per alasan panggilan; `guest_name` dan `guest_phone` opsional (`CALL_SESSION`).
-4. **Antrean panggilan:** urut `queued_at`, panggilan `BLOCK_CARD` dan `FRAUD_REPORT` didahulukan (`CALL_SESSION`).
+4. **Antrean panggilan:** urut `queued_at`, panggilan `BLOCK_CARD`, `FRAUD_REPORT`, dan `FAILED_TRANSACTION` didahulukan (`CALL_SESSION`).
 5. **Manajemen agent:** akun agent dan status `OFFLINE`, `AVAILABLE`, `BUSY`, `AWAY` (`STAFF_USER`, `AGENT`).
 6. **Distribusi otomatis:** panggilan diberikan ke agent `AVAILABLE` yang paling lama idle (`AGENT.status_changed_at`).
 7. **Verifikasi nasabah:** tanggal lahir dan nama ibu kandung dicocokkan di core banking; sistem CS hanya menyimpan hasilnya (`CB_CUSTOMER`, `CALL_SESSION.verification_status`).
@@ -235,7 +235,7 @@ Endpoint `/wondr/**` dan `/mb/**` mengikuti kontrak API di [`../docs/db-spec.md`
 | Login wondr (simulasi) | `CB_CUSTOMER`, `CB_REFRESH_TOKEN` | `SELECT ... WHERE phone = :phone`; `INSERT` token baru, `UPDATE` token lama `revoked_at`, `replaced_by` | `POST /wondr/auth/login`, `POST /wondr/auth/refresh` |
 | Authenticated call | `CUSTOMER`, `CALL_SESSION`, `CALL_EVENT` | `MERGE INTO CUSTOMER ... ON (cif_number)`, lalu `INSERT CALL_SESSION` (`QUEUED`, `LOGGED_IN`) + `INSERT CALL_EVENT 'CREATED'` | `POST /api/calls` |
 | Guest call | `CALL_SESSION`, `CALL_EVENT` | `INSERT CALL_SESSION` (`GUEST`, `UNVERIFIED`, `customer_id NULL`) + `INSERT CALL_EVENT 'CREATED'` | `POST /api/guest/session`, lalu `POST /api/calls` |
-| Antrean | `CALL_SESSION` | `WHERE status = 'QUEUED' ORDER BY CASE WHEN call_reason IN ('BLOCK_CARD','FRAUD_REPORT') THEN 0 ELSE 1 END, queued_at FETCH FIRST 1 ROW ONLY` | `GET /api/calls/{uuid}/queue-position` |
+| Antrean | `CALL_SESSION` | `WHERE status = 'QUEUED' ORDER BY CASE WHEN call_reason IN ('BLOCK_CARD','FRAUD_REPORT','FAILED_TRANSACTION') THEN 0 ELSE 1 END, queued_at FETCH FIRST 1 ROW ONLY` | `GET /api/calls/{uuid}/queue-position` |
 | Manajemen agent | `STAFF_USER`, `AGENT` | `INSERT STAFF_USER` + `INSERT AGENT`; `UPDATE AGENT SET availability = :a, status_changed_at = ...` | `POST /api/admin/agents`, `PATCH /api/agents/me/availability` |
 | Distribusi otomatis | `AGENT`, `CALL_SESSION` | `SELECT user_id FROM AGENT WHERE availability = 'AVAILABLE' ORDER BY status_changed_at FETCH FIRST 1 ROW ONLY`, lalu conditional `UPDATE` agent → `BUSY` dan call → `RINGING` | Internal (dipicu saat call masuk atau agent `AVAILABLE`) |
 | Verifikasi nasabah | `CB_CUSTOMER`, `CUSTOMER`, `CALL_SESSION`, `CALL_EVENT` | Core banking: `SELECT cif_number ... WHERE phone = :p AND birth_date = :d AND mother_maiden_name = :m`; CS: `UPDATE CALL_SESSION SET verification_status = 'VERIFIED', verified_by, verified_at, customer_id` + `INSERT CALL_EVENT 'VERIFIED'`; maksimal 3 `VERIFICATION_FAILED` | `POST /api/calls/{uuid}/verify` → `POST /mb/customers/verify` |

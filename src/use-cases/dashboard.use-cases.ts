@@ -1,4 +1,4 @@
-import type { CallerType, CallReason } from "../entities/call/call-session.entity";
+import { isPriorityReason, type CallerType, type CallReason } from "../entities/call/call-session.entity";
 import { AGENT_AVAILABILITIES, type AgentAvailability } from "../entities/staff/staff.entity";
 import type { CallbackRow, DashboardRepository } from "../repositories/dashboard.repo";
 import { badRequest } from "../shared/app-error";
@@ -111,7 +111,6 @@ export type DashboardUseCaseDeps = {
 const EMERGENCY_SLA_SEC = 30;
 const QUEUE_LIST_LIMIT = 50;
 
-const isEmergency = (reason: CallReason) => reason === "BLOCK_CARD" || reason === "FRAUD_REPORT";
 const oneDecimal = (n: number) => Math.round(n * 10) / 10;
 const oneDecimalOrNull = (n: number | null) => (n === null ? null : oneDecimal(n));
 
@@ -147,7 +146,7 @@ export function makeDashboardUseCases({ dashboardRepository: repo, bus, getStaff
           uuid: call.uuid,
           position: call.position,
           callReason: call.callReason,
-          priority: isEmergency(call.callReason) ? "EMERGENCY" : "STANDARD",
+          priority: isPriorityReason(call.callReason) ? "EMERGENCY" : "STANDARD",
           callerType: call.callerType,
           waitSec: Math.floor(waitOf(call.queuedAt)),
           status: "QUEUED",

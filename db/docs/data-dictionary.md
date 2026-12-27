@@ -69,7 +69,7 @@ Fungsi tabel: Menyimpan data utama setiap panggilan CS, mulai dari identitas pen
 | `device_id`           | `VARCHAR2(64)`   | YA           |                                                                         |                                 | `DEVICE-SIM-001`                |
 | `guest_name`          | `VARCHAR2(100)`  | TIDAK        | Opsional sejak migrasi V5                                               |                                 | `Guest SIM`                     |
 | `guest_phone`         | `VARCHAR2(20)`   | TIDAK        |                                                                         |                                 | `081200000002`                  |
-| `call_reason`         | `VARCHAR2(30)`   | YA           | `CK: GENERAL, LOGIN_ISSUE, BLOCK_CARD, FRAUD_REPORT`                    | `'GENERAL'`                     | `GENERAL`                       |
+| `call_reason`         | `VARCHAR2(30)`   | YA           | `CK: GENERAL, LOGIN_ISSUE, BLOCK_CARD, FRAUD_REPORT, FAILED_TRANSACTION`| `'GENERAL'`                     | `GENERAL`                       |
 | `verification_status` | `VARCHAR2(20)`   | YA           | `CK: LOGGED_IN, UNVERIFIED, VERIFIED, FAILED`                           |                                 | `LOGGED_IN`                     |
 | `verified_by`         | `NUMBER(19)`     | TIDAK        | `FK -> AGENT.user_id`; `CK: wajib jika VERIFIED`                        |                                 | `1`                             |
 | `verified_at`         | `TIMESTAMP`      | TIDAK        | `CK: wajib jika VERIFIED`                                               |                                 | `2026-11-30 08:05:00`           |

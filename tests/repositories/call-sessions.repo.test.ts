@@ -71,3 +71,11 @@ describe("caller location SQL", () => {
     expect(await fakeQuery({ rows: [] }).repo.findLocation("CALL-1")).toBeNull();
   });
 });
+
+describe("priority call reasons", () => {
+  test("the timeout sweep treats FAILED_TRANSACTION as an emergency", async () => {
+    const { calls, repo } = fakeQuery({ rows: [] });
+    await repo.findQueuedSince(tx, { emergency: T0, standard: T0 });
+    expect(calls[0]!.sql.match(/'FAILED_TRANSACTION'/g)).toHaveLength(2);
+  });
+});

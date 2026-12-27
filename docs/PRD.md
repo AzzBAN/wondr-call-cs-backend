@@ -28,7 +28,7 @@ Build **wondr Care**, an embedded **In-App VoIP Call Center & Mini-Ticket Follow
 ### 1.3 Success Metrics (KPIs)
 | Metric | Target | Data Source in DB |
 | --- | --- | --- |
-| **Emergency Queue Speed of Answer (ASA)** | `< 30 seconds` for `BLOCK_CARD` & `FRAUD_REPORT` | `CALL_SESSION` (`answered_at - queued_at`) |
+| **Emergency Queue Speed of Answer (ASA)** | `< 30 seconds` for `BLOCK_CARD`, `FRAUD_REPORT` & `FAILED_TRANSACTION` | `CALL_SESSION` (`answered_at - queued_at`) |
 | **Standard Queue Speed of Answer (ASA)** | `< 2 minutes` for `LOGIN_ISSUE` & `GENERAL` | `CALL_SESSION` (`answered_at - queued_at`) |
 | **Call Completion Rate** | `> 92%` (`ENDED` vs `MISSED` + `FAILED`) | `CALL_SESSION.status` |
 | **Call Audio Reliability** | `< 2%` dropped calls (`FAILED`); `< 5%` packet loss | `CALL_SESSION.status`, `CALL_QUALITY` |
@@ -180,6 +180,7 @@ The Mobile module focuses on **frictionless call initiation**, **transparent que
   - `LOGIN_ISSUE` (*Kendala Login / Akun Terkunci*)
   - `BLOCK_CARD` (*Blokir Kartu Hilang/Tertelan* — **Priority Queue**)
   - `FRAUD_REPORT` (*Laporan Indikasi Penipuan/Fraud* — **Priority Queue**)
+  - `FAILED_TRANSACTION` (*Gagal Transaksi* — **Priority Queue**)
   - `GENERAL` (*Pertanyaan Umum*)
 - **Security & Session Flow:**
   - App sends only `device_id` to `POST /api/guest/session`, then `call_reason` to `POST /api/calls`. `guest_name` (max 100 chars) and `guest_phone` (max 20 chars) are still accepted but optional; without a name the Agent sees *"Tamu"*.
@@ -190,7 +191,7 @@ The Mobile module focuses on **frictionless call initiation**, **transparent que
 #### B. Authenticated Mode (Logged-In Initiation)
 - **Trigger:**
   1. **wondr Help Center ("Hubungi wondr Care")** inside the logged-in app.
-  2. **Contextual Help Button** on a specific Transaction Receipt (e.g., failed transfer/QRIS) or Debit Card screen, pre-selecting `call_reason` (`BLOCK_CARD`, `FRAUD_REPORT`, `GENERAL`) and passing non-sensitive context metadata.
+  2. **Contextual Help Button** on a specific Transaction Receipt (e.g., failed transfer/QRIS) or Debit Card screen, pre-selecting `call_reason` (`BLOCK_CARD`, `FRAUD_REPORT`, `FAILED_TRANSACTION`, `GENERAL`) and passing non-sensitive context metadata.
 - **Session Flow:**
   - Uses customer's active Wondr RS256 Access Token (`15m`, rotated seamlessly via `POST /wondr/auth/refresh` using Keychain-stored `REFRESH_TOKEN`).
   - Backend validates JWT via Wondr JWKS (`GET /wondr/.well-known/jwks.json`), extracts `cif`, `sub` (`wondr_user_id`), `name`, `phone`, `device_id`, upserts `CS_APP.CUSTOMER`, and creates `CALL_SESSION` with `caller_type = 'AUTHENTICATED'` and `verification_status = 'LOGGED_IN'`.
@@ -210,7 +211,7 @@ The Mobile module focuses on **frictionless call initiation**, **transparent que
 
 ### 4.3 Smart Priority Waiting Room (`QUEUED` & `RINGING`)
 - **Live Queue Position:** Receives Socket.IO room updates (backed by `GET /api/calls/{uuid}/queue-position` / Redis sorted-set) showing *"Anda berada di antrean ke-2"*.
-- **Emergency Fast-Track Badge:** If `call_reason` is `BLOCK_CARD` or `FRAUD_REPORT`, displays *"Panggilan Prioritas Darurat — Menghubungkan ke Agen Tercepat"* (Rule #13).
+- **Emergency Fast-Track Badge:** If `call_reason` is `BLOCK_CARD`, `FRAUD_REPORT` or `FAILED_TRANSACTION`, displays *"Panggilan Prioritas Darurat — Menghubungkan ke Agen Tercepat"* (Rule #13).
 - **Caller Cancellation:** Customer can tap **"Batalkan Panggilan"** anytime before pickup (`POST /api/calls/{uuid}/cancel` → `status = 'CANCELLED'`, `ended_by = 'CALLER'`).
 - **Queue Timeout Recovery (`MISSED`):** If wait time exceeds **3 min (Emergency)** or **5 min (Standard)** without an available agent, status transitions to `MISSED` and the app offers:
   1. **"Coba Hubungi Lagi"** (one-tap retry), or
@@ -286,7 +287,7 @@ The Web App is a unified single-page application (HTTPS required for Browser Web
 
 #### B. Incoming Call Screen-Pop (`RINGING` — 30s SLA Timer)
 - Triggered instantaneously via Socket.IO push + audible browser ring:
-  - **Priority Tag:** Red pulsing badge for `BLOCK_CARD` / `FRAUD_REPORT`; Standard badge for `LOGIN_ISSUE` / `GENERAL`.
+  - **Priority Tag:** Red pulsing badge for `BLOCK_CARD` / `FRAUD_REPORT` / `FAILED_TRANSACTION`; Standard badge for `LOGIN_ISSUE` / `GENERAL`.
   - **Caller Identity Badge:** `AUTHENTICATED` (*Terautentikasi Wondr — CIF & Nama Terverifikasi*) vs `GUEST` (*Tamu — Belum Diverifikasi*).
   - **Wait Time in Queue:** Live counter since `queued_at`.
 - **Actions & No-Answer Protection (PDF Page 7 Adjustment):**
@@ -796,7 +797,7 @@ The VoIP Architecture PDF (Pages 11–12) listed 6 open items (*"Hal yang perlu 
 | **1** | **Media Server (`mediasoup` vs `Janus`)** | **`mediasoup`** recommended as primary choice (first-class TypeScript/Node/Bun control API, lightweight per-room audio router + `PlainTransport`/recorder for SFU audio recording). | Engineering |
 | **2** | **Queue Service (`Redis` vs `RabbitMQ`)** | **Stage 1 (MVP):** Oracle transactional priority query (`ix_call_status`).<br/>**Stage 2 (Scale):** **Redis (`Bun.redis`)** Sorted Set (score = priority tier + `queued_at`) because Redis simultaneously serves live Agent presence and the Socket.IO multi-instance adapter. | Engineering |
 | **3** | **Event Bus (`Kafka` from Day 1 vs Later)** | **Start with Oracle (`CALL_EVENT` / `TICKET_EVENT`) + in-process Event Emitter → SSE** in Stage 1; introduce **Kafka** in Stage 2 when external consumers (Data Warehouse analytics, Enterprise Fraud alerting) join. | Engineering |
-| **4** | **Queue Timeout, Reconnect Grace Period, & Max Retries** | • **Agent Ring Timeout:** `30s` → call keeps original `queued_at` spot; unresponsive agent set to `AWAY`.<br/>• **Max Queue Wait (`MISSED`):** `180s (3m)` Emergency (`BLOCK_CARD`, `FRAUD_REPORT`); `300s (5m)` Standard → offers Callback / Ticket.<br/>• **Reconnect Grace Period (*Masa Tenggang*):** `45s` (up to `3` automatic ICE/TURN retries: `2s, 5s, 10s`) before marking `FAILED`.<br/>• **Agent Wrap-Up (`WRAP_UP`):** `30s` post-call note/ticket buffer. | **Product (Confirmed in PRD)** |
+| **4** | **Queue Timeout, Reconnect Grace Period, & Max Retries** | • **Agent Ring Timeout:** `30s` → call keeps original `queued_at` spot; unresponsive agent set to `AWAY`.<br/>• **Max Queue Wait (`MISSED`):** `180s (3m)` Emergency (`BLOCK_CARD`, `FRAUD_REPORT`, `FAILED_TRANSACTION`); `300s (5m)` Standard → offers Callback / Ticket.<br/>• **Reconnect Grace Period (*Masa Tenggang*):** `45s` (up to `3` automatic ICE/TURN retries: `2s, 5s, 10s`) before marking `FAILED`.<br/>• **Agent Wrap-Up (`WRAP_UP`):** `30s` post-call note/ticket buffer. | **Product (Confirmed in PRD)** |
 | **5** | **Recording Consent Proof & Retention Period** | Active **Button 1** Socket.IO `consent` with single-use `nonce` + SHA-256 `text_hash` stored in `RECORDING_CONSENT`. Proposed encrypted retention: **5 years** for calls involving banking actions (`CARD_BLOCKED`, `FRAUD_REPORTED`) and **1 year** for general inquiries, subject to BNI Legal/Compliance & OJK sign-off.<br/>**Implemented:** one retention period for every recording, `RECORDING_RETENTION_DAYS` (default **365**, allowed 1–3650). `retain_until = stopped_at + RECORDING_RETENTION_DAYS` is fixed when the recording is stored (changing the env var affects new recordings only); a sweep then deletes the audio object and sets `purged_at` (playback answers `410`, metadata and access log stay). The per-category split above (5 years for banking actions) is **not** implemented yet. | Legal & Compliance |
 | **6** | **Guest Verification Questions & Authority** | Standardized to **3 Core Banking fields** (`phone`, `birth_date`, `mother_maiden_name` via `/mb/customers/verify`, `db-spec.md` §9), max **3 failed attempts** (`Rule #6`) before locking `verification_status = 'FAILED'` and alerting Supervisor via SSE. Owned by BNI Fraud & Operations Policy. | Product & Risk |
 

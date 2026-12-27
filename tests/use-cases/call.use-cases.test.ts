@@ -907,11 +907,13 @@ describe("ring timeout and missed-call sweeps", () => {
     const fraud = await startCall({ caller: GUEST, callReason: "FRAUD_REPORT" });
     const general = await startCall({ caller: { ...GUEST, callUuid: "G-2", deviceId: "dev-3" }, callReason: "GENERAL" });
     const login = await startCall({ caller: { ...GUEST, callUuid: "G-3", deviceId: "dev-4" }, callReason: "LOGIN_ISSUE" });
+    const failed = await startCall({ caller: { ...GUEST, callUuid: "G-4", deviceId: "dev-5" }, callReason: "FAILED_TRANSACTION" });
 
     now = at(179);
     expect(await markMissedCalls()).toBe(0);
     now = at(181);
-    expect(await markMissedCalls()).toBe(2);
+    expect(await markMissedCalls()).toBe(3);
+    expect((await getCall({ uuid: failed.uuid })).status).toBe("MISSED");
     expect((await getCall({ uuid: urgent.uuid })).status).toBe("MISSED");
     expect((await getCall({ uuid: fraud.uuid })).status).toBe("MISSED");
     expect((await getCall({ uuid: general.uuid })).status).toBe("QUEUED");
@@ -1047,6 +1049,21 @@ describe("internal reads for signaling and the sweep", () => {
       { uuid: urgent.uuid, position: 1 },
       { uuid: general.uuid, position: 2 },
       { uuid: login.uuid, position: 3 },
+    ]);
+  });
+
+  test("a FAILED_TRANSACTION call goes before an older GENERAL call, after an older FRAUD_REPORT call", async () => {
+    let now = T0;
+    const { startCall, listQueuePositions } = make({ now: () => now });
+    const general = await startCall({ caller: GUEST, callReason: "GENERAL" });
+    now = at(5);
+    const fraud = await startCall({ caller: NADIA, callReason: "FRAUD_REPORT" });
+    now = at(6);
+    const failed = await startCall({ caller: { ...GUEST, callUuid: "G-2", deviceId: "dev-3" }, callReason: "FAILED_TRANSACTION" });
+    expect(await listQueuePositions()).toEqual([
+      { uuid: fraud.uuid, position: 1 },
+      { uuid: failed.uuid, position: 2 },
+      { uuid: general.uuid, position: 3 },
     ]);
   });
 

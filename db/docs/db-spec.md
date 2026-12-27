@@ -158,7 +158,7 @@ Tabel ini **tidak menyimpan** password, tanggal lahir, nama ibu kandung, atau da
 | device_id | VARCHAR2(64) | Ya | Untuk `AUTHENTICATED` diambil dari token Wondr. Untuk `GUEST` dikirim app dan tidak terverifikasi. |
 | guest_name | VARCHAR2(100) | Tidak | Opsional. Diisi tamu, belum terverifikasi. |
 | guest_phone | VARCHAR2(20) | Tidak | Untuk telepon balik jika panggilan putus |
-| call_reason | VARCHAR2(30) | Ya | `GENERAL`, `LOGIN_ISSUE`, `BLOCK_CARD`, `FRAUD_REPORT` |
+| call_reason | VARCHAR2(30) | Ya | `GENERAL`, `LOGIN_ISSUE`, `BLOCK_CARD`, `FRAUD_REPORT`, `FAILED_TRANSACTION` |
 | verification_status | VARCHAR2(20) | Ya | `LOGGED_IN`, `UNVERIFIED`, `VERIFIED`, `FAILED` |
 | verified_by | NUMBER(19) | Kondisional | FK ke `AGENT`. Wajib jika `VERIFIED`. |
 | verified_at | TIMESTAMP | Kondisional | Wajib jika `VERIFIED` |
@@ -384,7 +384,7 @@ Bagian ini menentukan data apa yang mengalir antar schema.
 | 10 | Baris `AGENT` hanya untuk `STAFF_USER` ber-role `AGENT` | Backend CS |
 | 11 | `RINGING` 30 detik tanpa jawaban menjadi `RING_TIMEOUT`, lalu kembali ke `QUEUED` | Backend CS (scheduler) |
 | 12 | `QUEUED` lebih dari X menit menjadi `MISSED` | Backend CS (scheduler) |
-| 13 | `BLOCK_CARD` dan `FRAUD_REPORT` diprioritaskan di antrian | Backend CS (query) |
+| 13 | `BLOCK_CARD`, `FRAUD_REPORT`, dan `FAILED_TRANSACTION` diprioritaskan di antrian | Backend CS (query) |
 | 14 | Perubahan status dan insert `CALL_EVENT` terjadi dalam 1 transaksi | Backend CS (`@Transactional`) |
 | 15 | Agent menjadi `BUSY` saat panggilan berdering di tempatnya, lalu `AVAILABLE` lagi setelah selesai | Backend CS |
 | 16 | Feedback hanya untuk panggilan `ENDED`, maksimal 1 kali | DB (PK) + backend CS (status) |
@@ -471,7 +471,7 @@ CREATE TABLE call_session (
   CONSTRAINT fk_call_verified_by FOREIGN KEY (verified_by) REFERENCES agent(user_id),
   CONSTRAINT ck_call_caller_type CHECK (caller_type IN ('AUTHENTICATED','GUEST')),
   CONSTRAINT ck_call_reason      CHECK (call_reason IN ('GENERAL','LOGIN_ISSUE',
-                                                        'BLOCK_CARD','FRAUD_REPORT')),
+                                                        'BLOCK_CARD','FRAUD_REPORT','FAILED_TRANSACTION')),
   CONSTRAINT ck_call_verif       CHECK (verification_status IN ('LOGGED_IN','UNVERIFIED',
                                                                 'VERIFIED','FAILED')),
   CONSTRAINT ck_call_status      CHECK (status IN ('QUEUED','RINGING','ONGOING','ENDED',
@@ -753,7 +753,7 @@ WHERE call_id = :callId
 SELECT id, call_uuid
 FROM call_session
 WHERE status = 'QUEUED'
-ORDER BY CASE WHEN call_reason IN ('BLOCK_CARD','FRAUD_REPORT') THEN 0 ELSE 1 END,
+ORDER BY CASE WHEN call_reason IN ('BLOCK_CARD','FRAUD_REPORT','FAILED_TRANSACTION') THEN 0 ELSE 1 END,
          queued_at
 FETCH FIRST 1 ROW ONLY;
 ```
@@ -790,11 +790,11 @@ FROM call_session q
 JOIN call_session me ON me.call_uuid = :callUuid
 WHERE q.status = 'QUEUED'
   AND (
-        (CASE WHEN q.call_reason  IN ('BLOCK_CARD','FRAUD_REPORT') THEN 0 ELSE 1 END)
-      < (CASE WHEN me.call_reason IN ('BLOCK_CARD','FRAUD_REPORT') THEN 0 ELSE 1 END)
+        (CASE WHEN q.call_reason  IN ('BLOCK_CARD','FRAUD_REPORT','FAILED_TRANSACTION') THEN 0 ELSE 1 END)
+      < (CASE WHEN me.call_reason IN ('BLOCK_CARD','FRAUD_REPORT','FAILED_TRANSACTION') THEN 0 ELSE 1 END)
     OR (
-        (CASE WHEN q.call_reason  IN ('BLOCK_CARD','FRAUD_REPORT') THEN 0 ELSE 1 END)
-      = (CASE WHEN me.call_reason IN ('BLOCK_CARD','FRAUD_REPORT') THEN 0 ELSE 1 END)
+        (CASE WHEN q.call_reason  IN ('BLOCK_CARD','FRAUD_REPORT','FAILED_TRANSACTION') THEN 0 ELSE 1 END)
+      = (CASE WHEN me.call_reason IN ('BLOCK_CARD','FRAUD_REPORT','FAILED_TRANSACTION') THEN 0 ELSE 1 END)
       AND q.queued_at < me.queued_at
     )
   );
