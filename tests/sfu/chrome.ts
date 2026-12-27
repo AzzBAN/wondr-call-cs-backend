@@ -82,6 +82,7 @@ async function launchChromeOnce(binary: string): Promise<Chrome> {
     "--disable-features=MediaRouter,OptimizationHints,Translate",
     "--use-fake-device-for-media-stream",
     "--use-fake-ui-for-media-stream",
+    "--mute-audio", // silences the speakers only; the call audio and its checks are unaffected
     "--autoplay-policy=no-user-gesture-required",
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
